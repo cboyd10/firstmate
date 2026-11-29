@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""
+gh_lint: the GitHub connector's mechanical checks (WRITE.md, Mechanical checks
+G1-G15) and judgment-evidence check on one issue file. `effort_map lint` runs
+it through connector.json's `lint` slot and passes its output and exit code
+through.
+
+Usage:
+  gh_lint <effort folder> <n>
+
+Reads issues/<n>-*.md of the effort and its map row. The section and Review
+orders and the required sections come from github-formats SKILL.md, the limits
+from this skill's PARAMETERS.md (Breakdown), and the judgment check IDs from
+issue-content CONTENT.md, issue-content UI-SPEC.md, and this skill's WRITE.md,
+each read every run. Prints each problem, or `Issue OK · size r9 c4/2 t2 s5`
+(read set, production files/layers, test seams, steps), then the judgment
+footer. No network. Exit 0 when OK, 1 on problems or a refusal, 2 on bad usage.
+"""
+
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gh_common  # noqa: E402
+from gh_common import Refused, gh_tables, issue_sections  # noqa: E402
+
+HERE = pathlib.Path(__file__).resolve().parents[1]
+FORMATS = next(gh_common.SKILLS_ROOT.glob("*/github-formats/SKILL.md"))
+CONTENT_DIR = next(gh_common.SKILLS_ROOT.glob("*/issue-content"))
+JUDGMENT_FILES = (CONTENT_DIR / "CONTENT.md", CONTENT_DIR / "UI-SPEC.md", HERE / "WRITE.md")
+LIMIT_NAMES = {"read set": "read_set", "production files": "prod_files", "layers": "layers",
+               "test seams": "test_seams", "steps": "steps"}
+NONE_ANY = ("Test seams", "No-TDD")           # may say "None." in any issue
+NONE_HITL = ("Read first", "Files to change", "Verify")   # only in a hitl issue
+BINDING_LISTS = ("Technical requirements", "Acceptance criteria", "Test criteria")
+JUDGMENT_FOOTER = "Judgment checks are yours (WRITE.md step 8)."
+
+
+# ---------------------------------------------------------------- the rule files, read each run
+
+def template_block(text, heading):
+    start = text.index(f"\n## {heading}")
+    return re.search(r"```markdown\n(.*?)\n```", text[start:], re.S).group(1)
+
+
+def formats():
+    """(## section order, required sections, ### Review order) from github-formats SKILL.md."""
+    text = FORMATS.read_text(encoding="utf-8")
+    issue = template_block(text, "The issue file")
+    review = template_block(text, "Review (DRAFT only)")
+    order = [l[3:].strip() for l in issue.splitlines() if l.startswith("## ")]
+    squashed = " ".join(text.split())
+    required = [s.strip() for s in re.search(r"Required: (.*?)\. ", squashed).group(1).split(",")]
+    review_order = [l[4:].strip() for l in review.splitlines() if l.startswith("### ")]
+    return order, required, review_order
+
+
+def limits():
+    """{read_set, prod_files, layers, test_seams, steps} from PARAMETERS.md's Breakdown table."""
+    text = (HERE / "PARAMETERS.md").read_text(encoding="utf-8")
+    out = {}
+    for line in text[text.index("## Breakdown"):].splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")] if line.strip().startswith("|") else []
+        if len(cells) >= 2 and cells[0].lower() in LIMIT_NAMES:
+            out[LIMIT_NAMES[cells[0].lower()]] = int(re.match(r"\d+", cells[1]).group(0))
+    missing = sorted(set(LIMIT_NAMES.values()) - set(out))
+    if missing:
+        raise Refused(f"PARAMETERS.md's Breakdown table has no limit for {', '.join(missing)}.")
+    return out
+
+
+def judgment_numbers():
+    numbers = []
+    for path in JUDGMENT_FILES:
+        text = path.read_text(encoding="utf-8")
+        numbers += [int(n) for n in re.findall(r"(?m)^\| J(\d+) \|", text[text.index("## Judgment checks"):])]
+    return numbers
+
+
+def ruleset_ids(c):
+    """Every rule ID in the rulesets connector.json lists (a ruleset with no folder adds none)."""
+    out = set()
+    for entry in c.slots.get("rulesets", {}).get("value", []):
+        for folder in gh_common.SKILLS_ROOT.glob(f"*/{entry['skill']}"):
+            for path in folder.glob("*.md"):
+                out |= set(re.findall(r"(?m)^### ([A-Z]+-\d+) ·", path.read_text(encoding="utf-8")))
+    return out
+
+
+# ---------------------------------------------------------------- helpers
+
+def strip_code(text):
+    """Fenced blocks and inline code blanked, keeping line count."""
+    text = re.sub(r"(?ms)^\s*```.*?^\s*```\s*$", lambda m: "\n" * m.group(0).count("\n"), text)
+    return re.sub(r"`[^`\n]*`", "", text)
+
+
+def sentences(text):
+    text = " ".join(l.strip() for l in text.splitlines() if l.strip())
+    return [s for s in re.split(r"(?<=[.!?])[\"')]*\s+(?=[A-Z0-9\"'(])", text) if s.strip()] if text else []
+
+
+def not_list_lines(body, marker):
+    """Top-level lines of a section body that aren't items of the given list kind."""
+    bad = []
+    for line in body.splitlines():
+        if not line.strip() or line[:1].isspace():
+            continue
+        if not marker.match(line):
+            bad.append(line.strip())
+    return bad
+
+
+NUMBERED = re.compile(r"^\d+[.)] ")
+
+
+# ---------------------------------------------------------------- the checks
+
+def lint_problems(m, c, num):
+    row = m.row(num)
+    path, issue = gh_common.ticket(m, num)
+    text = issue.text
+    order, required, review_order = formats()
+    lim = limits()
+    home = gh_common.home_repo(m.dir)
+    review = issue.section("Review")
+    without_review = text[:re.search(r"(?m)^## Review\s*$", text).start()] if issue.has("Review") else text
+    hitl = issue.autonomy == "hitl"
+    p = []
+
+    # G1: the title and Repo lines; sections in order; required ones present; no N/A; "None." where allowed.
+    if not issue.title:
+        p.append("G1 The file has no `# Title` line.")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", issue.repo):
+        p.append("G1 The file has no `**Repo:** owner/repo` line.")
+    headings = issue.headings
+    p += [f"G1 Unknown section: ## {h}." for h in headings if h not in order]
+    known = [h for h in headings if h in order]
+    if known != sorted(known, key=order.index) or len(known) != len(set(known)):
+        p.append(f"G1 Sections out of order: {', '.join(known)}; github-formats order is {', '.join(order)}.")
+    p += [f"G1 Required section missing: ## {h}." for h in required if h not in headings]
+    for h in headings:
+        body = issue.section(h)
+        if body.strip().upper().rstrip(".") in ("N/A", "NA"):
+            p.append(f"G1 ## {h} says N/A; omit a section that doesn't apply.")
+        elif gh_tables.says_none(body) and h not in NONE_ANY and not (hitl and h in NONE_HITL):
+            where = "only in a hitl issue" if h in NONE_HITL else "never; omit the section instead"
+            p.append(f"G1 ## {h} says None.; that's allowed {where}.")
+
+    # G2: the opening is 1-5 sentences.
+    count = len(sentences(issue.opening))
+    if not 1 <= count <= 5:
+        p.append(f"G2 The opening is {count} sentences; it must be 1-5.")
+
+    # G3: Blocked by matches the map's blockers, each RELEASED.
+    lines, bad = issue.blocked_by()
+    p += [f"G3 Blocked by line isn't `- #n: what it provides`: {l}" for l in bad]
+    base = issue.repo or home
+    try:
+        file_refs = sorted(gh_common.full_ref(ref, base) for ref, _ in lines)
+    except Refused as refusal:
+        file_refs = []
+        p.append(f"G3 {refusal}")
+    map_refs = []
+    for b in row.blockers(m.by_key):
+        blocker = m.by_num.get(b)
+        if blocker is None:
+            continue
+        if blocker.state != "RELEASED" or not blocker.key:
+            p.append(f"G3 Blocker #{b} isn't RELEASED, so it has no GitHub id to name.")
+        elif home or "/" in blocker.key:
+            map_refs.append(gh_common.full_ref(blocker.key, home))
+        else:
+            p.append(f"G3 The home repo's origin isn't on GitHub, so #{b}'s id {blocker.key} can't be placed.")
+    if file_refs != sorted(map_refs) and not bad:
+        p.append(f"G3 Blocked by names {', '.join(file_refs) or 'nothing'}; the map's blockers are "
+                 f"{', '.join(sorted(map_refs)) or 'none'}.")
+
+    # G4: Autonomy is afk, or hitl with Cannot and Because; a hitl issue has no code.
+    autonomy = " ".join(issue.section("Autonomy").split())
+    if issue.has("Autonomy") and not (autonomy == "afk" or re.fullmatch(
+            r"hitl\s+[—–-]+\s+\*\*Cannot:\*\*\s+\S.*?\s+[—–-]+\s+\*\*Because:\*\*\s+\S.*", autonomy)):
+        p.append("G4 Autonomy must be `afk` alone, or `hitl — **Cannot:** ... — **Because:** ...`.")
+    files = issue.rows("Files to change")
+    kinds = [gh_tables.plain(r.get("Kind", "")).lower() for r in files]
+    if hitl and any(k in ("prod", "test") for k in kinds):
+        p.append("G4 A hitl issue has no prod or test rows in Files to change; its code is its own afk issue.")
+
+    # G5: Read first within the read set, with exactly one pattern to copy.
+    reads = issue.rows("Read first")
+    if issue.has("Read first") and not gh_tables.says_none(issue.section("Read first")):
+        p += table_header_problems("G5", "Read first", issue)
+    if len(reads) > lim["read_set"]:
+        p.append(f"G5 Read first has {len(reads)} rows; the read-set limit is {lim['read_set']}.")
+    patterns = sum(1 for r in reads if gh_tables.plain(r.get("Why", "")).startswith("Pattern to copy:"))
+    if patterns > 1 or (patterns == 0 and not hitl and issue.has("Read first")):
+        p.append(f"G5 Read first has {patterns} \"Pattern to copy:\" rows; it needs exactly one.")
+
+    # G6: Files to change values and the production-file and layer limits.
+    if issue.has("Files to change") and not gh_tables.says_none(issue.section("Files to change")):
+        p += table_header_problems("G6", "Files to change", issue)
+    for r in files:
+        name = gh_tables.plain(r.get("Path", ""))
+        if gh_tables.plain(r.get("Change", "")).lower() not in ("add", "edit", "delete"):
+            p.append(f"G6 {name}: Change must be add, edit, or delete.")
+        if gh_tables.plain(r.get("Kind", "")).lower() not in ("prod", "test", "doc"):
+            p.append(f"G6 {name}: Kind must be prod, test, or doc.")
+    prod = [r for r, k in zip(files, kinds) if k == "prod"]
+    layers = sorted({gh_tables.plain(r.get("Layer", "")).lower() for r in prod} - {""})
+    if len(prod) > lim["prod_files"]:
+        p.append(f"G6 Files to change has {len(prod)} prod rows; the production-file limit is {lim['prod_files']}.")
+    if len(layers) > lim["layers"]:
+        p.append(f"G6 Prod rows span {len(layers)} layers ({', '.join(layers)}); the layer limit is {lim['layers']}.")
+
+    # G7: Test seams within the limit, each row filled.
+    seams = issue.rows("Test seams")
+    if issue.has("Test seams") and not gh_tables.says_none(issue.section("Test seams")):
+        p += table_header_problems("G7", "Test seams", issue)
+    if len(seams) > lim["test_seams"]:
+        p.append(f"G7 Test seams has {len(seams)} rows; the test-seam limit is {lim['test_seams']}.")
+    for r in seams:
+        for col in ("Criteria", "Catches", "Misses"):
+            if not gh_tables.plain(r.get(col, "")):
+                p.append(f"G7 Test seam {gh_tables.plain(r.get('Test seam', ''))}: {col} is empty.")
+
+    # G8: every criterion is covered by a Test seams or No-TDD row, and every name there exists.
+    if issue.has("No-TDD") and not gh_tables.says_none(issue.section("No-TDD")):
+        p += table_header_problems("G8", "No-TDD", issue)
+    criteria = [cid for cid, _ in issue.criteria]
+    cited = []
+    for r in seams + issue.rows("No-TDD"):
+        cited += gh_tables.CRITERION.findall(r.get("Criteria", ""))
+    p += [f"G8 {cid} isn't in any Test seams or No-TDD row's Criteria." for cid in criteria if cid not in cited]
+    p += [f"G8 {cid} is named in Criteria but the issue has no such criterion."
+          for cid in sorted(set(cited)) if cid not in criteria]
+
+    # G9: Steps is a numbered list within the limit.
+    steps = issue.steps
+    p += [f"G9 Steps line isn't a numbered step: {l}" for l in not_list_lines(issue.section("Steps"), NUMBERED)]
+    if len(steps) > lim["steps"]:
+        p.append(f"G9 Steps has {len(steps)} steps; the steps limit is {lim['steps']}.")
+
+    # G10: Verify has a row, each Timeout a whole number.
+    verify = issue.rows("Verify")
+    if issue.has("Verify") and not gh_tables.says_none(issue.section("Verify")):
+        p += table_header_problems("G10", "Verify", issue)
+        if not verify:
+            p.append("G10 Verify has no rows.")
+    for r in verify:
+        if not re.fullmatch(r"\d+", gh_tables.plain(r.get("Timeout min", ""))):
+            p.append(f"G10 Verify {gh_tables.plain(r.get('Name', ''))}: Timeout min must be a whole number.")
+
+    # G11: Planned against is a sha.
+    if issue.has("Planned against") and not re.fullmatch(r"[0-9a-f]{7,40}", issue.planned_against):
+        p.append(f"G11 Planned against must be a 7-40 character hex sha, not {issue.planned_against!r}.")
+
+    # G12: no placeholders, TBD, strikethrough, or "updated" markers.
+    body = strip_code(re.sub(r"(?s)<!--.*?-->", "", without_review))
+    for match in re.finditer(r"\{[^{}\n]*\}", body):
+        p.append(f"G12 Placeholder: {match.group(0)}")
+    for match in re.finditer(r"\bTBD\b", body):
+        p.append(f"G12 TBD: {line_around(body, match.start())}")
+    for match in re.finditer(r"~~[^~\n]+~~", body):
+        p.append(f"G12 Strikethrough: {match.group(0)}")
+    for match in re.finditer(r"\((?:updated|revised|changed)\b[^)]*\)|\bUPDATED\b", body, re.I):
+        p.append(f"G12 \"updated\" marker: {match.group(0)}")
+
+    # G13: Technical requirements and the criteria are numbered lists.
+    for name in BINDING_LISTS:
+        for line in not_list_lines(issue.section(name), NUMBERED):
+            p.append(f"G13 ## {name} line isn't a numbered item: {line}")
+
+    # G14: Review order, the Breakdown line first, and Judgment evidence.
+    if issue.has("Review"):
+        first = next((l for l in review.splitlines() if l.strip()), "")
+        if not first.startswith("Breakdown:"):
+            p.append("G14 ## Review doesn't start with the Breakdown: line.")
+        heads = [h.strip() for h in re.findall(r"(?m)^### (.+)$", review)]
+        p += [f"G14 Unknown Review part: ### {h}." for h in heads if h not in review_order]
+        known_heads = [h for h in heads if h in review_order]
+        if known_heads != sorted(known_heads, key=review_order.index):
+            p.append(f"G14 Review parts out of order: {', '.join(known_heads)}.")
+        known_ids = ({f"R{r['num']}" for r in m.r_lines} | {f"Q{q.num}" for q in m.questions}
+                     | {f"D{d}" for d in m.decisions.entries})
+        p += issue_sections.evidence_problems(
+            review, judgment_numbers(), known_ids, ruleset_ids(c), gh_common.repo_root(m.dir), without_review,
+            tables="a judgment table (CONTENT.md, UI-SPEC.md, WRITE.md)")
+
+    # G15: attachments by filename, mockups paired, never named in the posted sections.
+    listed = []
+    for b in issue_sections.bullets(issue.section("Attachments")):
+        name = b.split(":")[0].strip().strip("`")
+        if ":" not in b or not re.fullmatch(r"[\w.@-]+\.\w+", name):
+            p.append(f"G15 Attachment isn't listed as `filename: what it shows`: {b}")
+            continue
+        listed.append(name)
+    posted = issue.posted_body()
+    for name in listed:
+        stem, _, ext = name.rpartition(".")
+        if ext == "html" and f"{stem}.png" not in listed:
+            p.append(f"G15 {name} has no {stem}.png listed.")
+        if ext == "png" and f"{stem}.html" not in listed:
+            p.append(f"G15 {name} has no {stem}.html listed.")
+        if not (m.dir / "attachments" / name).exists():
+            p.append(f"G15 attachments/{name} is listed but doesn't exist.")
+        if name in posted:
+            p.append(f"G15 The posted sections name {name}; attachments never reach GitHub.")
+
+    size = f"r{len(reads)} c{len(prod)}/{len(layers)} t{len(seams)} s{len(steps)}"
+    return p, size
+
+
+def table_header_problems(code, name, issue):
+    want = gh_tables.TABLES[name]
+    have = gh_tables.headers(issue.section(name))
+    if not have:
+        return [f"{code} ## {name} has no table."]
+    if have != list(want):
+        return [f"{code} ## {name} columns are {', '.join(have)}; github-formats has {', '.join(want)}."]
+    return []
+
+
+def line_around(text, index):
+    start = text.rfind("\n", 0, index) + 1
+    end = text.find("\n", index)
+    return text[start:end if end != -1 else len(text)].strip()
+
+
+def cmd_lint(m, c, num):
+    problems, size = lint_problems(m, c, num)
+    head = problems or [f"Issue OK · size {size}"]
+    return head + [JUDGMENT_FOOTER], 1 if problems else 0
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if len(argv) != 3 or not argv[2].lstrip("#").isdigit():
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        m, c = gh_common.load(argv[1])
+        out, code = cmd_lint(m, c, int(argv[2].lstrip("#")))
+    except Refused as refusal:
+        print(f"Refused: {refusal}")
+        return 1
+    print("\n".join(out))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

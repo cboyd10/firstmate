@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""
+gh_intake: read one plan-github-issues effort's issues from GitHub and print a
+compact report, so the planning session never reads raw GitHub data
+(RELEASE.md). connector.json's intake,
+verify, status, description, and fingerprint slots run it.
+
+Usage:
+  gh_intake <effort folder>
+  gh_intake <effort folder> --status <id> [<id> ...]
+  gh_intake <effort folder> --description <id>
+  gh_intake <effort folder> --descriptions
+  gh_intake <effort folder> --verify <id> <issue file>
+
+An id is `#41` (the home repo) or `owner/repo#41`, as the map's Key column
+holds it; quote it in a shell command ('#41'). Every read is one GraphQL query
+per repo, straight from GitHub (no cache). The repos read are the home repo
+(its origin remote), the repos in the map's Key column, and the repos the
+issue files' `**Repo:**` lines name. The milestone is the one named after the
+effort slug in each repo.
+
+The report lists:
+  - map rows whose id is missing from GitHub, in another milestone, or closed
+    as not planned, and a count of the rest;
+  - map titles without an id that exactly match an issue title;
+  - milestone issues that aren't on the map;
+  - whether every issue is closed as completed.
+--status prints each issue's status from GitHub's own records, never labels:
+  started (a linked branch, or a pull request that closes it), in review
+  (that pull request open and not a draft), done (closed as completed), or
+  unstarted; then STARTED or unstarted, as RECONCILE reads it, and "on hold"
+  when the on-hold label is on.
+--description prints one issue's current body, verbatim.
+--descriptions prints one JSON line, {"id": ..., "title": ..., "text": the
+  body, "subtasks": []}, for every released map issue (reserved ids left out),
+  for the code check and the fingerprint.
+--verify lists every difference between an issue on GitHub and its file:
+  title, label, milestone, Blocked by (and native blocking, where wired), and
+  body; `## Review` and `## Attachments` are ignored.
+
+Read-only. If GitHub can't be reached it says so in one line. Exit 0 when
+done, 1 when GitHub can't be read or an id isn't found, 2 on bad usage.
+"""
+
+import json
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gh_common  # noqa: E402
+from gh_common import GhError, Refused, squash  # noqa: E402
+
+
+def md_cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def table(headers, rows):
+    out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    out += ["| " + " | ".join(md_cell(c) for c in r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+class Effort:
+    def __init__(self, effort_dir):
+        self.m, self.c = gh_common.load(effort_dir)
+        self.cwd = gh_common.repo_root(self.m.dir)
+        self.home = gh_common.home_repo(self.m.dir)
+        self.slug = gh_common.slug(self.m)
+
+    def ref(self, key):
+        return gh_common.split_ref(key, self.home)
+
+    def keyed(self):
+        """[(row, owner/repo, number)] for every map row with an id."""
+        out = []
+        for row in self.m.rows:
+            if row.key:
+                repo, number = self.ref(row.key)
+                out.append((row, repo, number))
+        return out
+
+    def repos(self):
+        found = [self.home] if self.home else []
+        found += [repo for _, repo, _ in self.keyed()]
+        for path in sorted((self.m.dir / "issues").glob("*.md")):
+            repo = gh_common.gh_tables.parse(path.read_text(encoding="utf-8")).repo
+            if repo:
+                found.append(repo)
+        return list(dict.fromkeys(found))
+
+    def read(self, repos_numbers):
+        """{repo: (issues by number, milestone issues or None)} for the repos given."""
+        return {repo: gh_common.read_repo(repo, numbers, self.slug, cwd=self.cwd)
+                for repo, numbers in repos_numbers.items()}
+
+    def read_ids(self, ids):
+        wanted = {}
+        for key in ids:
+            repo, number = self.ref(key)
+            wanted.setdefault(repo, []).append(number)
+        data = self.read(wanted)
+        return {key: data[self.ref(key)[0]][0].get(self.ref(key)[1]) for key in ids}
+
+
+# ---------------------------------------------------------------- the report
+
+def report(effort_dir):
+    e = Effort(effort_dir)
+    lines = [f"# GitHub intake · {e.slug}", ""]
+    repos = e.repos()
+    if not repos:
+        return "\n".join(lines + ["The home repo's origin isn't on GitHub and the map names no repo; nothing to read."])
+    wanted = {repo: [] for repo in repos}
+    for _, repo, number in e.keyed():
+        wanted[repo].append(number)
+    data = e.read(wanted)
+    found = [f"{repo} (milestone {e.slug})" if data[repo][1] is not None else f"{repo} (no milestone {e.slug})"
+             for repo in repos]
+    lines += ["Read from GitHub: " + ", ".join(found) + ".", "", "## On the map", ""]
+
+    attention, matched, tracked = [], 0, {}
+    for row, repo, number in e.keyed():
+        issue = data[repo][0].get(number)
+        if issue is None:
+            attention.append([row.num, row.key, "", "", "not on GitHub"])
+            continue
+        tracked[f"{repo}#{number}"] = issue
+        if row.reserved:
+            matched += 1
+        elif issue["state"] == "CLOSED" and issue["state_reason"] == "NOT_PLANNED":
+            attention.append([row.num, row.key, issue["state"], issue["title"], "closed as not planned"])
+        elif issue["milestone"] != e.slug:
+            attention.append([row.num, row.key, issue["state"], issue["title"],
+                              f"milestone {issue['milestone'] or 'none'} on GitHub"])
+        else:
+            matched += 1
+    if attention:
+        lines += [table(["#", "Id", "State", "GitHub title", "Note"], attention), ""]
+    lines.append(f"{matched} released issues match" if e.keyed() else "No released issues.")
+
+    keyed_refs = {f"{repo}#{number}" for _, repo, number in e.keyed()}
+    in_milestones = {f"{repo}#{i['number']}": (repo, i) for repo in repos for i in (data[repo][1] or [])}
+    lines += ["", "## Exact title matches for map issues without an id", ""]
+    matches = [[row.num, row.title, gh_common.map_id(repo, i["number"], e.home), i["state"]]
+               for row in e.m.rows if not row.key
+               for ref, (repo, i) in in_milestones.items() if ref not in keyed_refs and i["title"] == row.title]
+    lines.append(table(["#", "Map title", "Id", "State"], matches) if matches else "None.")
+
+    lines += ["", f"## In the {e.slug} milestones, not on the map", ""]
+    extra = [[gh_common.map_id(repo, i["number"], e.home), i["state"], i["title"]]
+             for ref, (repo, i) in sorted(in_milestones.items()) if ref not in keyed_refs]
+    lines.append(table(["Id", "State", "Title"], extra) if extra else "None.")
+
+    for ref, (_, issue) in in_milestones.items():
+        tracked.setdefault(ref, issue)
+    open_ones = sorted(gh_common.map_id(ref.split("#")[0], int(ref.split("#")[1]), e.home)
+                       for ref, i in tracked.items() if not (i["state"] == "CLOSED" and i["state_reason"] == "COMPLETED"))
+    lines += ["", "## Done", ""]
+    if not tracked:
+        lines.append("No tracked issues on GitHub.")
+    elif open_ones:
+        lines.append(f"Not every issue is closed as completed ({len(open_ones)} of {len(tracked)}): "
+                     + ", ".join(open_ones))
+    else:
+        lines.append(f"Every issue is closed as completed ({len(tracked)} issues).")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- status
+
+def status_of(issue):
+    """(status words, STARTED or unstarted) from GitHub's records."""
+    prs = issue["prs"]
+    if issue["state"] == "CLOSED" and issue["state_reason"] == "COMPLETED":
+        return "done (closed as completed)", "STARTED"
+    open_prs = [p for p in prs if p["state"] == "OPEN" and not p["isDraft"]]
+    if open_prs:
+        return f"in review (pull request #{open_prs[0]['number']})", "STARTED"
+    if prs or issue["branches"]:
+        how = f"pull request #{prs[0]['number']}" if prs else f"branch {issue['branches'][0]}"
+        return f"started ({how})", "STARTED"
+    if issue["state"] == "CLOSED":
+        return "closed as not planned", "unstarted"
+    return "open, nothing linked", "unstarted"
+
+
+def status(effort_dir, ids):
+    e = Effort(effort_dir)
+    found = e.read_ids(ids)
+    lines = [f"# Status · {e.slug}", ""]
+    for key in ids:
+        issue = found[key]
+        if issue is None:
+            lines.append(f"- {key}: not on GitHub")
+            continue
+        words, verdict = status_of(issue)
+        hold = "; on hold" if "on-hold" in issue["labels"] else ""
+        lines.append(f"- {key}: {words}; {verdict}{hold}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- descriptions
+
+def description(effort_dir, key):
+    issue = Effort(effort_dir).read_ids([key])[key]
+    if issue is None:
+        raise Refused(f"{key} isn't on GitHub.")
+    return issue["body"]
+
+
+def descriptions(effort_dir):
+    e = Effort(effort_dir)
+    keys = [row.key for row, _, _ in e.keyed() if not row.reserved]
+    found = e.read_ids(keys) if keys else {}
+    return "\n".join(json.dumps({"id": k, "title": found[k]["title"], "text": found[k]["body"], "subtasks": []})
+                     for k in keys if found[k])
+
+
+# ---------------------------------------------------------------- verify
+
+def first_difference(a, b, width=60):
+    a, b = squash(a), squash(b)
+    i = next((n for n, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return f"file: \"…{a[max(0, i - 10):i + width]}…\" / GitHub: \"…{b[max(0, i - 10):i + width]}…\""
+
+
+def verify(effort_dir, key, issue_file):
+    e = Effort(effort_dir)
+    path = pathlib.Path(issue_file)
+    issue_text = path.read_text(encoding="utf-8")
+    want = gh_common.gh_tables.parse(issue_text)
+    repo, number = e.ref(key)
+    if want.repo and want.repo != repo:
+        return f"# Verify {key} against {path.name}\n\nThe file's Repo is {want.repo}, but {key} is in {repo}.", 1
+    have = e.read_ids([key])[key]
+    if have is None:
+        return f"Can't verify {key}: it isn't on GitHub.", 1
+    diffs = []
+    if squash(want.title) != squash(have["title"]):
+        diffs.append(f"Title: file \"{want.title}\", GitHub \"{have['title']}\".")
+    ours = set(have["labels"]) & {"afk", "hitl", "on-hold"}
+    if ours != {want.autonomy}:
+        diffs.append(f"Label: the file is {want.autonomy or 'neither afk nor hitl'}; GitHub has "
+                     f"{', '.join(sorted(ours)) or 'none of afk, hitl, on-hold'}.")
+    if have["milestone"] != e.slug:
+        diffs.append(f"Milestone: GitHub has {have['milestone'] or 'none'}, not {e.slug}.")
+    file_blockers = sorted(gh_common.full_ref(ref, repo) for ref, _ in want.blocked_by()[0])
+    native = sorted(have["blocked_by"])
+    if native and native != file_blockers:
+        diffs.append(f"Blocked by: the file names {', '.join(file_blockers) or 'nothing'}; GitHub's native "
+                     f"blocking has {', '.join(native)}.")
+    posted = want.posted_body()
+    if squash(posted) != squash(have["body"]):
+        diffs.append("Body differs (whitespace ignored): " + first_difference(posted, have["body"]))
+    head = f"# Verify {key} against {path.name}"
+    if not diffs:
+        wired = "native blocking wired" if native else "no native blocking"
+        return f"{head}\n\nMatches: everything the file posts is on GitHub as written ({wired}).", 0
+    return "\n".join([head, "", f"{len(diffs)} differences:", ""] + [f"- {d}" for d in diffs]), 0
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    args = argv[1:]
+    try:
+        if len(args) == 1:
+            print(report(args[0]))
+            return 0
+        if len(args) >= 3 and args[1] == "--status":
+            print(status(args[0], args[2:]))
+            return 0
+        if len(args) == 3 and args[1] == "--description":
+            print(description(args[0], args[2]))
+            return 0
+        if len(args) == 2 and args[1] == "--descriptions":
+            text = descriptions(args[0])
+            if text:
+                print(text)
+            return 0
+        if len(args) == 4 and args[1] == "--verify":
+            text, code = verify(args[0], args[2], args[3])
+            print(text)
+            return code
+    except Refused as refusal:
+        print(f"Refused: {refusal}")
+        return 1
+    except GhError as error:
+        print(f"GitHub can't be read: {error}. Carry on without GitHub data.")
+        return 1
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

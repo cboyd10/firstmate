@@ -1,0 +1,508 @@
+import contextlib
+import datetime
+import io
+import pathlib
+import tempfile
+import textwrap
+import os
+import unittest
+from unittest import mock
+
+import support
+from fakes.gh import FakeGh
+
+MAP = textwrap.dedent("""\
+    <!-- Audience: human. The one file to open to see where this effort stands. -->
+    # 009 · holds
+
+    **Destination:** holds.
+
+    **Status:** OPEN · **Home repo:** app · **Epic:** PROJ-1
+    **Connector:** plan-jira-issues · **Started:** 2026-11-01 · **Updated:** 2026-11-01
+    **Code checked:** abc123
+
+    ## Ready to paste
+
+    Nothing yet.
+
+    ## Planning rules
+
+    None.
+
+    ## Requirements
+
+    - R1 · Admins see holds → #1, #2
+    - R2 · Admins release holds, a long requirement that wraps onto
+      the next line → #3-#4, Q1
+    - R3 · Holds email → out of scope (D3)
+
+    ## Coverage
+
+    Gap check: 2026-11-01, through R3 and #5
+
+    ## Issues
+
+    ### Holds
+
+    | # | Title | Kind | State | Key | Blocked by | Waits on | Rests on | Size |
+    |---|---|---|---|---|---|---|---|---|
+    | 1 | Set up the project | setup | RELEASED | PROJ-2 | — | — | D1 | 3h |
+    | 2 | Show holds | vertical | CANDIDATE | | #1 | — | D1 | |
+    | 3 | Release a hold | vertical | CANDIDATE | PROJ-4 (reserved) | #2 | Q1 | D2 | |
+    | 4 | Release many holds | vertical | CANDIDATE | | #3 | — | D2 | |
+
+    ### Other
+
+    | # | Title | Kind | State | Key | Blocked by | Waits on | Rests on | Size |
+    |---|---|---|---|---|---|---|---|---|
+    | 5 | Fix the date format | fix | CANDIDATE | | — | — | — | |
+
+    ## Open questions
+
+    | Q | Question | Answered by | Blocks | Asked | Interim |
+    |---|---|---|---|---|---|
+    | Q1 | Can a hold be released twice? | planner | #3 | | |
+
+    ## Unknowns
+
+    None.
+
+    ## Decisions
+
+    - 2026-11-01 · D1 · Holds live in one table
+    """)
+
+DECISIONS = textwrap.dedent("""\
+    <!-- Audience: human. Append-only. -->
+    # decisions
+
+    ## D1 · Holds live in one table · 2026-11-01
+
+    **Decided:** one table.
+
+    ## D2 · Release is permanent · 2026-11-01
+
+    **Decided:** no undo.
+    **Superseded by:** D3
+
+    ## D3 · No email · 2026-11-02
+
+    **Decided:** no email.
+    """)
+
+ISSUE = textwrap.dedent("""\
+    <!-- Audience: team. DRAFT or READY; deleted on release. -->
+    # Show holds
+
+    **Issue Type:** User Story
+
+    ## Description
+
+    Admins see holds.
+
+    ## Attachments
+
+    * hold-list-mockup.png: the list
+    * hold-list-mockup.html: its source
+
+    ## Review
+
+    Breakdown: One issue.
+    Cold read: pass, 0 questions, 0 assumptions, sonnet
+    """)
+
+
+class EffortMapTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name) / "009-holds"
+        (self.dir / "issues").mkdir(parents=True)
+        (self.dir / "attachments").mkdir()
+        (self.dir / "MAP.md").write_text(MAP)
+        (self.dir / "DECISIONS.md").write_text(DECISIONS)
+        self.em = support.load_script("shared/planning-loop/scripts/effort_map")
+        # release runs the Jira connector's descriptions command: an empty cache, never the real one
+        env = mock.patch.dict(os.environ, {"FIRSTMATE_JIRA_CACHE_DIR": str(pathlib.Path(self.tmp.name) / "cache"),
+                                           "FIRSTMATE_JIRA_BASE_URL": "https://jira.test"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_map(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = self.em.main(["effort_map", str(self.dir), *args])
+        return code, out.getvalue()
+
+    def map_text(self):
+        return (self.dir / "MAP.md").read_text()
+
+    def row_line(self, num):
+        return next(line for line in self.map_text().splitlines() if line.startswith(f"| {num} |"))
+
+    def write_issue(self, num, name="show-holds", text=ISSUE):
+        path = self.dir / "issues" / f"{num}-{name}.md"
+        path.write_text(text)
+        return path
+
+    def set_row(self, num, state):
+        text = self.map_text()
+        line = self.row_line(num)
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        cells[3] = state
+        (self.dir / "MAP.md").write_text(text.replace(line, "| " + " | ".join(cells) + " |"))
+
+
+class Check(EffortMapTest):
+    def test_clean_map(self):
+        code, out = self.run_map("check")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[0], "Map OK")
+
+    def test_bad_targets(self):
+        text = self.map_text().replace("→ #1, #2", "→ #1, #9, parity audit").replace("(D3)", "(D8)")
+        (self.dir / "MAP.md").write_text(text)
+        code, out = self.run_map("check")
+        self.assertEqual(code, 1)
+        self.assertIn("R1 → #9: not on the map: #9", out)
+        self.assertIn('R1 → "parity audit": not an issue', out)
+        self.assertIn("R3 → out of scope (D8): D8 isn't in DECISIONS.md.", out)
+
+    def test_q_blocks_must_match_waits_on(self):
+        (self.dir / "MAP.md").write_text(self.map_text().replace("| planner | #3 |", "| planner | #3, #4 |"))
+        _, out = self.run_map("check")
+        self.assertIn("Q1 Blocks #3, #4, but the issues waiting on it are #3.", out)
+
+    def test_file_presence_and_review(self):
+        self.write_issue(2)
+        _, out = self.run_map("check")
+        self.assertIn("#2 is CANDIDATE but has a file: issues/2-show-holds.md.", out)
+        self.write_issue(3)
+        self.assertNotIn("#3 is CANDIDATE but has a file", self.run_map("check")[1])
+        self.set_row(2, "READY")
+        _, out = self.run_map("check")
+        self.assertIn("#2 is READY but issues/2-show-holds.md still has ## Review.", out)
+        self.assertIn("Ready to paste lists none, but the READY issues are #2.", out)
+        self.set_row(4, "DRAFT")
+        self.assertIn("#4 is DRAFT but has 0 files", self.run_map("check")[1])
+
+    def test_missing_decisions_duplicates_and_session(self):
+        text = self.map_text().replace("| — | D1 | |", "| — | D7 | |", 1).replace("| 5 |", "| 4 |")
+        (self.dir / "MAP.md").write_text(text)
+        (self.dir / "SESSION.md").write_text("x\n" * 41)
+        _, out = self.run_map("check")
+        self.assertIn("#2 Rests on D7, which isn't in DECISIONS.md.", out)
+        self.assertIn("#4 is used more than once.", out)
+        self.assertIn("SESSION.md is 41 lines, over 40.", out)
+
+
+class NextRule(EffortMapTest):
+    def next(self, *extra):
+        return next(l for l in self.run_map("check", *extra)[1].splitlines() if l.startswith("Next: "))
+
+    def test_write_picks_setup_then_most_blocking_then_lowest(self):
+        # #2 (blocked by released #1) and #5 are writable; #2 blocks #3, so it wins.
+        self.assertEqual(self.next(), "Next: WRITE #2")
+        text = self.map_text().replace("| 5 | Fix the date format | fix |", "| 5 | Fix the date format | setup |")
+        (self.dir / "MAP.md").write_text(text)
+        self.assertEqual(self.next(), "Next: WRITE #5")
+
+    def test_release_then_sign_off_with_deferred(self):
+        for n, name in ((2, "show-holds"), (5, "fix-date")):
+            self.write_issue(n, name)
+            self.set_row(n, "DRAFT")
+        self.assertEqual(self.next(), "Next: SIGN OFF #2")
+        self.assertEqual(self.next("--deferred", "2"), "Next: SIGN OFF #5")
+        self.set_row(5, "READY")
+        self.assertEqual(self.next(), "Next: RELEASE #5")
+
+    def test_grill_clarify_gap_waiting_planned(self):
+        self.set_row(2, "RELEASED")
+        self.set_row(5, "RELEASED")
+        # #3 waits on Q1 (planner, no interim); #4 is blocked by #3.
+        self.assertEqual(self.next(), "Next: GRILL Q1")
+        text = self.map_text().replace("| planner | #3 |", "| customer group | #3 |")
+        text = text.replace("## Unknowns\n\nNone.", "## Unknowns\n\n- U1 · what is a hold · waits on: nothing")
+        (self.dir / "MAP.md").write_text(text)
+        self.assertEqual(self.next(), "Next: CLARIFY U1")
+        (self.dir / "MAP.md").write_text(text.replace("waits on: nothing", "waits on: Q1")
+                                         .replace("through R3 and #5", "through R2 and #5"))
+        self.assertEqual(self.next(), "Next: GAP CHECK (since R2 and #5)")
+        (self.dir / "MAP.md").write_text(text.replace("waits on: nothing", "waits on: Q1"))
+        self.assertEqual(self.next(), "Next: WAITING")
+
+    def test_planned_and_close(self):
+        text = self.map_text()
+        for n in (2, 3, 4, 5):
+            text = text.replace(self.row_line(n), self.row_line(n).replace("CANDIDATE", "RELEASED"))
+        text = text.replace("| Q1 | Can a hold be released twice? | planner | #3 | | |\n", "")
+        text = text.replace("| Q1 |", "")
+        text = text.replace("| #2 | Q1 | D2 |", "| #2 | — | D2 |").replace(", Q1\n", "\n")
+        (self.dir / "MAP.md").write_text(text)
+        self.assertEqual(self.next(), "Next: PLANNED")
+        (self.dir / "MAP.md").write_text(text.replace("**Status:** OPEN", "**Status:** PLANNED 2026-11-20"))
+        self.assertEqual(self.next(), "Next: PLANNED; CLOSE when the work is done")
+
+
+class Gather(EffortMapTest):
+    def test_gather(self):
+        code, out = self.run_map("gather", "3")
+        self.assertEqual(code, 0)
+        self.assertIn("## #3 · Holds", out)
+        self.assertIn("- R2 · Admins release holds, a long requirement that wraps onto the next line", out)
+        self.assertIn("## D2 · Release is permanent", out)
+        self.assertIn("(superseded by D3)", out)
+        self.assertIn("- #2 · no key · Show holds · CANDIDATE", out)
+        self.assertIn("| Q1 | Can a hold be released twice? |", out)
+
+
+class StateChanges(EffortMapTest):
+    def test_draft(self):
+        code, out = self.run_map("draft", "2", "--size", "15h", "--rests-on", "D1,", "D2")
+        self.assertEqual(code, 1)  # no file yet
+        self.assertIn("Refused: #2 has no file", out)
+        self.write_issue(2)
+        code, out = self.run_map("draft", "2", "--size", "15h", "--rests-on", "D1,", "D2")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[0], "#2 DRAFT, 15h, rests on D1, D2")
+        self.assertEqual(self.row_line(2), "| 2 | Show holds | vertical | DRAFT | | #1 | — | D1, D2 | 15h |")
+        self.assertIn(f"**Updated:** {datetime.date.today().isoformat()}", self.map_text())
+        self.assertIn("  L", out)  # each changed line is printed
+
+    def test_draft_re_records_a_revised_draft(self):
+        """A SIGN OFF rewrite changes the size and decisions; re-recording beats a hand edit."""
+        self.write_issue(2)
+        self.run_map("draft", "2", "--size", "6h", "--rests-on", "D1")
+        code, out = self.run_map("draft", "2", "--size", "15h", "--rests-on", "D1", "D2")
+        self.assertEqual((code, out.splitlines()[0]), (0, "#2 DRAFT, 15h, rests on D1, D2"))
+        self.assertEqual(self.row_line(2), "| 2 | Show holds | vertical | DRAFT | | #1 | — | D1, D2 | 15h |")
+
+    def test_a_bare_rests_on_means_nothing(self):
+        self.write_issue(2)
+        code, out = self.run_map("draft", "2", "--size", "15h", "--rests-on")
+        self.assertEqual((code, out.splitlines()[0]), (0, "#2 DRAFT, 15h, rests on nothing"))
+        self.assertEqual(self.row_line(2), "| 2 | Show holds | vertical | DRAFT | | #1 | — | — | 15h |")
+
+    def test_draft_refuses_wrong_state_and_unknown_decision(self):
+        self.write_issue(1, "setup")
+        self.assertIn("Refused: #1 is RELEASED, not CANDIDATE or DRAFT.", self.run_map("draft", "1", "--size", "3")[1])
+        self.write_issue(2)
+        before = self.map_text()
+        self.assertIn("D9", self.run_map("draft", "2", "--size", "3", "--rests-on", "D9")[1])
+        self.assertEqual(self.map_text(), before)
+
+    def test_ready_then_release(self):
+        path = self.write_issue(2)
+        (self.dir / "attachments" / "hold-list-mockup.png").write_text("png")
+        self.run_map("draft", "2", "--size", "6", "--rests-on", "D1")
+        code, out = self.run_map("ready", "2")
+        self.assertEqual(code, 0)
+        self.assertNotIn("## Review", path.read_text())
+        self.assertIn("- #2 Show holds (issues/2-show-holds.md)", self.map_text())
+        self.assertNotIn("Nothing yet.", self.map_text())
+        self.assertEqual(self.run_map("check")[1].splitlines()[0], "Map OK")
+
+        self.assertIn("PROJ-2 is already on #1", self.run_map("release", "2", "PROJ-2")[1])
+        code, out = self.run_map("release", "2", "proj-9")
+        self.assertEqual(code, 0)
+        self.assertIn("deleted attachments/hold-list-mockup.png", out)
+        self.assertIn("warning: attachments/hold-list-mockup.html is listed but missing", out)
+        self.assertIn("deleted issues/2-show-holds.md", out)
+        self.assertIn("  warning: no fingerprint recorded (PROJ-9 isn't in Jira's descriptions); "
+                      "the first drift starts it", out)  # the cache doesn't hold PROJ-9
+        self.assertFalse(path.exists())
+        self.assertIn("| 2 | Show holds | vertical | RELEASED | PROJ-9 |", self.map_text())
+        self.assertIn("## Ready to paste\n\nNothing yet.\n", self.map_text())
+        self.assertEqual(self.run_map("check")[1].splitlines()[0], "Map OK")
+
+    def test_ready_orders_blockers_first(self):
+        for n, name in ((5, "fix-date"), (2, "show-holds")):
+            self.write_issue(n, name)
+            self.run_map("draft", str(n), "--size", "3")
+            self.run_map("ready", str(n))
+        text = self.map_text()
+        self.assertLess(text.index("- #2 Show holds"), text.index("- #5 Fix the date format"))
+        self.write_issue(3, "release-a-hold")
+        self.set_row(3, "DRAFT")
+        self.run_map("ready", "3")
+        lines = [l for l in self.map_text().splitlines() if l.startswith("- #")]
+        self.assertEqual([l.split()[1] for l in lines], ["#2", "#3", "#5"])
+
+    def test_release_reserved_key_must_match(self):
+        self.write_issue(3, "release-a-hold")
+        self.set_row(3, "READY")
+        self.assertIn("reserves PROJ-4", self.run_map("release", "3", "PROJ-7")[1])
+        self.assertEqual(self.run_map("release", "3", "PROJ-4")[0], 0)
+        self.assertIn("| 3 | Release a hold | vertical | RELEASED | PROJ-4 |", self.map_text())
+
+    def test_write_refuses_when_map_changed_underneath(self):
+        self.write_issue(2)
+        m = self.em.Map(self.dir)
+        (self.dir / "MAP.md").write_text(self.map_text().replace("| 2 | Show holds |", "| 2 | Show all holds |"))
+        with self.assertRaises(self.em.Refused):
+            self.em.cmd_draft(m, 2, "3", [])
+        self.assertIn("Show all holds", self.map_text())
+
+
+class Connector(EffortMapTest):
+    """The Connector line, ids against the connector's pattern, and Ready to release."""
+
+    def drop_connector(self):
+        (self.dir / "MAP.md").write_text(self.map_text().replace("**Connector:** plan-jira-issues · ", ""))
+
+    def test_connect_writes_the_line_and_leaves_updated(self):
+        self.drop_connector()
+        code, out = self.run_map("connect", "plan-jira-issues")
+        self.assertEqual(code, 0, out)
+        self.assertIn("**Connector:** plan-jira-issues · **Started:** 2026-11-01 · **Updated:** 2026-11-01",
+                      self.map_text())
+        self.assertEqual(self.run_map("connect", "plan-jira-issues")[1].splitlines()[0],
+                         "Connector is already plan-jira-issues; nothing written.")
+
+    def test_connect_refuses_another_or_unknown_connector(self):
+        self.assertIn("Refused: The map names connector plan-jira-issues, not plan-github-issues.",
+                      self.run_map("connect", "plan-github-issues")[1])
+        self.drop_connector()
+        before = self.map_text()
+        self.assertIn("no connector named 'plan-nothing'", self.run_map("connect", "plan-nothing")[1])
+        self.assertEqual(self.map_text(), before)
+
+    def test_missing_or_unknown_connector_is_a_check_problem(self):
+        self.drop_connector()
+        code, out = self.run_map("check")
+        self.assertEqual(code, 1)
+        self.assertIn("The map has no Connector line; run `effort_map", out)
+        self.assertIn("Next: WRITE #2", out)  # no write_first kinds without a connector
+        self.assertIn("Refused: The map has no Connector line", self.run_map("release", "2", "PROJ-9")[1])
+        (self.dir / "MAP.md").write_text(self.map_text().replace("**Started:**", "**Connector:** plan-nothing · **Started:**"))
+        self.assertIn("Connector plan-nothing: no connector named 'plan-nothing'", self.run_map("check")[1])
+
+    def test_key_cells_must_match_the_id_pattern(self):
+        (self.dir / "MAP.md").write_text(self.map_text().replace("| PROJ-2 |", "| proj two |"))
+        self.assertIn("#1 Key 'proj two' isn't a Jira id (like SEC-12).", self.run_map("check")[1])
+
+    def test_release_takes_lower_case_and_refuses_other_ids(self):
+        self.write_issue(2)
+        self.set_row(2, "READY")
+        self.assertIn("Refused: #12 isn't a Jira id (like SEC-12).", self.run_map("release", "2", "#12")[1])
+        code, out = self.run_map("release", "2", "proj-9")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 2 | Show holds | vertical | RELEASED | PROJ-9 |", self.map_text())
+
+    def test_ready_to_release_on_a_new_map(self):
+        (self.dir / "MAP.md").write_text(self.map_text().replace("## Ready to paste", "## Ready to release"))
+        self.write_issue(2)
+        self.run_map("draft", "2", "--size", "15h")
+        self.run_map("ready", "2")
+        self.assertIn("## Ready to release\n\n- #2 Show holds (issues/2-show-holds.md)", self.map_text())
+        self.set_row(2, "DRAFT")
+        self.assertIn("Ready to release lists #2, but the READY issues are none.", self.run_map("check")[1])
+
+    def test_size_is_the_connector_text_as_given(self):
+        self.write_issue(2)
+        self.assertEqual(self.run_map("draft", "2", "--size", "15h")[1].splitlines()[0],
+                         "#2 DRAFT, 15h, rests on nothing")
+        self.set_row(2, "CANDIDATE")
+        self.assertIn("--size needs", self.run_map("draft", "2", "--size", "a|b")[1])
+
+
+class LintDispatch(EffortMapTest):
+    """`effort_map lint` runs the connector's lint and passes its output and exit code through."""
+
+    def test_passes_jira_lint_through(self):
+        self.write_issue(2)
+        code, out = self.run_map("lint", "2")
+        lint = support.load_script("work/plan-jira-issues/scripts/jira_lint")
+        direct = io.StringIO()
+        with contextlib.redirect_stdout(direct):
+            direct_code = lint.main(["jira_lint", str(self.dir), "2"])
+        self.assertEqual((code, out), (direct_code, direct.getvalue()))
+        self.assertEqual(code, 1)
+        self.assertIn("Judgment checks are yours (WRITE.md step 8).", out)
+
+    def test_refuses_a_ticket_not_on_the_map(self):
+        self.assertIn("Refused: #9 isn't on the map.", self.run_map("lint", "9")[1])
+
+
+class GitHubConnector(unittest.TestCase):
+    """A connector that fills `cold_read`, and GitHub ids that read like map numbers."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.em = support.load_script("shared/planning-loop/scripts/effort_map")
+        # release runs gh_intake --descriptions: a fake gh, never the real one
+        self.fake = FakeGh(pathlib.Path(self.tmp.name) / "gh")
+        self.fake.add_repo("lead/recipes")
+        self.fake.add_issue("lead/recipes", 12, "Add the filter bar")
+        self.fake.add_issue("lead/recipes", 41, "Archive a recipe from the recipe list",
+                            body="Cooks archive a recipe.\n\n## Required behavior\n\n- Archive hides it.\n")
+        env = mock.patch.dict(os.environ, {"PATH": self.fake.env["PATH"]})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_map(self, effort, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = self.em.main(["effort_map", str(effort), *args])
+        return code, out.getvalue()
+
+    def test_draft_needs_the_cold_read_line(self):
+        text = support.GITHUB_TICKET.read_text()
+        start = text.index("Cold read:")
+        effort = support.github_effort(self.tmp.name, ticket=text[:start] + text[text.index("\n", start) + 1:])
+        code, out = self.run_map(effort, "draft", "2", "--size", "r3 c4/3 t3 s4", "--rests-on", "D1")
+        self.assertEqual(code, 1)
+        self.assertIn("#2 has no Cold read: line in ## Review; run the cold read first (WRITE.md step 9).", out)
+        failed = text.replace(text[start:text.index("\n", start)],
+                              "Cold read: failed, 1 question, 0 assumptions, sonnet\n- Failed: Question (Opening): who?")
+        (effort / "issues" / "2-archive.md").write_text(failed)
+        code, out = self.run_map(effort, "draft", "2", "--size", "r3 c4/3 t3 s4", "--rests-on", "D1")
+        self.assertEqual(code, 1)
+        self.assertIn("#2 has 1 cold-read failure(s) with no Fixed: line under them", out)
+        (effort / "issues" / "2-archive.md").write_text(failed.replace("who?", "who?\n  - Fixed: owners."))
+        code, out = self.run_map(effort, "draft", "2", "--size", "r3 c4/3 t3 s4", "--rests-on", "D1")
+        self.assertEqual(code, 0, out)
+
+    def test_release_deletes_the_cold_read_files(self):
+        effort = support.github_effort(self.tmp.name, state="READY")
+        (effort / "cold-read").mkdir()
+        for name in ("2-ticket.md", "2-r1.json", "2-r2.json", "12-r1.json"):
+            (effort / "cold-read" / name).write_text("{}")
+        code, out = self.run_map(effort, "release", "2", "#41")
+        self.assertEqual(code, 0, out)
+        self.assertIn("  deleted cold-read/2-r1.json", out)
+        self.assertEqual(sorted(p.name for p in (effort / "cold-read").iterdir()), ["12-r1.json"])
+        self.assertIn("| RELEASED | #41 | #1 |", (effort / "MAP.md").read_text())
+        hashes = [h for _, h in self.em.fingerprint_parts(
+            {"title": "Archive a recipe from the recipe list",
+             "text": "Cooks archive a recipe.\n\n## Required behavior\n\n- Archive hides it.\n"}, "##")]
+        self.assertIn(f"  fingerprint #41: {' '.join(hashes)}", out)  # from GitHub's saved body
+        self.assertIn(f"## Released fingerprints\n\n- #2 · #41 · {' '.join(hashes)}", (effort / "MAP.md").read_text())
+
+    def test_a_github_id_in_blocked_by_is_a_map_number(self):
+        effort = support.github_effort(self.tmp.name)
+        text = (effort / "MAP.md").read_text().replace(
+            "| 1 | Add the filter bar | vertical | RELEASED | #12 |",
+            "| 1 | Add the filter bar | vertical | RELEASED | #2 |\n"
+            "| 3 | Proxy route | setup | RELEASED | lead/infra#7 | — | — | D1 | r1 c1/1 t1 s1 |")
+        old = "| 2 | Archive a recipe from the recipe list | vertical | CANDIDATE |  | #1 |"
+        self.assertIn(old, text)
+        text = text.replace(old, "| 2 | Archive a recipe from the recipe list | vertical | CANDIDATE |  | #1, lead/infra#7 |")
+        (effort / "MAP.md").write_text(text)
+        m = self.em.Map(effort)
+        self.assertEqual(m.row(2).blockers(m.by_key), [1, 3])
+        self.assertEqual(m.row(1).key, "#2")
+        (effort / "issues" / "2-archive.md").unlink()  # a CANDIDATE has no file yet
+        code, out = self.run_map(effort, "check")
+        self.assertEqual(code, 0, out)
+
+    def test_release_takes_github_ids(self):
+        effort = support.github_effort(self.tmp.name, state="READY")
+        self.assertIn("isn't a GitHub id (like #41)", self.run_map(effort, "release", "2", "41")[1])
+        code, out = self.run_map(effort, "release", "2", "lead/infra#7")
+        self.assertEqual(code, 0, out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,32 @@
+[
+  {
+    "run": 1,
+    "at": "2026-11-20T16:40",
+    "commit": "a1b2c3d",
+    "route": "full",
+    "counts": {
+      "block": 2,
+      "nonblock": 1,
+      "question": 1
+    },
+    "opened": [
+      "F1",
+      "F2",
+      "F3",
+      "F4"
+    ],
+    "fixed": [],
+    "dismissed": [],
+    "reopened": [],
+    "threads_new": [
+      9101,
+      9140
+    ],
+    "later": [
+      {
+        "at": "2026-11-21T10:15",
+        "text": "You dismissed {F3}: matches the existing doCreate and doUpdate helpers in this service."
+      }
+    ]
+  }
+]

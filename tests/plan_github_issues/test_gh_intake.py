@@ -1,0 +1,128 @@
+"""gh_intake: the session-start report, status, descriptions, and verify, read
+straight from GitHub (plan-github-issues RELEASE.md).
+Runs against the fake gh."""
+
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import support
+from fakes.gh import FakeGh
+
+SCRIPTS = support.SKILLS / "personal" / "plan-github-issues" / "scripts"
+SLUG = "004-archive"
+OPEN_PR = {"number": 57, "state": "OPEN", "isDraft": False}
+
+
+class GhIntakeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.fake = FakeGh(f"{self.tmp}/fake")
+        self.fake.add_repo("lead/recipes", labels=["afk", "hitl", "on-hold"])
+
+    def intake(self, effort, *args):
+        result = subprocess.run([str(SCRIPTS / "gh_intake"), str(effort), *args], capture_output=True, text=True,
+                                env=self.fake.env)
+        return result.returncode, result.stdout
+
+
+class Report(GhIntakeTest):
+    def test_a_clean_effort(self):
+        self.fake.add_issue("lead/recipes", 12, "Add the filter bar", milestone=SLUG, state="CLOSED", reason="COMPLETED")
+        code, out = self.intake(support.github_effort(self.tmp))
+        self.assertEqual(code, 0)
+        self.assertIn("Read from GitHub: lead/recipes (milestone 004-archive).", out)
+        self.assertIn("1 released issues match", out)
+        self.assertIn("## Exact title matches for map issues without an id\n\nNone.", out)
+        self.assertIn("Every issue is closed as completed (1 issues).", out)
+
+    def test_findings(self):
+        self.fake.add_issue("lead/recipes", 12, "Add the filter bar", milestone="other")
+        self.fake.add_issue("lead/recipes", 14, "Archive a recipe from the recipe list", milestone=SLUG)
+        self.fake.add_issue("lead/recipes", 15, "Stray", milestone=SLUG)
+        code, out = self.intake(support.github_effort(self.tmp))
+        self.assertIn("| 1 | #12 | OPEN | Add the filter bar | milestone other on GitHub |", out)
+        self.assertIn("| 2 | Archive a recipe from the recipe list | #14 | OPEN |", out)
+        self.assertIn("| #15 | OPEN | Stray |", out)
+        self.assertIn("Not every issue is closed as completed (3 of 3)", out)
+
+    def test_missing_and_not_planned(self):
+        effort = support.github_effort(self.tmp)
+        code, out = self.intake(effort)
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 1 | #12 |  |  | not on GitHub |", out)
+        self.fake.add_issue("lead/recipes", 12, "Add the filter bar", milestone=SLUG, state="CLOSED", reason="NOT_PLANNED")
+        self.assertIn("closed as not planned", self.intake(effort)[1])
+
+    def test_unreachable(self):
+        self.fake.update(lambda s: s["repos"].clear())
+        code, out = self.intake(support.github_effort(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith("GitHub can't be read:"), out)
+
+
+class Status(GhIntakeTest):
+    def test_status_from_links_and_close_state(self):
+        self.fake.add_issue("lead/recipes", 12, "Done", state="CLOSED", reason="COMPLETED")
+        self.fake.add_issue("lead/recipes", 13, "Review", prs=[OPEN_PR])
+        self.fake.add_issue("lead/recipes", 14, "Draft PR", prs=[{"number": 58, "state": "OPEN", "isDraft": True}])
+        self.fake.add_issue("lead/recipes", 15, "Branch", branches=["15-branch"], labels=["afk"])
+        self.fake.add_issue("lead/recipes", 16, "Held", labels=["afk", "on-hold"])
+        code, out = self.intake(support.github_effort(self.tmp), "--status", "#12", "#13", "#14", "#15", "#16", "#99")
+        self.assertEqual(out.splitlines()[2:], [
+            "- #12: done (closed as completed); STARTED",
+            "- #13: in review (pull request #57); STARTED",
+            "- #14: started (pull request #58); STARTED",
+            "- #15: started (branch 15-branch); STARTED",
+            "- #16: open, nothing linked; unstarted; on hold",
+            "- #99: not on GitHub"])
+
+
+class Descriptions(GhIntakeTest):
+    def test_description_and_descriptions(self):
+        self.fake.add_issue("lead/recipes", 12, "Add the filter bar", body="Edit `src/recipes/routes.py`.\n")
+        effort = support.github_effort(self.tmp)
+        self.assertEqual(self.intake(effort, "--description", "#12"), (0, "Edit `src/recipes/routes.py`.\n\n"))
+        code, out = self.intake(effort, "--descriptions")
+        self.assertEqual(json.loads(out), {"id": "#12", "title": "Add the filter bar",
+                                           "text": "Edit `src/recipes/routes.py`.\n", "subtasks": []})
+        self.assertEqual(self.intake(effort, "--description", "#77")[0], 1)
+
+
+class Verify(GhIntakeTest):
+    def release(self, effort):
+        self.fake.add_issue("lead/recipes", 12, "Add the filter bar", milestone=SLUG)
+        result = subprocess.run([str(SCRIPTS / "gh_release"), str(effort), "2"], capture_output=True, text=True,
+                                env=self.fake.env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_a_released_issue_matches_its_file(self):
+        effort = support.github_effort(self.tmp, state="READY")
+        self.release(effort)
+        code, out = self.intake(effort, "--verify", "#13", str(effort / "issues" / "2-archive.md"))
+        self.assertEqual(code, 0)
+        self.assertIn("Matches: everything the file posts is on GitHub as written (native blocking wired).", out)
+
+    def test_every_difference(self):
+        effort = support.github_effort(self.tmp, state="READY")
+        self.release(effort)
+
+        def change(s):
+            issue = s["repos"]["lead/recipes"]["issues"]["13"]
+            issue.update(title="Archive recipes", milestone=None, labels=["hitl"],
+                         body=issue["body"].replace("a1b2c3d", "ffffff0"), blocked_by=["lead/recipes#9"])
+        self.fake.update(change)
+        code, out = self.intake(effort, "--verify", "#13", str(effort / "issues" / "2-archive.md"))
+        self.assertIn("5 differences:", out)
+        self.assertIn("- Title: file \"Archive a recipe from the recipe list\", GitHub \"Archive recipes\".", out)
+        self.assertIn("- Label: the file is afk; GitHub has hitl.", out)
+        self.assertIn("- Milestone: GitHub has none, not 004-archive.", out)
+        self.assertIn("native blocking has lead/recipes#9", out)
+        self.assertIn("Body differs", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

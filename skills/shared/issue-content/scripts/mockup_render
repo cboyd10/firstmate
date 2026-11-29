@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+mockup_render: render a mockup (UI-SPEC.md) to a full-height PNG and list
+what would silently break it.
+
+Usage:
+  mockup_render <name>-mockup.html [--width N]
+
+Checks, run every time:
+  - every var(--x) used without a fallback names a custom property the page
+    defines (a missing one silently drops the whole rule),
+  - no http(s):// reference in src, href, or url() (the mockup must stand
+    alone),
+  - every local reference in src, href, or url() exists.
+Render: finds google-chrome, chromium, or chromium-browser, measures the
+page height at 1280px wide, then screenshots it at 1280 x that height to
+<name>-mockup.png beside the HTML. --width N renders at N px instead, to
+<name>-mockup-N.png, leaving the 1280 PNG alone (a fit claim at another
+width). With no Chrome, the checks still run and the render is skipped.
+
+Prints `<png path> (WxH)` and one line per problem. Exit 0 when the PNG was
+written and nothing is wrong; 1 otherwise.
+"""
+
+import os
+import pathlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+WIDTH = 1280
+CHROMES = ("google-chrome", "chromium", "chromium-browser")
+REF = re.compile(r"""(?:\b(?:src|href)\s*=\s*["']([^"']*)["']|url\(\s*["']?([^"')]*)["']?\s*\))""", re.I)
+MEASURE = ("<script>addEventListener('load',function(){document.documentElement.setAttribute("
+           "'data-mockup-height',Math.ceil(Math.max(document.documentElement.scrollHeight,"
+           "document.body?document.body.scrollHeight:0)));});</script>")
+
+
+def problems(html_path):
+    html = html_path.read_text(encoding="utf-8", errors="replace")
+    out = []
+    defined = set(re.findall(r"(--[\w-]+)\s*:", html))
+    for name, fallback in re.findall(r"var\(\s*(--[\w-]+)\s*(,)?", html):
+        if name not in defined and not fallback:
+            out.append(f"CSS custom property used but not defined: var({name})")
+    for match in REF.finditer(html):
+        ref = (match.group(1) if match.group(1) is not None else match.group(2)).strip()
+        if not ref or ref.startswith(("#", "data:", "mailto:", "tel:", "javascript:", "about:")):
+            continue
+        if re.match(r"(?i)^(https?:)?//", ref):
+            out.append(f"External reference (the mockup must stand alone): {ref}")
+            continue
+        local = urllib.parse.unquote(ref.split("#")[0].split("?")[0])
+        if local and not (html_path.parent / local).exists():
+            out.append(f"Missing local reference: {ref}")
+    return list(dict.fromkeys(out))
+
+
+def find_chrome():
+    for name in CHROMES:
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def chrome_args(chrome, *extra):
+    return [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
+            "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=3000", *extra]
+
+
+def measure(chrome, html_path, width=WIDTH):
+    """Page height in CSS pixels at width, from a temporary copy beside the original."""
+    text = html_path.read_text(encoding="utf-8", errors="replace")
+    fd, tmp = tempfile.mkstemp(dir=html_path.parent, prefix=".measure-", suffix=".html")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text + MEASURE)
+        result = subprocess.run(chrome_args(chrome, f"--window-size={width},800", "--dump-dom",
+                                            pathlib.Path(tmp).as_uri()),
+                                capture_output=True, text=True, timeout=60)
+    finally:
+        pathlib.Path(tmp).unlink(missing_ok=True)
+    match = re.search(r'data-mockup-height="(\d+)"', result.stdout)
+    return int(match.group(1)) if match else None
+
+
+def png_size(path):
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if head[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return struct.unpack(">II", head[16:24])
+
+
+def render(chrome, html_path, png_path, width=WIDTH):
+    """(width, height) of the written PNG, or raise RuntimeError."""
+    height = measure(chrome, html_path, width)
+    if not height:
+        raise RuntimeError("couldn't measure the page height")
+    png_path.unlink(missing_ok=True)
+    subprocess.run(chrome_args(chrome, f"--window-size={width},{height}", f"--screenshot={png_path}",
+                               html_path.resolve().as_uri()),
+                   capture_output=True, text=True, timeout=120)
+    size = png_size(png_path) if png_path.exists() else None
+    if not size:
+        raise RuntimeError("Chrome wrote no PNG")
+    return size
+
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    args, width = argv[1:], WIDTH
+    if len(args) == 3 and args[1] == "--width" and args[2].isdigit() and int(args[2]) > 0:
+        args, width = args[:1], int(args[2])
+    if len(args) != 1 or not args[0].endswith(".html"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    html_path = pathlib.Path(args[0])
+    if not html_path.exists():
+        print(f"No such file: {html_path}")
+        return 1
+    png_path = html_path.with_suffix(".png")
+    if width != WIDTH:
+        png_path = png_path.with_name(f"{png_path.stem}-{width}.png")
+    found = problems(html_path)
+    chrome = find_chrome()
+    ok = False
+    if chrome is None:
+        print(f"Render skipped: no Chrome found ({', '.join(CHROMES)}).")
+    else:
+        try:
+            width, height = render(chrome, html_path, png_path, width)
+            print(f"{png_path} ({width}×{height})")
+            ok = True
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
+            print(f"Render failed: {error}")
+    for line in found:
+        print(line)
+    return 0 if ok and not found else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

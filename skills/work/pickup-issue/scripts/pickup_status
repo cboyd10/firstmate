@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+pickup_status: where a pickup stands and what to do next. Run first, always.
+
+Usage:
+  pickup_status KEY                 the stage, the next step, and on done or
+                                    stopped the report
+  pickup_status KEY --extra-round   open one more round on a done or stopped
+                                    pickup (the only way past the cap)
+
+Stages: approach-pending, implementing, round-N, needs-input, done, stopped.
+Prints "stage: none" when there's no record yet (run pickup_start). Reads
+the record only, plus `git log` in the worktree to confirm nothing was
+committed; --extra-round sets the stage to implementing.
+"""
+
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pickup_lib as pl  # noqa: E402
+
+NEXT = {
+    "approach-pending": "orient, grill, and write approach.json, then the gate (SKILL.md 2-4)",
+    "implementing": "implement, or fix the last round's fix list (SKILL.md 5 or 9)",
+    "needs-input": "grill the findings routed to the lead (SKILL.md 8), then pickup_round {key}",
+}
+
+
+def round_summary(n, findings, routing, closed):
+    open_ = pl.live_findings(findings, routing, closed)
+    if not open_:
+        fixed = sum(1 for f in findings.get("findings", []) if f["status"] == "fixed" and f.get("fixed_reason"))
+        return f"round {n}: clean" + (f" ({fixed} fixed since the last round)" if fixed and n > 1 else "")
+    fixes = [f for f in open_ if routing.get(f["id"], {}).get("route") == "fix"]
+    lead = [routing.get(f["id"], {}) for f in open_ if routing.get(f["id"], {}).get("route") == "lead"]
+    parts = [f"{len(open_)} found"]
+    if fixes:
+        parts.append(f"{len(fixes)} sent to fix")
+    if lead:
+        detail = ", ".join(f"rule {r.get('rule')}, {r.get('resolution') or 'waiting'}" for r in lead)
+        parts.append(f"{len(lead)} to lead ({detail})")
+    return f"round {n}: " + " · ".join(parts)
+
+
+def commits_line(state):
+    wt = pathlib.Path(state["worktree"])
+    if not wt.is_dir() or not state["base"].get("commit"):
+        return "worktree missing"
+    count = pl.git(wt, "rev-list", "--count", f"{state['base']['commit']}..HEAD").stdout.strip()
+    return "nothing committed" if count == "0" else f"{count} commit(s) on the branch (pickups never commit; check them)"
+
+
+def report(rec, state):
+    key, base = state["key"], state["base"]
+    head = f"{key} {state['stage']}"
+    if state["stage"] == "stopped" and state.get("stopped"):
+        s = state["stopped"]
+        head += f" ({'the cap, after round ' + str(s['round']) if s['reason'] == 'cap' else s['reason']})"
+    lines = [f"{head} · worktree {state['worktree']} · branch {state['branch']} · base {base['ref']} {(base.get('commit') or '')[:12]}"]
+    trace = pl.load(rec / "trace.json", {}) or {}
+    adr = sum(1 for c in trace.get("choices", []) if c.get("adr_candidate"))
+    last_clean = None
+    for n in range(1, state["round"] + 1):
+        findings, routing = pl.round_files(rec, n)
+        if findings:
+            closed = pl.closed_before(rec, n)
+            lines.append(round_summary(n, findings, routing or {}, closed))
+            last_clean = all((routing or {}).get(f["id"], {}).get("resolution") in pl.CLOSING
+                             for f in pl.live_findings(findings, routing or {}, closed))
+    if state["stage"] == "stopped" and state.get("stopped", {}).get("open"):
+        lines.append("still open: " + ", ".join(state["stopped"]["open"]))
+    review = "no review yet" if last_clean is None else ("last review clean" if last_clean else "last review has open findings")
+    lines.append(f"pickup_check {'passed' if state['round'] else 'not passed yet'} · {review} · "
+                 f"{pl.plural(state['check_failures'], 'check failure')} on the way")
+    lines.append(f"record: {rec / 'PICKUP.md'} · {pl.plural(adr, 'ADR candidate')} · {commits_line(state)}")
+    return lines
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    extra = "--extra-round" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--extra-round"]
+    if len(args) != 1:
+        sys.exit("Usage: pickup_status KEY [--extra-round]")
+    key = args[0].upper()
+    rec = pl.record_for(key)
+    if rec is None or not (rec / "state.json").exists():
+        print(f"{key} · stage: none · no pickup record")
+        print(f"next: intake, pickup_start {key} (SKILL.md 1)")
+        return
+    state = pl.load_state(rec)
+    if extra:
+        pl.need_stage(state, "done", "stopped")
+        if state.get("stopped") and state["stopped"].get("round") == 0:
+            raise pl.Stop(f"{key} was stopped at intake ({state['stopped']['reason']}); there's no round to extend.", 2)
+        state["extra_rounds"] += 1
+        state["stopped"] = None
+        pl.advance(rec, state, "implementing", "pickup_status --extra-round")
+        print(f"{key} · extra round {state['round'] + 1} opened · stage implementing")
+        print(f"next: the implementer fixes any finding the lead resolved `fix`, then pickup_check {key} builds round "
+              f"{state['round'] + 1} (SKILL.md 9)")
+        return
+    stage = state["stage"]
+    print(f"{key} · stage: {stage} · round {state['round']} · record {rec}")
+    if stage in ("done", "stopped"):
+        for line in report(rec, state):
+            print(line)
+        if not (state.get("stopped") or {}).get("round") == 0:
+            print(f"next: show this report; offer one extra round (pickup_status {key} --extra-round)")
+    elif stage.startswith("round-"):
+        print(f"next: review round {state['round']} (SKILL.md 6); brief {pl.round_dir(rec, state['round']) / 'brief.md'}")
+    else:
+        print("next: " + NEXT[stage].format(key=key))
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

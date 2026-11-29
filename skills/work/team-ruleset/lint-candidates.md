@@ -1,0 +1,9 @@
+<!-- Audience: human + agent. Candidates the lead decided belong in a linter. Written only through ruleset-candidates, with the lead's approval. -->
+# Lint candidates
+
+Candidates the lead decided a linter should enforce instead of a ruleset rule.
+review-pr never offers a slug listed here. One entry each:
+
+`- {slug} · {what the lint rule checks} · {linter, if known} · {date}`
+
+(none yet)

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""
+cold_read_check: the cold read's two script steps (planning-loop WRITE.md,
+Cold read; issue-content COLD-READ.md).
+
+Usage:
+  cold_read_check <effort folder> <n> --brief [--repo <clone>]
+  cold_read_check <effort folder> <n> --report <report.json> [--not-cold]
+
+--brief copies ticket #n as it reaches the target to cold-read/<n>-ticket.md
+(without the audience comment, the file's own `**Field:**` lines, `## Review`,
+or `## Attachments`) and prints the reader's brief. The repo is the home repo
+(the one holding the effort folder) unless --repo names another clone.
+
+--report checks a reader's JSON report (cold-read/<n>.json) against
+COLD-READ.md's schema and base pass rule, then the connector's `cold_read` value
+(its `match` and `on_mismatch`). On PASS or FAIL it writes the Cold read line
+into the ticket's `## Review` after the Breakdown line (and after "Written in
+the main session." when present), replacing an earlier Cold read block: each
+failure as a `- Failed: ...` bullet, then each flag as a bullet. --not-cold
+marks a report the main session wrote itself (the fallback): the line says
+"not cold".
+
+Exit 0 on PASS or a brief, 1 on FAIL or a refusal, 2 on bad usage or a report
+that doesn't fit the schema (treat it as no report).
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+SKILLS_ROOT = HERE.parents[2]  # Paths rule 3: from this file's real location
+sys.path.insert(0, str(HERE))
+import issue_sections  # noqa: E402
+
+AGENT = HERE.parent / "agents" / "cold-reader.md"
+BINDING = ("Required behavior", "Technical requirements", "Acceptance criteria", "Test criteria")
+FILE_ONLY = ("Review", "Attachments")
+PLAN_FIELDS = ("files", "test_seams", "verify", "steps")
+BRIEF = """Ticket:   {ticket}
+Repo:     {repo}
+Headings: {syntax}
+Read the ticket, then the repo, as a developer starting this ticket
+would. Read nothing else under .claude/efforts/, and open no attachment
+or mockup: the ticket must stand on its text. Follow
+~/.agents/skills/issue-content/COLD-READ.md, Reader."""
+
+
+def _load_effort_map():
+    path = next(SKILLS_ROOT.glob("*/planning-loop/scripts/effort_map"))
+    loader = importlib.machinery.SourceFileLoader("effort_map", str(path))
+    spec = importlib.util.spec_from_loader("effort_map", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+effort_map = _load_effort_map()
+Refused = effort_map.Refused
+
+
+class BadReport(Exception):
+    """The report doesn't fit COLD-READ.md's schema."""
+
+
+# ---------------------------------------------------------------- the ticket copy
+
+def ticket_file(m, num):
+    files = m.issue_files(num)
+    if len(files) != 1:
+        raise Refused(f"#{num} needs exactly one file at issues/{num}-*.md; found {len(files)}.")
+    return files[0]
+
+
+def ticket_copy(text):
+    """The ticket as it reaches the target: no audience comment, field lines, Review, or Attachments."""
+    text = re.sub(r"(?s)\A\s*<!--.*?-->\s*", "", text)
+    out, skipping, in_opening = [], False, True
+    for line in text.splitlines():
+        heading = re.match(r"^## (?!#)\s*(.+?)\s*$", line)
+        if heading:
+            in_opening = False
+            skipping = heading.group(1) in FILE_ONLY
+        if skipping or (in_opening and re.match(r"^\*\*[^*]+:\*\*", line)):
+            continue
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
+
+
+def headings_of(copy):
+    """{heading: the section it belongs to} for every heading in the copy, "Opening" included.
+    A `##` heading and a wiki `h3.` heading (a description section, as in a Jira issue file's
+    `## Description`) are sections themselves. A `###` heading belongs to the `##` section it
+    sits in (a UI state frame, a technical task); an `h4.`-`h6.` to the section above it."""
+    out, parent, wiki = {"Opening": "Opening"}, "Opening", None
+    fenced = False
+    for line in copy.splitlines():
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+        if fenced:
+            continue
+        top = re.match(r"^## (?!#)\s*(.+?)\s*$", line)
+        h3 = re.match(r"^h3\.\s*(.+?)\s*$", line)
+        sub = re.match(r"^(?:#{3,6} |h[4-6]\.\s*)(.+?)\s*$", line)
+        if top:
+            parent, wiki = top.group(1), None
+            out[parent] = parent
+        elif h3:
+            wiki = h3.group(1)
+            out[wiki] = wiki
+        elif sub:
+            owner = wiki if wiki and not line.startswith("#") else parent
+            out[sub.group(1)] = owner if owner != "Opening" else sub.group(1)
+    return out
+
+
+def binding(section):
+    """A binding section by name, whatever its case (a Jira file's `## Acceptance Criteria`)."""
+    return section.lower() in {b.lower() for b in BINDING}
+
+
+def cmd_brief(m, num, repo):
+    path = ticket_file(m, num)
+    folder = m.dir / "cold-read"
+    folder.mkdir(exist_ok=True)
+    copy = folder / f"{num}-ticket.md"
+    copy.write_text(ticket_copy(path.read_text(encoding="utf-8")), encoding="utf-8")
+    repo = pathlib.Path(repo).resolve() if repo else m.dir.resolve().parents[2]
+    if not repo.is_dir():
+        raise Refused(f"--repo {repo} isn't a folder.")
+    syntax = m.connector.ticket.get("heading_syntax", "##")
+    return BRIEF.format(ticket=copy.resolve(), repo=repo, syntax=syntax)
+
+
+# ---------------------------------------------------------------- the report
+
+def heading_key(name):
+    return " ".join(name.split()).casefold()
+
+
+def check_schema(report, headings):
+    """Problems raise BadReport. A section matching a heading but for case or spacing is
+    rewritten to the ticket's own heading, so judge() sees the real section."""
+    p = []
+    canonical = {heading_key(h): h for h in headings}
+    if not isinstance(report, dict):
+        raise BadReport(["the report isn't a JSON object"])
+    if not isinstance(report.get("model"), str) or not report["model"].strip():
+        p.append("model: needs the model the reader ran on")
+    for key in ("questions", "assumptions"):
+        items = report.get(key)
+        if not isinstance(items, list):
+            p.append(f"{key}: needs a list (empty when there are none)")
+            continue
+        for i, item in enumerate(items):
+            if not (isinstance(item, dict) and isinstance(item.get("section"), str)
+                    and isinstance(item.get("text"), str) and item["text"].strip()):
+                p.append(f"{key}[{i}]: needs a section and a text")
+            elif heading_key(item["section"]) in canonical:
+                item["section"] = canonical[heading_key(item["section"])]
+            else:
+                p.append(f"{key}[{i}]: section {item['section']!r} isn't a heading in the ticket or \"Opening\"")
+    plan = report.get("plan")
+    if not isinstance(plan, dict):
+        p.append("plan: needs files, test_seams, verify, and steps")
+    else:
+        for key in PLAN_FIELDS:
+            if not (isinstance(plan.get(key), list) and all(isinstance(v, str) for v in plan[key])):
+                p.append(f"plan.{key}: needs a list of strings")
+    if p:
+        raise BadReport(p)
+
+
+def norm(value):
+    value = value.strip().strip("`").strip()
+    value = re.sub(r"^\./", "", value)
+    return re.sub(r"\(\)$", "", value).strip().lower()
+
+
+def floor_model():
+    match = re.search(r"(?m)^model:\s*(\S+)", AGENT.read_text(encoding="utf-8")) if AGENT.exists() else None
+    return match.group(1).lower() if match else ""
+
+
+def judge(report, copy, headings, cold_read):
+    """(failures, flags) by the base pass rule, then the connector's matches."""
+    failures, flags = [], []
+    for q in report["questions"]:
+        failures.append(f"Question ({q['section']}): {q['text']}")
+    for a in report["assumptions"]:
+        if binding(headings.get(a["section"], a["section"])):
+            failures.append(f"Assumption in a binding section ({a['section']}): {a['text']}")
+        else:
+            flags.append(f"Assumption ({a['section']}): {a['text']}")
+    _, pairs = issue_sections.sections(copy, "##")
+    on_mismatch = cold_read.get("on_mismatch", "fail")
+    for field, section_name in cold_read.get("match", {}).items():
+        rows = issue_sections.table(issue_sections.section(pairs, section_name))
+        want = {norm(next(iter(r.values()), "")) for r in rows} - {""}
+        have = {norm(v) for v in report["plan"].get(field, [])} - {""}
+        problems = [f"{section_name} has {v}; the reader's plan.{field} doesn't" for v in sorted(want - have)]
+        problems += [f"the reader's plan.{field} has {v}; {section_name} doesn't" for v in sorted(have - want)]
+        (failures if on_mismatch == "fail" else flags).extend(f"Plan mismatch: {x}" for x in problems)
+    return failures, flags
+
+
+def count(items, word):
+    return f"{len(items)} {word}" + ("" if len(items) == 1 else "s")
+
+
+def write_line(path, line, flags):
+    """Put the Cold read line and its flags into ## Review, replacing an earlier one."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"(?m)^## Review\s*$", text)
+    if not match:
+        raise Refused(f"issues/{path.name} has no ## Review to write the Cold read line into.")
+    head, review = text[:match.end()], text[match.end():]
+    lines = review.split("\n")
+    block = [line] + [f"- {f}" for f in flags]
+    start = next((i for i, l in enumerate(lines) if l.startswith("Cold read:")), None)
+    if start is not None:
+        end = start + 1
+        while end < len(lines) and (lines[end].startswith("- ") or lines[end].startswith("  - ")):
+            end += 1
+        lines[start:end] = block
+    else:
+        at = next((i for i, l in enumerate(lines) if l.startswith("Breakdown:")), None)
+        if at is None:
+            raise Refused(f"issues/{path.name}'s ## Review has no Breakdown: line; run effort_map lint first.")
+        at += 1
+        if at < len(lines) and lines[at].strip() == "Written in the main session.":
+            at += 1
+        lines[at:at] = block
+    path.write_text(head + "\n".join(lines), encoding="utf-8")
+
+
+def cmd_report(m, num, report_path, not_cold):
+    path = ticket_file(m, num)
+    report_path = pathlib.Path(report_path)
+    if not report_path.is_absolute() and not report_path.exists():
+        report_path = m.dir / report_path
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise BadReport([f"{report_path.name} can't be read as JSON: {error}"]) from error
+    copy_path = m.dir / "cold-read" / f"{num}-ticket.md"
+    copy = copy_path.read_text(encoding="utf-8") if copy_path.exists() else ticket_copy(path.read_text(encoding="utf-8"))
+    headings = headings_of(copy)
+    check_schema(report, headings)
+    c = m.connector
+    if not c.filled("cold_read"):
+        raise Refused(f"{c.name} waives cold_read, so there's no cold read to check.")
+    failures, flags = judge(report, copy, headings, c.slots["cold_read"].get("value", {}))
+    model = report["model"].strip()
+    floor = floor_model()
+    if floor and floor not in model.lower() and "haiku" not in model.lower():
+        model += f" (above the pickup floor, {floor})"
+    if failures:
+        kind = "failed, not cold" if not_cold else "failed"
+    else:
+        kind = "not cold" if not_cold else "pass"
+    line = (f"Cold read: {kind}, {count(report['questions'], 'question')}, "
+            f"{count(report['assumptions'], 'assumption')}, {model}")
+    bullets = [f"Failed: {f}" for f in failures]
+    write_line(path, line, bullets + flags)
+    head = [f"FAIL: {len(failures)} to fix"] if failures else ["PASS"]
+    return head + [line] + [f"- {f}" for f in bullets + flags] + [f"  wrote it into issues/{path.name}"], (1 if failures else 0)
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    args = argv[1:]
+    try:
+        if len(args) in (3, 5) and args[2] == "--brief" and (len(args) == 3 or args[3] == "--repo"):
+            m = effort_map.Map(args[0])
+            m.need_connector()
+            print(cmd_brief(m, int(args[1].lstrip("#")), args[4] if len(args) == 5 else None))
+            return 0
+        if len(args) in (4, 5) and args[2] == "--report" and (len(args) == 4 or args[4] == "--not-cold"):
+            m = effort_map.Map(args[0])
+            m.need_connector()
+            out, code = cmd_report(m, int(args[1].lstrip("#")), args[3], len(args) == 5)
+            print("\n".join(out))
+            return code
+    except Refused as refusal:
+        print(f"Refused: {refusal}")
+        return 1
+    except BadReport as bad:
+        print("Report invalid (treat it as no report):")
+        print("\n".join(f"- {p}" for p in bad.args[0]))
+        return 2
+    except ValueError:
+        pass
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

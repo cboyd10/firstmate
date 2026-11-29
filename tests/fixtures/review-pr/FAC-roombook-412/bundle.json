@@ -1,0 +1,620 @@
+{
+  "source": "bitbucket",
+  "fetched_at": "2026-11-24T08:10",
+  "jira_base_url": "https://jira.example.edu",
+  "runner": "srivera",
+  "pr": {
+    "project": "FAC",
+    "repo": "roombook",
+    "id": 412,
+    "url": "https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412",
+    "title": "FAC-318 Cancel a booking (back end)",
+    "jira_keys": [
+      "FAC-318"
+    ],
+    "description": "Adds DELETE /api/bookings/{id}. Only the booking's owner can cancel.\n\n**How to test:** book a room as staff user A, cancel it, then check the room shows as free for that slot.",
+    "author": {
+      "name": "dwhitfield",
+      "display": "Dana Whitfield"
+    },
+    "state": "OPEN",
+    "draft": false,
+    "from_branch": "FAC-318",
+    "to_branch": "master",
+    "head_commit": "9f8e7d6c0b1a2938475665aa01bc23de45f67890",
+    "reviewers": [
+      {
+        "name": "srivera",
+        "display": "Sam Rivera",
+        "status": "UNAPPROVED"
+      },
+      {
+        "name": "mortiz",
+        "display": "Marcus Ortiz",
+        "status": "APPROVED"
+      }
+    ],
+    "diff_truncated": false,
+    "clone": "/home/you/repos/fac/roombook.git",
+    "threads": [
+      {
+        "state": "RESOLVED",
+        "severity": "BLOCKER",
+        "file": "booking-service/src/main/java/edu/example/roombook/booking/BookingService.java",
+        "line": 64,
+        "line_type": "ADDED",
+        "file_type": "TO",
+        "orphaned": false,
+        "id": 9101,
+        "author": "Sam Rivera",
+        "created": "2026-11-22T21:13",
+        "text": "Does this check that the booking belongs to the caller? As written, anyone who knows the id can cancel it.",
+        "replies": [
+          {
+            "id": 9117,
+            "author": "Dana Whitfield",
+            "created": "2026-11-23T21:13",
+            "text": "Good catch, added the owner check and a test in 9f8e7d6.",
+            "replies": [],
+            "author_name": "dwhitfield"
+          }
+        ],
+        "kind": "task",
+        "author_name": "srivera"
+      },
+      {
+        "state": "OPEN",
+        "severity": "NORMAL",
+        "file": null,
+        "line": null,
+        "line_type": null,
+        "file_type": null,
+        "orphaned": false,
+        "id": 9140,
+        "author": "Marcus Ortiz",
+        "created": "2026-11-22T22:13",
+        "text": "Can you add how-to-test steps to the description?",
+        "replies": [
+          {
+            "id": 9188,
+            "author": "Dana Whitfield",
+            "created": "2026-11-26T21:13",
+            "text": "Added, see the description.",
+            "replies": [],
+            "author_name": "dwhitfield"
+          }
+        ],
+        "kind": "comment",
+        "author_name": "mortiz"
+      }
+    ],
+    "files": [
+      {
+        "path": "booking-service/src/main/java/edu/example/roombook/booking/BookingController.java",
+        "old_path": null,
+        "change": "MODIFY",
+        "binary": false,
+        "truncated": false,
+        "hunks": [
+          {
+            "old_start": 40,
+            "old_span": 5,
+            "new_start": 40,
+            "new_span": 11,
+            "truncated": false,
+            "lines": [
+              {
+                "type": "CONTEXT",
+                "old": 40,
+                "new": 40,
+                "text": "    @GetMapping(\"/{id}\")"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 41,
+                "new": 41,
+                "text": "    public BookingDto get(@PathVariable long id) {"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 42,
+                "new": 42,
+                "text": "        return bookingService.get(id);"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 43,
+                "new": 43,
+                "text": "    }"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 44,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 45,
+                "text": "    @DeleteMapping(\"/{id}\")"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 46,
+                "text": "    @ResponseStatus(HttpStatus.NO_CONTENT)"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 47,
+                "text": "    public void cancel(@PathVariable @Positive long id, @AuthenticationPrincipal StaffUser user) {"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 48,
+                "text": "        bookingService.cancel(id, user);"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 49,
+                "text": "    }"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 44,
+                "new": 50,
+                "text": "}"
+              }
+            ]
+          }
+        ],
+        "generated": false
+      },
+      {
+        "path": "booking-service/src/main/java/edu/example/roombook/booking/BookingService.java",
+        "old_path": null,
+        "change": "MODIFY",
+        "binary": false,
+        "truncated": false,
+        "hunks": [
+          {
+            "old_start": 57,
+            "old_span": 3,
+            "new_start": 57,
+            "new_span": 19,
+            "truncated": false,
+            "lines": [
+              {
+                "type": "CONTEXT",
+                "old": 57,
+                "new": 57,
+                "text": "        return toDto(booking);"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 58,
+                "new": 58,
+                "text": "    }"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 59,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 60,
+                "text": "    @Transactional"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 61,
+                "text": "    public void cancel(long id, StaffUser user) {"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 62,
+                "text": "        Booking booking = bookingRepository.findById(id)"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 63,
+                "text": "            .orElseThrow(() -> new BookingNotFoundException(id));"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 64,
+                "text": "        if (!booking.getOwnerId().equals(user.getId())) {"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 65,
+                "text": "            throw new AccessDeniedException(\"Not your booking\");"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 66,
+                "text": "        }"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 67,
+                "text": "        doCancel(booking);"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 68,
+                "text": "        log.info(\"Cancelled booking {} for room {}\", id, booking.getRoomId());"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 69,
+                "text": "    }"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 70,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 71,
+                "text": "    private void doCancel(Booking booking) {"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 72,
+                "text": "        booking.setStatus(BookingStatus.CANCELLED);"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 73,
+                "text": "        booking.setCancelledAt(Instant.now(clock));"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 74,
+                "text": "    }"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 59,
+                "new": 75,
+                "text": "}"
+              }
+            ]
+          }
+        ],
+        "generated": false
+      },
+      {
+        "path": "booking-service/src/main/resources/db/migrations/014_add_booking_cancelled_at.sql",
+        "old_path": null,
+        "change": "ADD",
+        "binary": false,
+        "truncated": false,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_span": 0,
+            "new_start": 1,
+            "new_span": 1,
+            "truncated": false,
+            "lines": [
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 1,
+                "text": "ALTER TABLE booking ADD (cancelled_at TIMESTAMP WITH TIME ZONE);"
+              }
+            ]
+          }
+        ],
+        "generated": false
+      },
+      {
+        "path": "booking-service/src/main/resources/static/openapi.json",
+        "old_path": null,
+        "change": "MODIFY",
+        "binary": false,
+        "truncated": false,
+        "hunks": [
+          {
+            "old_start": 210,
+            "old_span": 3,
+            "new_start": 210,
+            "new_span": 5,
+            "truncated": false,
+            "lines": [
+              {
+                "type": "CONTEXT",
+                "old": 210,
+                "new": 210,
+                "text": "    \"/api/bookings/{id}\": {"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 211,
+                "new": 211,
+                "text": "      \"get\": { \"operationId\": \"get\", \"tags\": [\"booking-controller\"] },"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 212,
+                "text": "      \"delete\": { \"operationId\": \"cancel\", \"tags\": [\"booking-controller\"],"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 213,
+                "text": "        \"responses\": { \"204\": { \"description\": \"No Content\" } } },"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 212,
+                "new": 214,
+                "text": "    }"
+              }
+            ]
+          }
+        ],
+        "generated": true
+      },
+      {
+        "path": "booking-service/src/test/java/edu/example/roombook/booking/BookingServiceTest.java",
+        "old_path": null,
+        "change": "MODIFY",
+        "binary": false,
+        "truncated": false,
+        "hunks": [
+          {
+            "old_start": 86,
+            "old_span": 3,
+            "new_start": 86,
+            "new_span": 23,
+            "truncated": false,
+            "lines": [
+              {
+                "type": "CONTEXT",
+                "old": 86,
+                "new": 86,
+                "text": "        assertThat(result.getRoomId()).isEqualTo(ROOM_12);"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 87,
+                "new": 87,
+                "text": "    }"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 88,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 89,
+                "text": "    @Test"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 90,
+                "text": "    void cancel_ownBooking_marksCancelled() {"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 91,
+                "text": "        Booking booking = aBooking().ownedBy(ALICE).build();"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 92,
+                "text": "        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 93,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 94,
+                "text": "        bookingService.cancel(7L, ALICE);"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 95,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 96,
+                "text": "        assertThat(booking.getStatus()).isEqualTo(BookingStatus.CANCELLED);"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 97,
+                "text": "        assertThat(booking.getCancelledAt()).isEqualTo(NOW);"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 98,
+                "text": "    }"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 99,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 100,
+                "text": "    @Test"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 101,
+                "text": "    void cancel_someoneElsesBooking_isDenied() {"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 102,
+                "text": "        Booking booking = aBooking().ownedBy(BOB).build();"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 103,
+                "text": "        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 104,
+                "text": ""
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 105,
+                "text": "        assertThatThrownBy(() -> bookingService.cancel(7L, ALICE))"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 106,
+                "text": "            .isInstanceOf(AccessDeniedException.class);"
+              },
+              {
+                "type": "ADDED",
+                "old": null,
+                "new": 107,
+                "text": "    }"
+              },
+              {
+                "type": "CONTEXT",
+                "old": 88,
+                "new": 108,
+                "text": "}"
+              }
+            ]
+          }
+        ],
+        "generated": false
+      }
+    ],
+    "updated": 1795490000000,
+    "comment_count": 4,
+    "open_task_count": 0,
+    "build": {
+      "state": "SUCCESSFUL",
+      "since": "2026-11-24T08:02",
+      "url": "https://ci.example.edu/browse/FAC-RB-212",
+      "successful": 2,
+      "total": 2
+    },
+    "merge": {
+      "can_merge": true,
+      "conflicted": false,
+      "vetoes": [],
+      "state": "ok"
+    }
+  },
+  "since": {
+    "from_commit": "a1b2c3d",
+    "files": {
+      "booking-service/src/main/java/edu/example/roombook/booking/BookingService.java": [
+        64,
+        65,
+        66,
+        68
+      ],
+      "booking-service/src/test/java/edu/example/roombook/booking/BookingServiceTest.java": [
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107
+      ]
+    },
+    "fallback": null
+  },
+  "jira": [
+    {
+      "key": "FAC-301",
+      "type": "Story",
+      "status": "In Progress",
+      "summary": "Staff can cancel a room booking they made",
+      "epic": "FAC-280",
+      "url": "https://jira.example.edu/browse/FAC-301",
+      "via": [
+        "FAC-318"
+      ],
+      "links": [],
+      "sections": {
+        "_intro": "Rooms are often booked and then not used, so other staff can't find a free room. Staff should be able to cancel a booking they made from the My bookings page, which frees the room for someone else.\n\nNeeds:\n* Staff can cancel a booking they made\n* Staff can't cancel someone else's booking\n* A cancelled booking frees the room for that time slot\n* We record when a booking was cancelled"
+      },
+      "subtasks": {
+        "acceptance_criteria": [],
+        "defects": [],
+        "other": [],
+        "technical_tasks": [
+          {
+            "key": "FAC-318",
+            "type": "Technical Task",
+            "status": "In Review",
+            "summary": "Cancel endpoint (back end)",
+            "description": "DELETE endpoint plus a cancelled_at column."
+          },
+          {
+            "key": "FAC-319",
+            "type": "Technical Task",
+            "status": "To Do",
+            "summary": "Cancel button on My bookings (front end)",
+            "description": ""
+          }
+        ]
+      }
+    }
+  ]
+}

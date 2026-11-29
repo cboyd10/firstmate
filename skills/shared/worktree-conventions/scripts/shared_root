@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""
+shared_root: print the root that holds this repo's shared .claude/ docs
+(WORKTREE-CONTEXT.md's four steps in one command).
+
+Usage:
+  shared_root               run inside any checkout of the repo
+
+Prints one absolute path and exits 0:
+  - .claude/ isn't gitignored here: this checkout's top folder;
+  - it is, and the repo has a master (preferred) or main worktree: that one;
+  - it is, and there's neither: this checkout's top folder (the fallback).
+
+Exits 1 when the shared root is another worktree and this checkout also
+holds its own .claude/efforts/ or .claude/context/: two copies, and
+writing to the wrong one loses work. It prints both paths ("shared: ..." and "local: ...") and the
+caller asks which copy to use before any write. Exits 1 with a message
+outside a git repo.
+"""
+
+import pathlib
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+
+LOCAL_COPIES = ("efforts", "context")
+
+
+class Refused(Exception):
+    pass
+
+
+def local_copies(here):
+    """The shared .claude/ folders this checkout holds its own copy of."""
+    return [f".claude/{name}/" for name in LOCAL_COPIES if (here / ".claude" / name).is_dir()]
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+
+
+def main_worktree(cwd):
+    """Path of the master (preferred) or main worktree, or None."""
+    done = git(cwd, "worktree", "list", "--porcelain")
+    found, path, branch, prunable = {}, None, None, False
+    for line in done.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            path, branch, prunable = pathlib.Path(line[9:]), None, False
+        elif line.startswith("branch refs/heads/"):
+            branch = line[18:]
+        elif line.startswith("prunable"):
+            prunable = True
+        elif not line and path is not None:
+            if not prunable and branch in ("master", "main"):
+                found.setdefault(branch, path)
+            path = None
+    return found.get("master") or found.get("main")
+
+
+def resolve(cwd="."):
+    """(root, local): local is this checkout's path when it holds a second copy, else None."""
+    done = git(cwd, "rev-parse", "--show-toplevel")
+    if done.returncode != 0:
+        raise Refused(f"not inside a git repo: {pathlib.Path(cwd).resolve()}")
+    here = pathlib.Path(done.stdout.strip())
+    if git(here, "check-ignore", "-q", ".claude/").returncode != 0:
+        return here, None
+    root = main_worktree(here) or here
+    if root.resolve() != here.resolve() and local_copies(here):
+        return root, here
+    return root, None
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    if sys.argv[1:]:
+        sys.exit("Usage: shared_root")
+    try:
+        root, local = resolve()
+    except Refused as e:
+        sys.exit(f"shared_root: {e}")
+    if local:
+        print(f"shared: {root}\nlocal: {local}")
+        print(f"shared_root: this checkout holds its own {' and '.join(local_copies(local))} "
+              "besides the shared copy; ask which copy to use before any write", file=sys.stderr)
+        sys.exit(1)
+    print(root)
+
+
+if __name__ == "__main__":
+    main()

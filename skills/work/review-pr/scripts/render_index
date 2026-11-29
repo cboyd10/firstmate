@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""
+render_index: build index.html for the reviews folder. No network calls.
+
+Usage:
+  render_index [REVIEWS-DIR]     default: $FIRSTMATE_HOME/pr-reviews or ~/firstmate/pr-reviews
+
+Reads every PR folder's bundle.json, state.json, run.json, review.json, and
+dismissed.json, plus last-run.json:
+  {"at": "...", "previous_at": "... or null", "inbox": 16,
+   "skipped": [{"project", "repo", "id", "url", "title", "role", "reason": "draft|bot|no-key"}]}
+
+Each PR from the latest run lands in exactly one group, checked top to
+bottom (the rule table is printed on the page too). Below the groups: PRs
+that left the inbox, PRs not in the latest run, and the skip list.
+"""
+
+import datetime
+import html
+import json
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+
+SKIP_REASONS = [("draft", "Draft", "Review by URL when you want an early look."),
+                ("bot", "Bot authors", ""),
+                ("no-key", "No Jira key in the title", "Review by URL to get a guide without Purpose or Coverage.")]
+GROUPS = [("attention", "attn", "Needs your attention", "var(--block)",
+           "New commits since your review, a new message in a thread you started, replied in, or were mentioned in, or blocking findings you haven't dismissed."),
+          ("ready", "ready", "Ready to merge", "var(--met)",
+           "Build green, at least one approval and no Needs work, no open tasks, Bitbucket says it can merge (no conflicts, merge checks pass), and a finished review of the latest commit with no blocking findings you haven't dismissed."),
+          ("waiting", "wait", "Waiting", "var(--nonblock)", "Something changed, but nothing is waiting on you.")]
+
+
+def esc(text):
+    return html.escape(str(text), quote=True)
+
+
+def plural(n, one, many=None):
+    return one if n == 1 else (many or one + "s")
+
+
+def display_name(name):
+    """'Last, First M (Dept)' -> 'First Last', as the guide shows names."""
+    name = re.sub(r"\s*\(.*?\)", "", name or "").strip()
+    if "," in name:
+        last, first = [s.strip() for s in name.split(",", 1)]
+        return f"{first.split()[0]} {last}" if first else last
+    return name
+
+
+def load(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def when(value, with_time=True):
+    if not value:
+        return ""
+    try:
+        moment = datetime.datetime.fromisoformat(value) if isinstance(value, str) else datetime.datetime.fromtimestamp(value / 1000)
+    except ValueError:
+        return value
+    return moment.strftime("%a %b %-d, %-I:%M %p" if with_time else "%a %b %-d")
+
+
+class Pr:
+    def __init__(self, folder):
+        self.folder = folder
+        self.bundle = load(folder / "bundle.json", {})
+        self.pr = self.bundle.get("pr", {})
+        self.state = load(folder / "state.json", {}) or {}
+        self.run = load(folder / "run.json")
+        self.review = load(folder / "review.json")
+        self.dismissed = load(folder / "dismissed.json", {}) or {}
+        self.history = load(folder / "history.json", []) or []
+        listing = (self.run or {}).get("listing", {})
+        self.role = listing.get("role") or self.state.get("role") or "reviewer"
+        findings = (self.review or {}).get("findings", [])
+        self.open = [f for f in findings if f.get("status") == "open" and f["id"] not in self.dismissed]
+        self.blocking = [f for f in self.open if f["severity"] == "block"]
+        self.not_met = [c for c in (self.review or {}).get("criteria", []) if c.get("status") == "not_met"]
+
+    # Facts the groups read.
+    @property
+    def changes(self):
+        return (self.run or {}).get("changes", {})
+
+    @property
+    def listing(self):
+        return (self.run or {}).get("listing", {})
+
+    def build_state(self):
+        return (self.pr.get("build") or {}).get("state", "unknown")
+
+    def merge(self):
+        return self.pr.get("merge") or {"state": "unknown"}
+
+    def reviewed(self):
+        """A finished review of the PR's current head commit."""
+        return self.review is not None and bool(self.pr.get("head_commit")) and \
+            self.state.get("reviewed_commit") == self.pr.get("head_commit")
+
+    def failed(self):
+        """The run fetched this PR, but no finish recorded it."""
+        return bool(self.run and self.run.get("route") in ("full", "comments")
+                    and self.state.get("updated") != self.listing.get("updated", self.pr.get("updated")))
+
+    def group(self):
+        c, l = self.changes, self.listing
+        attention = bool(c.get("new_messages_for_you"))
+        if self.role == "reviewer":
+            attention = attention or c.get("new_commits") or bool(self.blocking)
+        else:
+            attention = attention or l.get("needs_work") or l.get("open_tasks", 0) > 0 \
+                or self.build_state() == "FAILED" or self.merge().get("conflicted")
+        if attention:
+            return "attention"
+        m = self.merge()
+        if (m.get("state") == "ok" and m.get("can_merge") and not m.get("conflicted") and not m.get("vetoes")
+                and l.get("approvals", 0) >= 1 and not l.get("needs_work") and self.build_state() == "SUCCESSFUL"
+                and not l.get("open_tasks") and self.reviewed() and not self.blocking):
+            return "ready"
+        if (self.run or {}).get("route") == "skip":
+            return "unchanged"
+        return "waiting"
+
+    def status(self):
+        if self.review is None:
+            return "Not reviewed yet"
+        n = len(self.blocking) + len(self.not_met)
+        return f"{n} {plural(n, 'thing')} in the way" if n else "Nothing blocks approval"
+
+    def ident(self):
+        return f'{self.pr.get("repo", self.folder.name)} #{self.pr.get("id", "")}'
+
+    def guide(self):
+        return f"{self.folder.name}/guide.html"
+
+    def task_line(self):
+        keys, jira = self.pr.get("jira_keys") or [], self.bundle.get("jira") or []
+        if not keys or not jira:
+            return ""
+        parent = jira[0]
+        if keys[0] == parent["key"]:
+            return f'{parent.get("type", "issue").lower()} {parent["key"]}'
+        return f'task {keys[0]} of {parent.get("type", "issue").lower()} {parent["key"]}'
+
+    def chips(self):
+        out, c = [], self.changes
+        if self.failed():
+            out.append(("c-fail", "Review failed this run; retried next run"))
+        if len(self.history) <= 1 and c.get("new_commits") and (self.run or {}).get("route") == "full" and not self.state.get("reviewed_commit"):
+            out.append(("c-other", "New: first review"))
+        elif c.get("new_commits"):
+            out.append(("c-other", "New commits"))
+        msgs = len(c.get("new_messages_for_you") or [])
+        if msgs:
+            out.append(("c-other", f"{msgs} new {plural(msgs, 'message')} for you"))
+        if c.get("new_tasks"):
+            out.append(("c-block", f'{c["new_tasks"]} new {plural(c["new_tasks"], "task")}'))
+        open_tasks = self.listing.get("open_tasks", 0)
+        if open_tasks:
+            out.append(("c-nb", f"{open_tasks} open {plural(open_tasks, 'task')}"))
+        if self.blocking:
+            out.append(("c-block", f"{len(self.blocking)} blocking {plural(len(self.blocking), 'finding')}"))
+        if self.not_met:
+            out.append(("c-block", f"{len(self.not_met)} {plural(len(self.not_met), 'criterion', 'criteria')} not met"))
+        qs = [f for f in self.open if f["severity"] == "question"]
+        if qs:
+            talk = " · raise in person" if any(f.get("talk") for f in qs) else ""
+            out.append(("c-q", f"{len(qs)} {plural(len(qs), 'question')}{talk}"))
+        nb = [f for f in self.open if f["severity"] == "nonblock"]
+        if nb:
+            out.append(("c-nb", f"{len(nb)} non-blocking"))
+        fixed = (self.history[-1].get("fixed") if self.history else []) or []
+        if fixed:
+            out.append(("c-met", f"{len(fixed)} fixed"))
+        if self.dismissed:
+            out.append(("c-other", f"{len(self.dismissed)} dismissed"))
+        l = self.listing
+        if l.get("needs_work"):
+            out.append(("c-block", "Needs work"))
+        if l.get("approvals"):
+            out.append(("c-met", f'Approved by {l["approvals"]}'))
+        b = self.pr.get("build") or {}
+        out.append({"SUCCESSFUL": ("c-build", "Build passed"), "FAILED": ("c-fail", f"Build failing since {when(b.get('since'))}"),
+                    "INPROGRESS": ("c-other", "Build running"), "none": ("c-other", "No build")}.get(b.get("state"), ("c-other", "Build unknown")))
+        m = self.merge()
+        if m.get("state") == "ok":
+            out.append(("c-fail", f'Conflicts with {self.pr.get("to_branch", "target")}') if m.get("conflicted") else
+                       ("c-build", "Can merge") if m.get("can_merge") else ("c-other", "Can't merge yet"))
+        files = [f for f in self.pr.get("files", []) if not f.get("generated")]
+        if files:
+            added = sum(1 for f in files for h in f["hunks"] for x in h["lines"] if x["type"] == "ADDED")
+            removed = sum(1 for f in files for h in f["hunks"] for x in h["lines"] if x["type"] == "REMOVED")
+            out.append(("c-size", f"{len(files)} {plural(len(files), 'file')} · +{added} −{removed}"))
+        gaps = [k for k, ch in ((self.review or {}).get("issue_checks") or {}).items() if not ch.get("pass")]
+        if gaps:
+            names = {"what": "no what", "why": "no why", "criteria": "no criteria"}
+            out.append(("c-gap", "Issue gap: " + ", ".join(names.get(g, g) for g in gaps)))
+        return out
+
+    def sub(self):
+        bits = []
+        if self.role == "author":
+            names = [display_name(r.get("display") or r.get("name", "")) for r in self.pr.get("reviewers", [])]
+            bits.append("reviewers: " + (", ".join(names) or "none yet"))
+        else:
+            author = self.pr.get("author")
+            bits.append("by " + display_name(author.get("display") if isinstance(author, dict) else str(author or "")))
+        if self.task_line():
+            bits.append(self.task_line())
+        reviewed = self.state.get("reviewed_commit")
+        head = self.pr.get("head_commit", "")
+        if reviewed and head and reviewed != head:
+            bits.append(f"reviewed at <code>{esc(reviewed[:7])}</code>, now <code>{esc(head[:7])}</code>")
+        return "".join(f"<span>{b if '<code>' in b else esc(b)}</span>" for b in bits)
+
+    def row(self, extra_class=""):
+        chips = "".join(f'<span class="chip {c}">{esc(t)}</span>' for c, t in self.chips())
+        status = f'<span class="chip c-other">{esc(self.status())}</span>'
+        return (f'<article class="row{extra_class}"><div class="title"><span class="id">{esc(self.ident())}</span>{esc(self.pr.get("title", ""))}</div>'
+                f'<a class="open" href="{esc(self.guide())}">Open guide</a><div class="sub">{self.sub()}'
+                f'<span><a href="{esc(self.pr.get("url", "#"))}">Bitbucket</a></span></div><div class="chips">{status}{chips}</div></article>')
+
+    def lite(self, why):
+        return (f'<div class="lite"><span><span class="mono">{esc(self.ident())}</span> {esc(self.pr.get("title", ""))}</span>'
+                f'<a href="{esc(self.guide())}">Open guide</a><span class="why">{why}</span></div>')
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    root = pathlib.Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else firstmate_http.reviews_dir()
+    if not root.is_dir():
+        sys.exit(f"No reviews folder at {root}.")
+    last = load(root / "last-run.json", {}) or {}
+    prs = [Pr(p) for p in sorted(root.iterdir()) if p.is_dir() and (p / "bundle.json").exists()]
+    since = last.get("at") or ""
+    current = [p for p in prs if p.run and not p.state.get("gone") and (p.run.get("at") or "") >= since]
+    gone = [p for p in prs if p.state.get("gone")]
+    stale = [p for p in prs if p not in current and p not in gone]
+
+    buckets = {g: [] for g in ("attention", "ready", "waiting", "unchanged")}
+    mine = []
+    for p in current:
+        (mine if p.role == "author" else buckets[p.group()]).append(p)
+
+    sections, tally, n = [], [], 0
+    for gid, cls, title, color, hint in GROUPS[:2]:
+        n += 1
+        rows = "".join(p.row() for p in buckets[gid]) or '<p class="empty">None.</p>'
+        sections.append(f'<section id="{gid}" class="{cls}"><h2><span class="n">{n}</span>{title}</h2><p class="hint">{hint}</p><div class="rows">{rows}</div></section>')
+        tally.append(f'<a href="#{gid}"><span class="dot" style="background:{color}"></span>{title} <b>{len(buckets[gid])}</b></a>')
+    n += 1
+    tone = {"attention": "attn", "ready": "ready", "waiting": "wait", "unchanged": "unchanged"}
+    mine_rows = "".join(p.row(f" t-{tone[p.group()]}") for p in mine) or '<p class="empty">None.</p>'
+    sections.append(f'<section id="mine" class="mine"><h2><span class="n">{n}</span>Your PRs</h2><p class="hint">PRs you wrote, grouped by the same rules: '
+                    f'red needs you, green is ready to merge.</p><div class="rows">{mine_rows}</div></section>')
+    tally.append(f'<a href="#mine"><span class="dot" style="background:var(--accent)"></span>Your PRs <b>{len(mine)}</b></a>')
+    gid, cls, title, color, hint = GROUPS[2]
+    n += 1
+    rows = "".join(p.row() for p in buckets[gid]) or '<p class="empty">None.</p>'
+    sections.append(f'<section id="{gid}" class="{cls}"><h2><span class="n">{n}</span>{title}</h2><p class="hint">{hint}</p><div class="rows">{rows}</div></section>')
+    tally.append(f'<a href="#{gid}"><span class="dot" style="background:{color}"></span>{title} <b>{len(buckets[gid])}</b></a>')
+    unchanged = buckets["unchanged"]
+    lites = "".join(p.lite(f'Reviewed at <code>{esc((p.state.get("reviewed_commit") or "")[:7])}</code>. {esc(p.status())}.') for p in unchanged)
+    sections.append(f'<section id="unchanged"><details class="group"><summary>No change since last run<span class="n">{len(unchanged)}</span></summary>'
+                    f'<div class="body">{lites or "<p class=empty>None.</p>"}</div></details></section>')
+    tally.append(f'<a href="#unchanged"><span class="dot" style="background:var(--other)"></span>No change <b>{len(unchanged)}</b></a>')
+
+    if gone:
+        n += 1
+        words = {"MERGED": "Merged", "DECLINED": "Declined", "OPEN": "You were removed as a reviewer"}
+        lites = "".join(p.lite(f'{words.get(p.state["gone"].get("state"), "Left the inbox")} {esc(when(p.state["gone"].get("date")))}. '
+                               f'Last reviewed at <code>{esc((p.state.get("reviewed_commit") or "")[:7])}</code>.') for p in gone)
+        sections.append(f'<section id="gone"><h2><span class="n">{n}</span>No longer in your inbox</h2><p class="hint">Merged, declined, or you were removed as reviewer. '
+                        f'Guides stay until you delete the folder.</p><details class="group"><summary>Left the inbox<span class="n">{len(gone)}</span></summary><div class="body">{lites}</div></details></section>')
+    if stale:
+        n += 1
+        lites = "".join(p.lite(f'Last run {esc(when((p.run or {}).get("at")))}. {esc(p.status())}.') for p in stale)
+        sections.append(f'<section id="stale"><h2><span class="n">{n}</span>Not in the latest run</h2><p class="hint">Reviewed by URL, or not listed by the latest batch run.</p>'
+                        f'<details class="group"><summary>Earlier guides<span class="n">{len(stale)}</span></summary><div class="body">{lites}</div></details></section>')
+    skipped = last.get("skipped") or []
+    if skipped:
+        n += 1
+        groups = []
+        for reason, title, why in SKIP_REASONS:
+            items = [s for s in skipped if s.get("reason") == reason]
+            if items:
+                lines = "".join(f'<div class="lite"><span><span class="mono">{esc(s.get("repo", ""))} #{esc(s.get("id", ""))}</span> {esc(s.get("title", ""))}'
+                                f'{" (yours)" if s.get("role") == "author" else ""}</span><a href="{esc(s.get("url", "#"))}">Bitbucket</a>'
+                                f'{f"<span class=why>{esc(why)}</span>" if why else ""}</div>' for s in items)
+                groups.append(f'<div class="skipgrp"><h3>{title}</h3>{lines}</div>')
+        sections.append(f'<section id="skipped"><h2><span class="n">{n}</span>Skipped this run</h2><details class="group"><summary>Not reviewed, with the reason'
+                        f'<span class="n">{len(skipped)}</span></summary><div class="body">{"".join(groups)}</div></details></section>')
+    sections.append('''<section id="grouping" class="rules"><details class="group"><summary>How PRs are grouped</summary><div class="body">
+<p class="hint">Each PR lands in one group, checked top to bottom. A script decides from what Bitbucket reports and what the review found; Claude never picks the group.</p>
+<div class="tbox"><table><tbody>
+<tr><th>Needs your attention</th><td>A new message from someone else in a thread you started, replied in, or were mentioned in. As reviewer: new commits since your review, or blocking findings you haven't dismissed. As author: Needs work, open tasks, failing build, or conflicts.</td></tr>
+<tr><th>Ready to merge</th><td>Build green, at least one approval and no Needs work, no open tasks, Bitbucket's merge check passes (no conflicts, no vetoes), and the latest commit has a finished review with no blocking findings you haven't dismissed. A PR whose review failed or hasn't run waits.</td></tr>
+<tr><th>No change</th><td>Nothing above changed since the last run.</td></tr>
+<tr><th>Waiting</th><td>Everything else: waiting on other reviewers or on the author.</td></tr>
+</tbody></table></div>
+<p class="hint">Edited or deleted comments refresh the guide's comments section but don't count as new messages.</p></div></details></section>''')
+
+    meta = [f"This run: {esc(when(last.get('at')))}" if last.get("at") else "No batch run yet"]
+    if last.get("previous_at"):
+        meta.append(f"Previous run: {esc(when(last['previous_at']))}")
+    if last.get("inbox") is not None:
+        meta.append(f'{last["inbox"]} PRs in your inbox · {len(skipped)} skipped')
+    css = (HERE / "index/index.css").read_text()
+    page = f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PR reviews</title><style>{css}</style></head>
+<body><div class="wrap">
+<header><div class="label">PR reviews</div><h1>What changed since your last run</h1>
+<div class="meta">{"".join(f"<span>{m}</span>" for m in meta)}</div>
+<nav class="tally" aria-label="Groups">{"".join(tally)}</nav></header>
+{"".join(sections)}
+</div></body></html>
+'''
+    page = page.replace('<a href="http', '<a target="_blank" rel="noopener" href="http')
+    (root / "index.html").write_text(page)
+    counts = ", ".join(f"{len(buckets[g])} {label}" for g, label in (("attention", "need attention"), ("ready", "ready"), ("waiting", "waiting"), ("unchanged", "unchanged")))
+    print(f"Index: {counts}, {len(mine)} yours, {len(gone)} gone, {len(skipped)} skipped · {root / 'index.html'}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""
+jira_fetch: fetch Jira issues as JSON, resolved to the parent issues that
+hold the criteria, each with its sub-tasks, through a local cache.
+
+Usage:
+  jira_fetch KEY [KEY ...]          sync these issues, then print them
+  jira_fetch --epic EPIC-KEY        sync every issue under the epic, then print
+  add --cached                      print from the cache only; no Jira calls
+  add --refresh                     full fetch instead of a delta sync
+  jira_fetch --import-csv PATH ...  fill the cache from Jira CSV exports
+
+A key that names a sub-task (a technical task, say) brings in its parent.
+Output is a JSON array of parent records:
+  key, type, status, summary, epic, url, estimate_hours, attachments
+  (filenames), via (the input keys that led here), sections ({heading: text}
+  from the description's h3. headings; text before the first heading is under
+  "_intro"), links, and subtasks grouped by type (acceptance_criteria,
+  technical_tasks, defects, other), each with key, type, status, summary,
+  estimate_hours, description.
+
+Cache: one JSON file per Jira server under
+~/.cache/firstmate/jira/ (FIRSTMATE_JIRA_CACHE_DIR overrides). The first sync
+of an epic or key downloads it in full. Later syncs ask Jira only for issues
+updated since the last sync (a relative JQL window, so timezones don't
+matter, with 5 minutes of overlap). A full fetch replaces a set when its last
+full sync is over 7 days old, the cache format changed, or --refresh is
+given; that drops issues deleted in Jira, which a delta can't see. A CSV
+import marks what it loads as never synced, so the next API sync is full.
+Deleting the cache folder is always safe.
+
+CSV import: Jira caps an export's rows, so one export may
+be split across several files; pass them all in one call, and a sub-task's
+Parent id resolves across every file. A row whose Parent id resolves in none
+of them is reported in one line and left out, never imported as a parent.
+Jira's formula guard (a `'` before a leading -, +, =, or @) is removed.
+
+Settings: FIRSTMATE_JIRA_TOKEN (required except for --cached and
+--import-csv); FIRSTMATE_JIRA_BASE_URL (always required: it names the cache
+and builds issue links). Read-only: it only runs searches.
+Call count and elapsed time go to stderr. Other scripts import fetch() and
+import_csv() through load_jira_fetch() in firstmate_http.
+"""
+
+import argparse
+import csv
+import json
+import math
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import time
+import urllib.parse
+
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import firstmate_http  # noqa: E402
+
+# Data Center keeps the epic in a custom field; Jira Cloud uses "parent".
+EPIC_LINK_FIELD = "customfield_10606"
+FIELDS = ["summary", "issuetype", "status", "parent", "description", "issuelinks",
+          "timeoriginalestimate", "attachment", EPIC_LINK_FIELD]
+PAGE_SIZE = 500
+KEYS_PER_QUERY = 200
+SUBTASK_GROUPS = {
+    "acceptance criteria": "acceptance_criteria",
+    "technical task": "technical_tasks",
+    "defect": "defects",
+}
+HEADING = re.compile(r"^h3\.\s*(.+?)\s*$")
+
+CACHE_VERSION = 1
+FULL_AFTER_SECONDS = 7 * 24 * 3600
+OVERLAP_MINUTES = 5
+PRIVATE = ("_description", "_synced", "_full")  # cache-only fields, never printed
+
+
+# ---------------------------------------------------------------- Jira calls
+
+class Jira:
+    def __init__(self, client):
+        self.client = client
+        self.base_url = client.base_url
+
+    @property
+    def calls(self):
+        return self.client.calls
+
+    def search(self, jql):
+        """Run one JQL search across all pages; return the issues."""
+        issues, start = [], 0
+        while True:
+            try:
+                page = self.client.post("rest/api/2/search",
+                                        {"jql": jql, "fields": FIELDS, "startAt": start, "maxResults": PAGE_SIZE})
+            except firstmate_http.HttpError as error:
+                if error.status == 400:
+                    sys.exit(f"Jira rejected the search: {error.body}")
+                raise
+            issues.extend(page["issues"])
+            start += len(page["issues"])
+            if not page["issues"] or start >= page["total"]:
+                return issues
+
+    def by_keys(self, jql_field, keys, extra=""):
+        """Search `jql_field in (keys) [AND extra]`, chunked so the query stays a sane size."""
+        keys, found = sorted(set(keys)), []
+        clause = f" AND {extra}" if extra else ""
+        for i in range(0, len(keys), KEYS_PER_QUERY):
+            found.extend(self.search(f"{jql_field} in ({','.join(keys[i:i + KEYS_PER_QUERY])}){clause} ORDER BY key"))
+        return found
+
+
+def updated_since(seconds_ago):
+    """A JQL filter for issues updated in the last `seconds_ago`, plus overlap."""
+    return f'updated >= "-{math.ceil(seconds_ago / 60) + OVERLAP_MINUTES}m"'
+
+
+# ---------------------------------------------------------------- records
+
+def split_sections(description):
+    sections, current, lines = {}, "_intro", []
+    for line in (description or "").splitlines():
+        match = HEADING.match(line.strip())
+        if match:
+            if "\n".join(lines).strip():
+                sections[current] = "\n".join(lines).strip()
+            current, lines = match.group(1), []
+        else:
+            lines.append(line)
+    if "\n".join(lines).strip():
+        sections[current] = "\n".join(lines).strip()
+    return sections
+
+
+def is_subtask(issue):
+    return issue["fields"]["issuetype"].get("subtask", False)
+
+
+def hours(seconds):
+    return None if seconds in (None, "") else round(int(seconds) / 3600, 2)
+
+
+def parent_record(issue, base_url, now):
+    f = issue["fields"]
+    links = []
+    for link in f.get("issuelinks") or []:
+        if link.get("outwardIssue"):
+            links.append({"type": link["type"]["outward"], "key": link["outwardIssue"]["key"]})
+        elif link.get("inwardIssue"):
+            links.append({"type": link["type"]["inward"], "key": link["inwardIssue"]["key"]})
+    return {
+        "key": issue["key"],
+        "type": f["issuetype"]["name"],
+        "status": f["status"]["name"],
+        "summary": f["summary"],
+        "epic": f.get(EPIC_LINK_FIELD),
+        "url": f"{base_url}/browse/{issue['key']}",
+        "estimate_hours": hours(f.get("timeoriginalestimate")),
+        "attachments": [a["filename"] for a in f.get("attachment") or []],
+        "via": [],
+        "sections": split_sections(f.get("description")),
+        "links": links,
+        "subtasks": empty_subtasks(),
+        "_description": f.get("description") or "",
+        "_synced": now,
+        "_full": now,
+    }
+
+
+def empty_subtasks():
+    return {group: [] for group in [*SUBTASK_GROUPS.values(), "other"]}
+
+
+def subtask_entry(issue):
+    f = issue["fields"]
+    return {
+        "key": issue["key"],
+        "type": f["issuetype"]["name"],
+        "status": f["status"]["name"],
+        "summary": f["summary"],
+        "estimate_hours": hours(f.get("timeoriginalestimate")),
+        "description": f.get("description") or "",
+    }
+
+
+def key_order(key):
+    project, _, number = key.partition("-")
+    return (project, int(number) if number.isdigit() else 0)
+
+
+# ---------------------------------------------------------------- the cache
+
+def server_base_url():
+    return firstmate_http.server_url("jira")
+
+
+class Cache:
+    """{version, issues: {parent key: record}, subtask_parent: {sub key: parent
+    key}, epics: {epic key: {synced, full, keys}}}; times are epoch seconds."""
+
+    def __init__(self, base_url):
+        folder = pathlib.Path(os.environ.get("FIRSTMATE_JIRA_CACHE_DIR")
+                              or pathlib.Path.home() / ".cache" / "firstmate" / "jira")
+        self.path = folder / f"{urllib.parse.urlparse(base_url).netloc or 'jira'}.json"
+        self.data = {"version": CACHE_VERSION, "issues": {}, "subtask_parent": {}, "epics": {}}
+        if self.path.exists():
+            try:
+                loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                if loaded.get("version") == CACHE_VERSION:
+                    self.data = loaded
+            except (OSError, ValueError):
+                pass  # unreadable cache: start over, the next sync is full
+
+    @property
+    def issues(self):
+        return self.data["issues"]
+
+    @property
+    def epics(self):
+        return self.data["epics"]
+
+    def parent_of(self, key):
+        if key in self.issues:
+            return key
+        return self.data["subtask_parent"].get(key)
+
+    def put_parent(self, record, keep_subtasks=False):
+        old = self.issues.get(record["key"])
+        if keep_subtasks and old:
+            record["subtasks"] = old["subtasks"]
+            record["_full"] = old["_full"]
+        self.issues[record["key"]] = record
+
+    def put_subtask(self, parent_key, entry):
+        index = self.data["subtask_parent"]
+        old_parent = index.get(entry["key"])
+        for owner in {old_parent, parent_key} - {None}:
+            if owner in self.issues:
+                for group in self.issues[owner]["subtasks"].values():
+                    group[:] = [s for s in group if s["key"] != entry["key"]]
+        if parent_key not in self.issues:
+            return
+        group = SUBTASK_GROUPS.get(entry["type"].lower(), "other")
+        target = self.issues[parent_key]["subtasks"][group]
+        target.append(entry)
+        target.sort(key=lambda s: key_order(s["key"]))
+        index[entry["key"]] = parent_key
+
+    def drop_parent(self, key):
+        record = self.issues.pop(key, None)
+        if record:
+            for group in record["subtasks"].values():
+                for sub in group:
+                    self.data["subtask_parent"].pop(sub["key"], None)
+
+    def save(self):
+        """Write atomically: a temp file in the same folder, renamed into place."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".jira-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except BaseException:
+            pathlib.Path(tmp).unlink(missing_ok=True)
+            raise
+
+
+# ---------------------------------------------------------------- syncing
+
+def full_parents(jira, cache, parents, now):
+    """Store these parent issues fresh, with all their sub-tasks."""
+    for issue in parents:
+        cache.drop_parent(issue["key"])
+        cache.put_parent(parent_record(issue, jira.base_url, now))
+    if parents:
+        for child in jira.by_keys("parent", [i["key"] for i in parents]):
+            cache.put_subtask(child["fields"]["parent"]["key"], subtask_entry(child))
+
+
+def delta_parents(jira, cache, keys, since, now):
+    """Refresh cached parents (and their sub-tasks) updated since `since`."""
+    if not keys:
+        return []
+    changed = [i for i in jira.by_keys("key", keys, since) if not is_subtask(i)]
+    for issue in changed:
+        cache.put_parent(parent_record(issue, jira.base_url, now), keep_subtasks=True)
+    for child in jira.by_keys("parent", keys, since):
+        cache.put_subtask(child["fields"]["parent"]["key"], subtask_entry(child))
+    for key in keys:
+        if key in cache.issues:
+            cache.issues[key]["_synced"] = now
+    return changed
+
+
+def sync_epic(jira, cache, epic, refresh, now):
+    state = cache.epics.get(epic)
+    if refresh or not state or now - state["full"] > FULL_AFTER_SECONDS:
+        found = [i for i in jira.search(f'"Epic Link" = {epic} ORDER BY key') if not is_subtask(i)]
+        new_keys = {i["key"] for i in found}
+        for gone in set(state["keys"] if state else []) - new_keys:
+            cache.drop_parent(gone)  # deleted, or moved out of the epic
+        full_parents(jira, cache, found, now)
+        cache.epics[epic] = {"synced": now, "full": now, "keys": sorted(new_keys, key=key_order)}
+        return
+    since = updated_since(now - state["synced"])
+    keys = set(state["keys"])
+    arrived = [i for i in jira.search(f'"Epic Link" = {epic} AND {since} ORDER BY key')
+               if not is_subtask(i) and i["key"] not in keys]
+    full_parents(jira, cache, arrived, now)
+    for issue in delta_parents(jira, cache, sorted(keys), since, now):
+        if issue["fields"].get(EPIC_LINK_FIELD) != epic:
+            keys.discard(issue["key"])  # moved out of the epic
+    keys |= {i["key"] for i in arrived}
+    cache.epics[epic] = {"synced": now, "full": state["full"], "keys": sorted(keys, key=key_order)}
+
+
+def sync_keys(jira, cache, keys, refresh, now):
+    known = {k: cache.parent_of(k) for k in keys}
+    stale = {p for p in known.values()
+             if p and (refresh or now - cache.issues[p]["_full"] > FULL_AFTER_SECONDS)}
+    fresh = sorted({p for p in known.values() if p} - stale)
+    unknown = [k for k, p in known.items() if not p] + sorted(stale)
+    if unknown:
+        given = jira.by_keys("key", unknown)
+        missing = set(unknown) - {i["key"] for i in given}
+        if missing:
+            print(f"Not found or not visible: {', '.join(sorted(missing))}", file=sys.stderr)
+        for gone in sorted(stale & missing):
+            cache.drop_parent(gone)  # deleted in Jira, or no longer visible
+        parents = {i["key"]: i for i in given if not is_subtask(i)}
+        need = {i["fields"]["parent"]["key"] for i in given if is_subtask(i)} - set(parents)
+        for issue in jira.by_keys("key", need):
+            parents[issue["key"]] = issue
+        full_parents(jira, cache, list(parents.values()), now)
+    if fresh:
+        oldest = min(cache.issues[p]["_synced"] for p in fresh)
+        delta_parents(jira, cache, fresh, updated_since(now - oldest), now)
+
+
+# ---------------------------------------------------------------- output
+
+def public(record, via):
+    out = {k: v for k, v in record.items() if k not in PRIVATE}
+    out["via"] = via
+    return out
+
+
+def select(cache, keys=None, epic=None):
+    """Parent records from the cache, with via, sorted by key."""
+    via = {}
+    if epic:
+        state = cache.epics.get(epic)
+        if not state:
+            print(f"{epic} is not in the Jira cache.", file=sys.stderr)
+        for key in state["keys"] if state else []:
+            via.setdefault(key, []).append(epic)
+    else:
+        missing = []
+        for key in keys:
+            parent = cache.parent_of(key)
+            if parent:
+                via.setdefault(parent, []).append(key)
+            else:
+                missing.append(key)
+        if missing:
+            print(f"Not in the Jira cache: {', '.join(missing)}", file=sys.stderr)
+    return [public(cache.issues[k], via[k]) for k in sorted(via, key=key_order) if k in cache.issues]
+
+
+def fetch(keys=None, epic=None, client=None, cached=False, refresh=False):
+    """Parent records for these keys (or this epic), for other scripts. Syncs
+    the cache first unless cached=True."""
+    keys = [k.upper() for k in keys or []]
+    epic = epic and epic.upper()
+    cache = Cache(client.base_url if client else server_base_url())
+    if not cached:
+        jira = Jira(client or firstmate_http.jira())
+        now = time.time()
+        if epic:
+            sync_epic(jira, cache, epic, refresh, now)
+        else:
+            sync_keys(jira, cache, keys, refresh, now)
+        cache.save()
+    return select(cache, keys=keys, epic=epic)
+
+
+def raw_description(key, base_url=None):
+    """One issue's description exactly as Jira holds it, from the cache, or None."""
+    cache = Cache(base_url or server_base_url())
+    key = key.upper()
+    if key in cache.issues:
+        return cache.issues[key]["_description"]
+    parent = cache.parent_of(key)
+    for group in cache.issues[parent]["subtasks"].values() if parent else []:
+        for sub in group:
+            if sub["key"] == key:
+                return sub["description"]
+    return None
+
+
+# ---------------------------------------------------------------- CSV import
+
+FORMULA_GUARD = re.compile(r"^'(?=[-+=@])")
+
+
+def unresolved_line(keys):
+    """The one line naming sub-task rows whose parent no file held."""
+    return (f"Not imported, parent not in the export: {', '.join(keys)} "
+            "(pass every file of a split export in one call).")
+
+
+def import_csv(csv_paths, base_url=None, unresolved=None):
+    """Fill the cache from one Jira CSV export or several (a path or a list of
+    paths). Imported records count as never synced, so the next API sync of
+    each is a full fetch. Returns the number of parent issues imported; the
+    keys of sub-task rows whose parent no file holds are appended to
+    `unresolved` when it's given."""
+    paths = [csv_paths] if isinstance(csv_paths, (str, os.PathLike)) else list(csv_paths)
+    rows = []
+    for path in paths:
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f)
+            header = next(reader, [])
+            rows += [[(name, FORMULA_GUARD.sub("", value)) for name, value in zip(header, row)]
+                     for row in reader]
+
+    def first(row, *names):
+        for name, value in row:
+            if name in names and value.strip():
+                return value.strip()
+        return ""
+
+    def all_of(row, name):
+        return [value for col, value in row if col == name and value.strip()]
+
+    id_to_key = {first(r, "Issue id"): first(r, "Issue key") for r in rows if first(r, "Issue id")}
+    base_url = (base_url or server_base_url()).rstrip("/")
+    cache = Cache(base_url)
+    parents, subtasks, epics, orphans = {}, [], {}, []
+    for row in rows:
+        key = first(row, "Issue key")
+        if not key:
+            continue
+        parent = first(row, "Parent key") or id_to_key.get(first(row, "Parent id"), "")
+        if not parent and first(row, "Parent id"):
+            orphans.append(key)
+            continue
+        description = first(row, "Description")
+        issue_type = first(row, "Issue Type")
+        estimate = first(row, "Original Estimate", "Original estimate")
+        if parent:  # only sub-tasks have a parent on Data Center; epics use Epic Link
+            subtasks.append((parent, {
+                "key": key, "type": issue_type, "status": first(row, "Status"),
+                "summary": first(row, "Summary"),
+                "estimate_hours": hours(estimate) if estimate.isdigit() else None,
+                "description": description,
+            }))
+            continue
+        epic = first(row, "Custom field (Epic Link)", "Epic Link") or None
+        if epic:
+            epics.setdefault(epic, []).append(key)
+        # Attachment cells read "date;user;filename;url".
+        attachments = [cell.split(";")[2] for cell in all_of(row, "Attachment") if cell.count(";") >= 3]
+        parents[key] = {
+            "key": key, "type": issue_type, "status": first(row, "Status"),
+            "summary": first(row, "Summary"), "epic": epic, "url": f"{base_url}/browse/{key}",
+            "estimate_hours": hours(estimate) if estimate.isdigit() else None,
+            "attachments": attachments, "via": [], "sections": split_sections(description),
+            "links": [], "subtasks": empty_subtasks(),
+            "_description": description, "_synced": 0, "_full": 0,
+        }
+    for key, record in parents.items():
+        cache.drop_parent(key)
+        cache.put_parent(record)
+    for parent, entry in subtasks:
+        cache.put_subtask(parent, entry)
+    for epic, keys in epics.items():
+        old = set(cache.epics.get(epic, {}).get("keys", []))
+        cache.epics[epic] = {"synced": 0, "full": 0, "keys": sorted(old | set(keys), key=key_order)}
+    cache.save()
+    if unresolved is not None:
+        unresolved.extend(sorted(orphans, key=key_order))
+    return len(parents)
+
+
+# ---------------------------------------------------------------- CLI
+
+def main():
+    parser = argparse.ArgumentParser(description="Fetch Jira issues resolved to their parents, as JSON")
+    parser.add_argument("keys", nargs="*", help="issue keys (any mix of parents and sub-tasks)")
+    parser.add_argument("--epic", help="fetch every issue under this epic instead")
+    parser.add_argument("--cached", action="store_true", help="read the cache only; no Jira calls")
+    parser.add_argument("--refresh", action="store_true", help="full fetch instead of a delta sync")
+    parser.add_argument("--import-csv", metavar="PATH", nargs="+",
+                        help="fill the cache from Jira CSV exports (every file of a split export)")
+    args = parser.parse_args()
+
+    if args.import_csv:
+        orphans = []
+        count = import_csv(args.import_csv, unresolved=orphans)
+        names = ", ".join(args.import_csv)
+        print(f"Imported {count} parent issues from {names} into the Jira cache.", file=sys.stderr)
+        if orphans:
+            print(unresolved_line(orphans), file=sys.stderr)
+        return
+    if bool(args.keys) == bool(args.epic):
+        parser.error("give issue keys or --epic, not both")
+    if args.cached and args.refresh:
+        parser.error("--cached and --refresh don't mix")
+
+    client = None if args.cached else firstmate_http.jira()
+    records = fetch(args.keys, args.epic, client, cached=args.cached, refresh=args.refresh)
+    subtasks = sum(len(v) for r in records for v in r["subtasks"].values())
+    source = "from the cache, no calls" if args.cached else client.summary()
+    print(f"{len(records)} parent issues, {subtasks} sub-tasks; {source}.", file=sys.stderr)
+    json.dump(records, sys.stdout, indent=2)
+    print()
+
+
+if __name__ == "__main__":
+    main()

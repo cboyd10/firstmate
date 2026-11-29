@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+review_dismiss: dismiss a finding, or bring it back, and re-render the guide.
+
+Usage:
+  review_dismiss PR F-ID REASON
+  review_dismiss --undo PR F-ID
+
+PR is the PR ID (1283), the folder name (FAC-roombook-1283), or a folder
+path. When an ID matches more than one folder, it lists them and stops: rerun
+with the folder name. Updates dismissed.json, notes the change under the
+latest history.json run, and re-renders guide.html. Never touches Bitbucket.
+
+A dismissed finding leaves the status line, the counts, and the index page.
+A later review raises it again only if the code it points at changes.
+"""
+
+import argparse
+import json
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+
+render_guide = firstmate_http.load_script(HERE / "render_guide")
+
+
+def find_folder(pr):
+    path = pathlib.Path(pr).expanduser()
+    if path.is_dir() and (path / "bundle.json").exists():
+        return path.resolve()
+    root = firstmate_http.reviews_dir()
+    if (root / pr / "bundle.json").exists():
+        return root / pr
+    matches = sorted(p for p in root.glob(f"*-{pr}") if (p / "bundle.json").exists()) if root.is_dir() else []
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        sys.exit(f"No reviewed PR matches {pr!r} in {root}.")
+    sys.exit(f"{pr!r} matches more than one PR: {', '.join(p.name for p in matches)}. Rerun with the folder name.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Dismiss a finding or bring it back")
+    parser.add_argument("--undo", action="store_true")
+    parser.add_argument("pr")
+    parser.add_argument("finding")
+    parser.add_argument("reason", nargs="*")
+    args = parser.parse_args()
+    folder = find_folder(args.pr)
+    fid = args.finding.upper()
+    reason = " ".join(args.reason).strip()
+
+    review = json.loads((folder / "review.json").read_text()) if (folder / "review.json").exists() else None
+    if review is None:
+        sys.exit(f"{folder.name} has no review yet, so there is nothing to dismiss.")
+    finding = next((f for f in review.get("findings", []) if f["id"] == fid), None)
+    if finding is None:
+        sys.exit(f"{fid} is not a finding on {folder.name}.")
+    history = json.loads((folder / "history.json").read_text()) if (folder / "history.json").exists() else []
+    if not history:
+        sys.exit(f"{folder.name} has no finished review yet; run review_finish first.")
+    dismissed = json.loads((folder / "dismissed.json").read_text()) if (folder / "dismissed.json").exists() else {}
+
+    if args.undo:
+        if fid not in dismissed:
+            sys.exit(f"{fid} on {folder.name} isn't dismissed.")
+        dismissed.pop(fid)
+        event = f"You brought back {{{fid}}}."
+    else:
+        if finding["status"] == "fixed":
+            sys.exit(f"{fid} on {folder.name} is already fixed.")
+        if not reason:
+            sys.exit("Give a reason: review_dismiss PR F-ID REASON")
+        dismissed[fid] = {"reason": reason, "at": firstmate_http.now(), "commit": review.get("commit"),
+                          "locations": finding.get("locations", [])}
+        event = f"You dismissed {{{fid}}}: {reason}"
+    history[-1].setdefault("later", []).append({"at": firstmate_http.now(), "text": event})
+
+    firstmate_http.write_json(folder / "dismissed.json", dismissed)
+    firstmate_http.write_json(folder / "history.json", history)
+    page, errs, ctx = render_guide.build(folder)
+    if errs:
+        print("Recorded, but the guide didn't re-render:", file=sys.stderr)
+        for e in errs:
+            print(f"  {e}", file=sys.stderr)
+        sys.exit(2)
+    (folder / "guide.html").write_text(page)
+    verb = "Brought back" if args.undo else "Dismissed"
+    print(f"{verb} {fid} on {folder.name}. Now: {render_guide.summary_line(ctx)}. {folder / 'guide.html'}")
+
+
+if __name__ == "__main__":
+    main()

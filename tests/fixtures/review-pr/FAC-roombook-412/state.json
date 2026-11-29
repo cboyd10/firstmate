@@ -1,0 +1,14 @@
+{
+  "reviewed_commit": "a1b2c3d",
+  "updated": 1795400000000,
+  "comment_count": 2,
+  "seen_comment_ids": [
+    9101,
+    9117,
+    9140
+  ],
+  "build": "SUCCESSFUL",
+  "merge": "ok",
+  "role": "reviewer",
+  "gone": null
+}

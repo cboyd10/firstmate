@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""
+bitbucket_pr_fetch: fetch one Bitbucket pull request as JSON (the bundle's
+"pr" part).
+
+Usage:
+  bitbucket_pr_fetch PR-URL
+
+Output: metadata (title, description, author, branches, head commit,
+updated, comment_count, reviewers), jira_keys from the title, build status,
+merge check, every comment thread keyed by Bitbucket comment ID (kind,
+state, severity, anchor, replies, raw markdown), and the changed files with
+diff hunks and old and new line numbers. Six calls per PR, plus paging.
+
+Build and merge are facts: when an endpoint fails, the value says
+"unknown"; nothing is guessed.
+
+Settings: FIRSTMATE_BITBUCKET_TOKEN (required), FIRSTMATE_BITBUCKET_BASE_URL
+(default: the host in the PR URL). Read-only. A summary goes to stderr.
+"""
+
+import datetime
+import json
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+
+JIRA_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+PR_URL = re.compile(r"(https?://[^/]+)/projects/([^/]+)/repos/([^/]+)/pull-requests/(\d+)")
+CONTEXT_LINES = 10
+
+
+def person(user):
+    user = user or {}
+    return {"name": user.get("name") or user.get("slug") or "", "display": user.get("displayName") or ""}
+
+
+def iso(millis):
+    if not millis:
+        return None
+    return datetime.datetime.fromtimestamp(millis / 1000).isoformat(timespec="minutes")
+
+
+def message(comment):
+    author = person(comment.get("author"))
+    return {
+        "id": comment["id"],
+        "author": author["display"] or "Unknown",
+        "author_name": author["name"],
+        "created": iso(comment.get("createdDate")),
+        "text": comment.get("text") or "",
+        "replies": [message(reply) for reply in comment.get("comments") or []],
+    }
+
+
+def comment_threads(activities):
+    threads = []
+    for activity in activities:
+        if activity.get("action") != "COMMENTED" or activity.get("commentAction") not in (None, "ADDED"):
+            continue
+        comment = activity.get("comment") or {}
+        anchor = activity.get("commentAnchor") or comment.get("anchor") or {}
+        severity = comment.get("severity") or "NORMAL"
+        threads.append({
+            "kind": "task" if severity == "BLOCKER" else "comment",
+            "state": comment.get("state") or "OPEN",
+            "severity": severity,
+            "file": anchor.get("path"),
+            "line": anchor.get("line"),
+            "line_type": anchor.get("lineType"),
+            "file_type": anchor.get("fileType"),
+            "orphaned": anchor.get("orphaned", False),
+            "_created_ms": comment.get("createdDate") or 0,
+            **message(comment),
+        })
+    threads.sort(key=lambda t: t.pop("_created_ms"))
+    return threads
+
+
+def count_replies(message):
+    return sum(1 + count_replies(r) for r in message.get("replies", []))
+
+
+def hunks(diff):
+    result = []
+    for hunk in diff.get("hunks") or []:
+        lines = []
+        for segment in hunk.get("segments") or []:
+            for line in segment.get("lines") or []:
+                lines.append({"type": segment["type"], "old": line.get("source"),
+                              "new": line.get("destination"), "text": line.get("line", "")})
+        result.append({
+            "old_start": hunk.get("sourceLine"), "old_span": hunk.get("sourceSpan"),
+            "new_start": hunk.get("destinationLine"), "new_span": hunk.get("destinationSpan"),
+            "truncated": hunk.get("truncated", False), "lines": lines,
+        })
+    return result
+
+
+def path_of(side):
+    return (side or {}).get("toString")
+
+
+def build_status(client, commit):
+    """One summary of every build reported on the head commit."""
+    try:
+        builds = client.pages(f"rest/build-status/1.0/commits/{commit}", limit=100)
+    except firstmate_http.HttpError as error:
+        return {"state": "unknown", "since": None, "url": None, "error": f"HTTP {error.status}"}
+    if not builds:
+        return {"state": "none", "since": None, "url": None}
+    for state in ("FAILED", "INPROGRESS"):
+        matching = [b for b in builds if b.get("state") == state]
+        if matching:
+            latest = max(matching, key=lambda b: b.get("dateAdded") or 0)
+            return {"state": state, "since": iso(latest.get("dateAdded")), "url": latest.get("url")}
+    latest = max(builds, key=lambda b: b.get("dateAdded") or 0)
+    return {"state": "SUCCESSFUL", "since": iso(latest.get("dateAdded")), "url": latest.get("url")}
+
+
+def merge_check(client, base):
+    try:
+        merge = client.get(f"{base}/merge")
+    except firstmate_http.HttpError as error:
+        return {"can_merge": None, "conflicted": None, "vetoes": [], "state": "unknown",
+                "error": f"HTTP {error.status}"}
+    return {
+        "can_merge": merge.get("canMerge"),
+        "conflicted": merge.get("conflicted"),
+        "vetoes": [v.get("summaryMessage") or v.get("detailedMessage") or "" for v in merge.get("vetoes") or []],
+        "state": "ok",
+    }
+
+
+def fetch(url, client=None):
+    match = PR_URL.match(url.strip())
+    if not match:
+        sys.exit(f"Cannot parse PR URL: {url!r}")
+    url_host, project, repo, pr_id = match.groups()
+    client = client or firstmate_http.Client("bitbucket", url_host)
+    base = f"rest/api/latest/projects/{project}/repos/{repo}/pull-requests/{pr_id}"
+
+    pr = client.get(base)
+    activities = client.pages(f"{base}/activities")
+    changes = client.pages(f"{base}/changes", {"withComments": "false"})
+    diff = client.get(f"{base}/diff", {"withComments": "false", "contextLines": CONTEXT_LINES})
+    head = pr["fromRef"].get("latestCommit", "")
+    build = build_status(client, head) if head else {"state": "unknown", "since": None, "url": None}
+    merge = merge_check(client, base)
+
+    diffs_by_path = {path_of(d.get("destination")) or path_of(d.get("source")): d for d in diff.get("diffs", [])}
+    files = []
+    for change in changes:
+        path = path_of(change.get("path"))
+        file_diff = diffs_by_path.get(path, {})
+        files.append({
+            "path": path,
+            "old_path": path_of(change.get("srcPath")),
+            "change": change.get("type"),
+            "binary": bool(file_diff.get("binary")),
+            "truncated": file_diff.get("truncated", False),
+            "generated": False,
+            "hunks": hunks(file_diff),
+        })
+
+    props = pr.get("properties") or {}
+    links = (pr.get("links") or {}).get("self") or [{}]
+    threads = comment_threads(activities)
+    # The single-PR endpoint often omits these counts; the inbox listing has them, and
+    # review_intake overlays the listing's values in batch runs.
+    count = sum(1 + count_replies(t) for t in threads)
+    open_tasks = sum(1 for t in threads if t["kind"] == "task" and t["state"] == "OPEN")
+    return {
+        "project": project,
+        "repo": repo,
+        "id": int(pr_id),
+        "url": links[0].get("href", url),
+        "title": pr["title"],
+        "jira_keys": list(dict.fromkeys(JIRA_KEY.findall(pr["title"]))),
+        "description": pr.get("description") or "",
+        "author": person(pr["author"]["user"]),
+        "state": pr.get("state"),
+        "draft": pr.get("draft", False),
+        "from_branch": pr["fromRef"]["displayId"],
+        "to_branch": pr["toRef"]["displayId"],
+        "head_commit": head,
+        "updated": pr.get("updatedDate"),
+        "comment_count": props.get("commentCount", count),
+        "open_task_count": props.get("openTaskCount", open_tasks),
+        "reviewers": [{**person(r["user"]), "status": r.get("status")} for r in pr.get("reviewers", [])],
+        "build": build,
+        "merge": merge,
+        "clone": None,
+        "diff_truncated": diff.get("truncated", False),
+        "threads": threads,
+        "files": files,
+    }
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    if len(sys.argv) != 2:
+        sys.exit("Usage: bitbucket_pr_fetch PR-URL")
+    match = PR_URL.match(sys.argv[1].strip())
+    client = firstmate_http.Client("bitbucket", match.group(1) if match else None)
+    result = fetch(sys.argv[1], client)
+    hunk_count = sum(len(f["hunks"]) for f in result["files"])
+    print(f"{result['project']}/{result['repo']}#{result['id']}: {len(result['files'])} files, {hunk_count} hunks, "
+          f"{len(result['threads'])} threads, build {result['build']['state']}, merge {result['merge']['state']}; "
+          f"{client.summary()}.", file=sys.stderr)
+    json.dump(result, sys.stdout, indent=2)
+    print()
+
+
+if __name__ == "__main__":
+    main()

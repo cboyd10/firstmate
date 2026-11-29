@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+gh_release: create the lead's released issues on GitHub, after the lead's go
+(RELEASE.md, The go), and hold an
+issue while it's rewritten (RELEASE.md, Reopen).
+
+Usage:
+  gh_release <effort folder> <n> [<n> ...]
+  gh_release <effort folder> --hold <id>
+
+<n> are map ticket numbers, each READY with one issue file, in release order.
+Before writing anything it checks that gh is signed in and that every target
+repo (each file's `**Repo:**` line) is the lead's own: its owner is the
+signed-in user, or the user has admin rights. Then, per repo, it ensures the
+labels afk, hitl, and on-hold and a milestone named after the effort slug.
+Per issue, in the order given, it creates the issue (the title line as the
+title; the opening and the sections Blocked by through Planned against as the
+body; the Autonomy label; the milestone), or, for a map Key marked
+`(reserved)`, edits that issue in place and removes on-hold. It then wires
+GitHub's native blocking for each Blocked by line where the repo allows it
+(the text line stands either way) and prints:
+  #3 -> #41                       (the home repo; the id to record)
+  #4 -> lead/infra#7              (another repo)
+If a step fails it stops; the lines printed before are released.
+
+--hold adds the on-hold label to an issue (`#41` in the home repo, or
+`owner/repo#41`), so no pickup starts it while it's rewritten.
+
+Writes nothing to the map: the session verifies each issue and runs
+`effort_map release <n> <id>`. Quote an id in a shell command ('#41'): a word
+starting with # is a comment. Exit 0 when done, 1 on a refusal or a failed gh
+command, 2 on bad usage.
+"""
+
+import pathlib
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gh_common  # noqa: E402
+from gh_common import GhError, Refused, gh  # noqa: E402
+
+
+def own_repo(repo, login, cwd):
+    data = gh("repo", "view", repo, "--json", "owner,viewerPermission", cwd=cwd, json_out=True)
+    if data["owner"]["login"].lower() != login.lower() and data.get("viewerPermission") != "ADMIN":
+        raise Refused(f"{repo} isn't the lead's own repo (owner {data['owner']['login']}, "
+                      f"signed in as {login} without admin rights); nothing was created.")
+
+
+def ensure_labels(repo, cwd):
+    have = {l["name"] for l in gh("label", "list", "--repo", repo, "--json", "name", "--limit", "500",
+                                  cwd=cwd, json_out=True)}
+    made = []
+    for name, (color, description) in gh_common.LABELS.items():
+        if name not in have:
+            gh("label", "create", name, "--repo", repo, "--color", color, "--description", description, cwd=cwd)
+            made.append(name)
+    return made
+
+
+def ensure_milestone(repo, title, cwd):
+    milestones = gh("api", f"repos/{repo}/milestones?state=all&per_page=100", cwd=cwd, json_out=True)
+    if any(m["title"] == title for m in milestones):
+        return False
+    gh("api", f"repos/{repo}/milestones", "-f", f"title={title}", cwd=cwd)
+    return True
+
+
+def wire_blocking(repo, number, blockers, cwd):
+    """Native blocking for each blocker ref; returns a note when the repo doesn't allow it."""
+    for ref in blockers:
+        blocker_repo, blocker_number = gh_common.split_ref(ref, repo)
+        try:
+            blocker_id = gh("api", f"repos/{blocker_repo}/issues/{blocker_number}", "--jq", ".id", cwd=cwd).strip()
+            gh("api", "-X", "POST", f"repos/{repo}/issues/{number}/dependencies/blocked_by",
+               "-F", f"issue_id={blocker_id}", cwd=cwd)
+        except GhError as error:
+            return f"native blocking not wired ({error}); the Blocked by line stands"
+    return ""
+
+
+def release(effort_dir, nums):
+    m, c = gh_common.load(effort_dir)
+    cwd = gh_common.repo_root(m.dir)
+    home = gh_common.home_repo(m.dir)
+    slug = gh_common.slug(m)
+    plan = []
+    for num in nums:
+        row = m.row(num)
+        if row.state != "READY":
+            raise Refused(f"#{num} is {row.state}, not READY.")
+        path, issue = gh_common.ticket(m, num)
+        if not issue.repo:
+            raise Refused(f"issues/{path.name} has no **Repo:** line.")
+        if issue.autonomy not in ("afk", "hitl"):
+            raise Refused(f"issues/{path.name}'s Autonomy is neither afk nor hitl.")
+        reserved = None
+        if row.reserved:
+            reserved = gh_common.split_ref(row.key, home)
+            if reserved[0] != issue.repo:
+                raise Refused(f"#{num} reserves {row.key}, but its file's Repo is {issue.repo}.")
+        blockers = [gh_common.full_ref(ref, issue.repo) for ref, _ in issue.blocked_by()[0]]
+        plan.append((num, issue, reserved, blockers))
+    login = gh_common.signed_in(cwd)
+    out = []
+    for repo in dict.fromkeys(issue.repo for _, issue, _, _ in plan):
+        own_repo(repo, login, cwd)
+    for repo in dict.fromkeys(issue.repo for _, issue, _, _ in plan):
+        made = ensure_labels(repo, cwd)
+        if made:
+            out.append(f"  {repo}: created labels {', '.join(made)}")
+        if ensure_milestone(repo, slug, cwd):
+            out.append(f"  {repo}: created milestone {slug}")
+    if out:
+        print("\n".join(out))
+    for num, issue, reserved, blockers in plan:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as body:
+            body.write(issue.posted_body())
+        try:
+            label = issue.autonomy
+            if reserved:
+                number = reserved[1]
+                current = {l["name"] for l in gh("issue", "view", str(number), "--repo", issue.repo,
+                                                 "--json", "labels", cwd=cwd, json_out=True)["labels"]}
+                args = ["issue", "edit", str(number), "--repo", issue.repo, "--title", issue.title,
+                        "--body-file", body.name, "--milestone", slug, "--add-label", label]
+                for stale in sorted(current & ({"afk", "hitl", "on-hold"} - {label})):
+                    args += ["--remove-label", stale]
+                gh(*args, cwd=cwd)
+            else:
+                url = gh("issue", "create", "--repo", issue.repo, "--title", issue.title, "--body-file", body.name,
+                         "--label", label, "--milestone", slug, cwd=cwd).strip().splitlines()[-1]
+                number = int(url.rstrip("/").rsplit("/", 1)[1])
+        finally:
+            pathlib.Path(body.name).unlink()
+        if reserved:  # an edited issue may already carry some of its blockers
+            existing = gh_common.read_repo(issue.repo, [number], slug, cwd=cwd)[0].get(number) or {}
+            blockers = [b for b in blockers if b not in existing.get("blocked_by", [])]
+        note = wire_blocking(issue.repo, number, blockers, cwd)
+        print(f"#{num} -> {gh_common.map_id(issue.repo, number, home)}" + (" (reserved, edited)" if reserved else ""))
+        if note:
+            print(f"  {note}")
+        sys.stdout.flush()
+
+
+def hold(effort_dir, ref):
+    m, _ = gh_common.load(effort_dir)
+    cwd = gh_common.repo_root(m.dir)
+    repo, number = gh_common.split_ref(ref, gh_common.home_repo(m.dir))
+    login = gh_common.signed_in(cwd)
+    own_repo(repo, login, cwd)
+    ensure_labels(repo, cwd)
+    gh("issue", "edit", str(number), "--repo", repo, "--add-label", "on-hold", cwd=cwd)
+    print(f"{repo}#{number} on hold (label on-hold)")
+
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    args = argv[1:]
+    try:
+        if len(args) == 3 and args[1] == "--hold":
+            hold(args[0], args[2])
+            return 0
+        if len(args) >= 2 and all(a.lstrip("#").isdigit() for a in args[1:]):
+            release(args[0], [int(a.lstrip("#")) for a in args[1:]])
+            return 0
+    except Refused as refusal:
+        print(f"Refused: {refusal}")
+        return 1
+    except GhError as error:
+        print(f"Stopped: {error}")
+        return 1
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

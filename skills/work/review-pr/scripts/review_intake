@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""
+review_intake: gather everything a PR review needs, one folder per PR.
+
+Usage:
+  review_intake                     batch: your inbox as reviewer and as author
+  review_intake PR-URL [PR-URL ...] these PRs, no filters, always a full review
+  review_intake --comments PR-URL   this PR's comments only (review-pr-comments)
+
+Batch mode skips drafts, PRs by an author in the ruleset's bot-authors.txt,
+and PRs with no Jira key in the title, then routes each remaining PR against
+its folder's state.json:
+  full      no folder yet, or a new head commit
+  comments  same head commit, but new or changed comments
+  skip      nothing changed
+A folder whose PR left both inboxes gets one lookup to record why (merged,
+declined, or you were removed as a reviewer).
+
+Writes, per PR folder ({reviews dir}/{PROJECT}-{repo}-{id}/):
+  bundle.json        facts for the scripts (full and comments routes)
+  brief.md           what the reviewer model reads (full route)
+  comments-brief.md  what review-pr-comments reads (comments route)
+  run.json           what changed this run (every listed PR with a folder)
+and last-run.json in the reviews folder (batch mode). Prints the routing
+table to stdout.
+
+Settings: FIRSTMATE_BITBUCKET_TOKEN, FIRSTMATE_JIRA_TOKEN, and their _BASE_URL
+pair (required); FIRSTMATE_HOME (default ~/firstmate; PR folders go in its
+pr-reviews/); FIRSTMATE_REPOS_ROOT (folder of
+local clones; without it reviews use the diff only). Read-only toward
+Bitbucket and Jira; the only local change is `git fetch` in a matching clone.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+# The brief builder lives in the review-checks library, found the same way.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/review-checks/scripts"))))
+from review_brief import (  # noqa: E402,F401  (re-exported: tests and other scripts use these names here)
+    brief, diff_text, git, has_commit, header_lines, is_generated, layer_files, load, since_diff,
+    thread_header, thread_lines, trim_hunks)
+
+open_prs = firstmate_http.load_script(HERE / "bitbucket_open_prs")
+pr_fetch = firstmate_http.load_script(HERE / "bitbucket_pr_fetch")
+jira_fetch = firstmate_http.load_jira_fetch()
+
+CLONE_SCAN_DEPTH = 4
+WORKERS = 4
+
+
+def log(message):
+    print(message, file=sys.stderr)
+
+
+# ---------- local clones ----------
+
+def find_clones(root):
+    """Map 'project/repo' (lowercase) to a local clone, from origin URLs."""
+    clones = {}
+    if not root or not pathlib.Path(root).expanduser().is_dir():
+        return clones
+    root = pathlib.Path(root).expanduser()
+    for dirpath, dirnames, _ in os.walk(root):
+        here = pathlib.Path(dirpath)
+        depth = len(here.relative_to(root).parts)
+        if (here / ".git").exists() or ((here / "HEAD").is_file() and (here / "objects").is_dir()):
+            url = git(here, "config", "--get", "remote.origin.url").stdout.strip().lower()
+            parts = url.removesuffix(".git").rstrip("/").split("/")
+            if len(parts) >= 2:
+                clones.setdefault(f"{parts[-2]}/{parts[-1]}", here)
+            dirnames[:] = []
+        elif depth >= CLONE_SCAN_DEPTH:
+            dirnames[:] = []
+        else:
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "node_modules"]
+    return clones
+
+
+def prepare_clone(clone, branch, commit):
+    """Fetch the PR branch; True when the head commit is readable."""
+    git(clone, "fetch", "--quiet", "origin", branch)
+    return has_commit(clone, commit)
+
+
+# ---------- briefs ----------
+
+def comments_brief(pr, role, clone_note, run_no, previous_threads):
+    lines = header_lines(pr, role, clone_note, run_no)
+    verdicts = (previous_threads or {}).get("threads", {})
+    cited = sorted({c for v in verdicts.values() for c in v.get("concerns", [])})
+    lines += ["## Previous verdicts", ""]
+    lines += [f"- {tid}: {v['verdict']} · {v.get('label', '')} · {v.get('landed', '')}" for tid, v in verdicts.items()] or ["None yet."]
+    lines.append("")
+    rule_text = []
+    for name in ["all-layers.md", "spring-boot.md", "angular.md", "oracle-sql.md", "testing.md", "categories.md"]:
+        path = firstmate_http.ruleset_file(name)
+        if not path.exists():
+            continue
+        for block in re.split(r"(?=^### )", path.read_text(), flags=re.M):
+            m = re.match(r"### (\S+) ·", block)
+            if m and m.group(1) in cited:
+                rule_text.append(block.strip())
+    if rule_text:
+        lines += ["## Rules the previous verdicts cite", ""] + rule_text + [""]
+    files = {f["path"]: f for f in pr["files"]}
+    lines += [f"## Threads ({len(pr['threads'])})", ""]
+    for n, t in enumerate(pr["threads"], 1):
+        lines += [thread_header(n, t), ""] + thread_lines(t) + [""]
+        f = files.get(t.get("file"))
+        if f and t.get("line"):
+            side = "old" if t.get("file_type") == "FROM" else "new"
+            near = [h for h in f["hunks"] if any(l[side] == t["line"] for l in h["lines"])]
+            if near:
+                lines += ["```diff", diff_text(trim_hunks(near, 5)), "```", ""]
+    return "\n".join(lines)
+
+
+# ---------- run facts ----------
+
+def counts_from(pr):
+    files = [f for f in pr.get("files", []) if not f.get("generated")]
+    added = sum(1 for f in files for h in f["hunks"] for l in h["lines"] if l["type"] == "ADDED")
+    removed = sum(1 for f in files for h in f["hunks"] for l in h["lines"] if l["type"] == "REMOVED")
+    return len(files), added, removed
+
+
+def messages(t):
+    out = [t]
+    for r in t.get("replies", []):
+        out.extend(messages(r))
+    return out
+
+
+def new_messages_for(pr, runner, seen):
+    """Unseen messages by someone else in a thread the runner started, replied in, or was mentioned in."""
+    if not seen or not runner:
+        return []
+    found = []
+    for t in pr.get("threads", []):
+        msgs = messages(t)
+        involved = any(m.get("author_name") == runner for m in msgs) or any(f"@{runner}" in (m.get("text") or "") for m in msgs)
+        if involved:
+            found += [m["id"] for m in msgs if m["id"] not in seen and m.get("author_name") != runner]
+    return found
+
+
+def run_record(route, reason, item, pr, state, runner):
+    seen = set(state.get("seen_comment_ids", []))
+    pr = pr or {}
+    reviewers = item.get("reviewers") or pr.get("reviewers") or []
+    files, added, removed = counts_from(pr)
+    new_tasks = sum(1 for t in pr.get("threads", []) if t.get("kind") == "task" and t["state"] == "OPEN" and t["id"] not in seen) if seen else 0
+    return {
+        "at": None, "route": route, "reason": reason,
+        "changes": {"new_commits": route == "full" and bool(state.get("reviewed_commit")) and state.get("reviewed_commit") != (item.get("head_commit") or pr.get("head_commit")),
+                    "new_messages_for_you": new_messages_for(pr, runner, seen), "new_tasks": new_tasks},
+        "listing": {"role": item.get("role", "reviewer"),
+                    "approvals": sum(1 for r in reviewers if r.get("status") == "APPROVED"),
+                    "needs_work": any(r.get("status") == "NEEDS_WORK" for r in reviewers),
+                    "open_tasks": item.get("open_task_count", pr.get("open_task_count", 0)),
+                    "updated": item.get("updated", pr.get("updated")),
+                    "files": files, "added": added, "removed": removed},
+    }
+
+
+def route_for(item, state):
+    if not state.get("reviewed_commit"):
+        return "full", "first review"
+    if item["head_commit"] != state["reviewed_commit"]:
+        return "full", "new commits"
+    if item.get("updated") != state.get("updated") or item.get("comment_count") != state.get("comment_count"):
+        return "comments", "new or changed comments"
+    return "skip", "no change"
+
+
+def folder_name(item):
+    return f"{item['project']}-{item['repo']}-{item['id']}"
+
+
+def gone_lookup(client, folders, listed):
+    """Record why a reviewed PR left both inboxes (one call per PR, once)."""
+    for folder in folders:
+        state = load(folder / "state.json", {}) or {}
+        if folder.name in listed or not state or state.get("gone"):
+            continue
+        pr = (load(folder / "bundle.json", {}) or {}).get("pr") or {}
+        if not pr.get("project"):
+            continue
+        try:
+            data = client.get(f"rest/api/latest/projects/{pr['project']}/repos/{pr['repo']}/pull-requests/{pr['id']}")
+            closed = data.get("closedDate") or data.get("updatedDate")
+            state["gone"] = {"state": data.get("state", "OPEN"),
+                             "date": time.strftime("%Y-%m-%dT%H:%M", time.localtime(closed / 1000)) if closed else None}
+        except firstmate_http.HttpError as error:
+            state["gone"] = {"state": "DELETED" if error.status == 404 else "UNKNOWN", "date": None}
+        firstmate_http.write_json(folder / "state.json", state)
+        log(f"  {folder.name}: left your inbox ({state['gone']['state']})")
+
+
+# ---------- main ----------
+
+def main():
+    parser = argparse.ArgumentParser(description="Gather what a PR review needs, one folder per PR")
+    parser.add_argument("urls", nargs="*", help="PR URLs (default: your inbox)")
+    parser.add_argument("--comments", action="store_true", help="comments route for the given PR URL")
+    args = parser.parse_args()
+    if args.comments and len(args.urls) != 1:
+        parser.error("--comments takes exactly one PR URL")
+
+    started = time.monotonic()
+    root = firstmate_http.reviews_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    first_url = args.urls[0] if args.urls else ""
+    host = pr_fetch.PR_URL.match(first_url).group(1) if first_url and pr_fetch.PR_URL.match(first_url) else None
+    bitbucket = firstmate_http.Client("bitbucket", host)
+    bots = set(firstmate_http.read_list("bot-authors.txt"))
+    patterns = firstmate_http.read_list("generated-files.txt")
+    now = firstmate_http.now()
+
+    plan = []          # (item, route, reason)
+    skipped = []
+    if args.urls:
+        for url in args.urls:
+            m = pr_fetch.PR_URL.match(url.strip())
+            if not m:
+                sys.exit(f"Cannot parse PR URL: {url!r}")
+            item = {"url": url.strip(), "project": m.group(2), "repo": m.group(3), "id": int(m.group(4))}
+            plan.append((item, "comments" if args.comments else "full", "comments only" if args.comments else "requested by URL"))
+    else:
+        listing = []
+        for role in ("reviewer", "author"):
+            listing += open_prs.list_inbox(bitbucket, role)
+        runner = bitbucket.runner()
+        seen_ids = set()
+        for item in listing:
+            key = folder_name(item)
+            if key in seen_ids:
+                continue
+            seen_ids.add(key)
+            reason = ("draft" if item["draft"] else "bot" if item["author"]["name"] in bots else "no-key" if not item["jira_keys"] else None)
+            if reason:
+                skipped.append({k: item[k] for k in ("project", "repo", "id", "url", "title", "role")} | {"reason": reason})
+                continue
+            state = load(root / key / "state.json", {}) or {}
+            route, why = route_for(item, state)
+            plan.append((item, route, why))
+        gone_lookup(bitbucket, [p for p in root.iterdir() if p.is_dir()], seen_ids)
+
+    fetch = [(item, route, why) for item, route, why in plan if route != "skip"]
+    log(f"Fetching {len(fetch)} {('PR' if len(fetch) == 1 else 'PRs')}…")
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        fetched = list(pool.map(lambda p: pr_fetch.fetch(p[0]["url"], bitbucket), fetch))
+    runner = bitbucket.runner()
+    keys = sorted({k for pr in fetched for k in pr["jira_keys"]})
+    jira_client = firstmate_http.jira()
+    parents = jira_fetch.fetch(keys, client=jira_client) if keys else []
+
+    repos_root = os.environ.get("FIRSTMATE_REPOS_ROOT")
+    clones = find_clones(repos_root) if fetched else {}
+    by_folder = {folder_name(pr): pr for pr in fetched}
+    table = []
+    for item, route, why in plan:
+        key = folder_name(item)
+        folder = root / key
+        state = load(folder / "state.json", {}) or {}
+        pr = by_folder.get(key)
+        if pr is None:
+            if folder.exists():
+                record = run_record(route, why, item, (load(folder / "bundle.json", {}) or {}).get("pr"), state, runner)
+                record["at"] = now
+                firstmate_http.write_json(folder / "run.json", record)
+            table.append((route, why, folder))
+            continue
+        folder.mkdir(exist_ok=True)
+        for field in ("comment_count", "open_task_count", "updated"):
+            if item.get(field) is not None:
+                pr[field] = item[field]
+        role = item.get("role") or ("author" if pr["author"]["name"] == runner else "reviewer")
+        item = {**item, "role": role}
+        for f in pr["files"]:
+            f["generated"] = is_generated(f["path"], patterns)
+        clone = clones.get(f"{pr['project']}/{pr['repo']}".lower())
+        if clone and prepare_clone(clone, pr["from_branch"], pr["head_commit"]):
+            pr["clone"] = str(clone)
+            note = f"local clone `{clone}`; read files with `git -C {clone} show {pr['head_commit'][:12]}:PATH`"
+        else:
+            note = "reviewed from the diff only (no local clone found)" if not clone else f"reviewed from the diff only (couldn't fetch the head commit into `{clone}`)"
+            clone = None
+        previous = load(folder / "review.json")
+        dismissed = load(folder / "dismissed.json", {}) or {}
+        history = load(folder / "history.json", []) or []
+        run_no = (history[-1]["run"] + 1) if history else 1
+        since, since_text = None, None
+        old = state.get("reviewed_commit")
+        if route == "full" and previous and old and old != pr["head_commit"]:
+            since, since_text = since_diff(clone, old, pr["head_commit"])
+        mine = [p for p in parents if set(p["via"]) & set(pr["jira_keys"])]
+        bundle = {"source": "bitbucket", "fetched_at": now, "jira_base_url": jira_client.base_url, "runner": runner,
+                  "pr": pr, "since": since, "jira": mine}
+        firstmate_http.write_json(folder / "bundle.json", bundle)
+        if route == "full":
+            (folder / "brief.md").write_text(brief(pr, mine, role, clone, note, run_no, previous, dismissed, since, since_text, root))
+            size = (folder / "brief.md").stat().st_size
+            why = f"{why} · brief {size // 1024} KB"
+        else:
+            (folder / "comments-brief.md").write_text(comments_brief(pr, role, note, run_no, load(folder / "threads.json")))
+        record = run_record(route, why, item, pr, state, runner)
+        record["at"] = now
+        firstmate_http.write_json(folder / "run.json", record)
+        table.append((route, why, folder))
+
+    if not args.urls:
+        last = load(root / "last-run.json", {}) or {}
+        firstmate_http.write_json(root / "last-run.json", {"at": now, "previous_at": last.get("at"), "runner": runner,
+                                                           "inbox": len(plan) + len(skipped), "skipped": skipped})
+    if fetched and not repos_root:
+        log("Hint: set FIRSTMATE_REPOS_ROOT to your clones folder for reviews that read surrounding code.")
+    for route, why, folder in table:
+        print(f"{route:<9} {why:<40} {folder}")
+    for s in skipped:
+        print(f"{'skipped':<9} {s['reason']:<40} {s['repo']} #{s['id']} {s['title']}")
+    log(f"Done in {time.monotonic() - started:.1f}s: {bitbucket.summary()}, {jira_client.summary()}.")
+
+
+if __name__ == "__main__":
+    main()

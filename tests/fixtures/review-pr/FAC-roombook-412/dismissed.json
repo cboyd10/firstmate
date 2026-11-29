@@ -1,0 +1,13 @@
+{
+  "F3": {
+    "reason": "matches the existing doCreate and doUpdate helpers in this service",
+    "at": "2026-11-21T10:15",
+    "commit": "a1b2c3d",
+    "locations": [
+      {
+        "file": "booking-service/src/main/java/edu/example/roombook/booking/BookingService.java",
+        "line": 71
+      }
+    ]
+  }
+}

@@ -1,0 +1,1175 @@
+#!/usr/bin/env python3
+"""
+effort_map: the planning loop's bookkeeping and checks on one effort's
+MAP.md, so the session never hand-edits a ticket row's state, id, Size, or
+Rests on, or the Ready to release list.
+
+Usage:
+  effort_map <effort folder> check [--deferred n,...]
+  effort_map <effort folder> gather <n>
+  effort_map <effort folder> lint <n>
+  effort_map <effort folder> draft <n> --size <s> [--rests-on [<D...>]]
+  effort_map <effort folder> ready <n>
+  effort_map <effort folder> release <n> <id>
+  effort_map <effort folder> drift
+  effort_map <effort folder> fingerprint <n>
+  effort_map <effort folder> connect <connector>
+
+The map's `**Connector:**` line names the connector; its connector.json,
+found by name under the skills root, gives the id pattern, the tickets
+heading, the kinds WRITE picks first, the lint command, the files each rule
+reads, and its bends.
+
+check    map consistency (the Connector line, R targets, Q Blocks, Ready to
+         release, file presence, no Review in READY files, duplicate IDs,
+         Key cells against the id pattern, Rests on and Interim decisions,
+         SESSION.md length), then `Next: {RULE} {target}` by LOOP.md's loop
+         table and pick orders, then `Read:` lines (the files that rule
+         reads) and a `Bend:` line for each connector bend on it. It can't
+         see intake, so it never prints RECONCILE, and it doesn't judge
+         breakdown triggers.
+gather   what WRITE.md step 1 needs for ticket #n: the row and its feature, the
+         R lines naming it, each Rests on decision in full, each blocker, and
+         each Waits on question with its interim decision in full.
+lint     runs the connector's lint command on issues/<n>-*.md and passes its
+         output and exit code through.
+draft    CANDIDATE -> DRAFT, or re-records a DRAFT after a revision; sets
+         Size (the connector's size text, as given) and Rests on (nothing
+         when --rests-on is bare or left out). The ticket file must exist, and when the connector
+         fills `cold_read`, its `## Review` must hold a `Cold read:` line,
+         with a `  - Fixed:` line under each `- Failed:` bullet.
+ready    DRAFT -> READY; removes `## Review` from the file and adds the Ready
+         to release line in release order.
+release  READY -> RELEASED; records the id (it must match the connector's id
+         pattern; a reserved id must match), removes the Ready to release
+         line, and deletes the ticket file, every attachment its
+         `## Attachments` lists, and its cold-read/<n>-* files. When the
+         connector fills `fingerprint`, it then records the ticket's
+         fingerprint from the target's saved text.
+drift    runs the connector's `fingerprint` command and prints each RELEASED
+         ticket whose fingerprint changed, naming what changed. A released
+         ticket with no fingerprint yet gets one now, said in one line.
+fingerprint
+         records ticket #n's fingerprint as the target holds it now (a
+         target edit RECONCILE has applied, or a cosmetic one).
+connect  writes `**Connector:** <connector> · ` before `**Started:**` on a
+         map with no Connector line; refuses a different name.
+
+connect, drift, and fingerprint don't touch the Updated date: session start
+asks what's new since it, and a fingerprint isn't a planning change.
+
+A fingerprint is one short hash per part of a
+released ticket, kept in the map's `## Released fingerprints` section, one
+line per ticket: `- #3 · SEC-12 · 3f2a 91bc 07de 5a10`. The parts are the
+title, the opening, each section of the description (by the connector's
+heading syntax), and each sub-task type's sub-tasks (summary, description,
+and estimate, in key order). Each hash is the first 4 hex digits of the
+SHA-256 of the part's name and its whitespace-collapsed text. Hashes compare
+as a set, so drift names a changed part by its current name; a part that is
+gone is counted, not named. `unplanned` sub-tasks and statuses are never
+hashed.
+
+An older map's `## Ready to paste` is read as `## Ready to release`.
+
+A Blocked by cell names map tickets (`#3`). An id there resolves through the
+Key column only when it can't be read as a map number, so an id like `#41`
+never stands in for a blocker; `owner/repo#41` and `SEC-12` do.
+
+The map is parsed once and only changed lines are written back. A write
+refuses, changing nothing, when the text it means to replace isn't there.
+Write commands set the Updated date and print each line they changed.
+Exit 0 when OK, 1 on problems or a refusal, 2 on bad usage.
+"""
+
+import datetime
+import hashlib
+import json
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import connector  # noqa: E402
+
+STATES = ("CANDIDATE", "DRAFT", "READY", "RELEASED")
+NO_ID = re.compile(r"(?!)")  # matches nothing: a map with no connector has no ids to read
+READY_NAMES = ("Ready to release", "Ready to paste")
+NONE_CELLS = {"", "—", "-", "–", "none"}
+SESSION_LIMIT = 40
+FINGERPRINTS = "Released fingerprints"
+FINGERPRINT_LINE = re.compile(r"^- #(\d+) · (\S+) · ((?:[0-9a-f]{4} ?)+)$")
+
+
+class Refused(Exception):
+    """A command that can't run on the map as it stands; nothing was changed."""
+
+
+# ---------------------------------------------------------------- parsing
+
+def split_row(line):
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def join_row(cells):
+    """A table row in the map's style: `| a | b |`, an empty cell as `| |`."""
+    return "|" + "".join(f" {c} |" if c else " |" for c in cells)
+
+
+def is_rule(cells):
+    return set("".join(cells)) <= set("-: ")
+
+
+def ids(text, prefix):
+    """Every `{prefix}{n}` in text as ints, with `{prefix}a-{prefix}b` ranges expanded."""
+    out = []
+    p = re.escape(prefix)
+    for match in re.finditer(rf"{p}(\d+)(?:\s*[-–]\s*{p}(\d+))?", text or ""):
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) else start
+        out.extend(range(start, end + 1) if end >= start else [start])
+    return out
+
+
+class Row:
+    def __init__(self, header, cells, line_no, feature, id_re=NO_ID):
+        cells = cells + [""] * (len(header) - len(cells))  # a short row reads as blank cells
+        self.header, self.cells, self.line_no, self.feature = header, cells, line_no, feature
+        self.id_re = id_re
+        self.num = int(self.get("#"))
+
+    def get(self, name):
+        return self.cells[self.header.index(name)] if name in self.header else ""
+
+    def set(self, name, value):
+        self.cells[self.header.index(name)] = value
+
+    @property
+    def title(self):
+        return self.get("Title")
+
+    @property
+    def state(self):
+        return self.get("State").upper()
+
+    @property
+    def kind(self):
+        return self.get("Kind").lower()
+
+    @property
+    def key(self):
+        match = self.id_re.search(self.get("Key"))
+        return match.group(0) if match else ""
+
+    @property
+    def reserved(self):
+        return "(reserved)" in self.get("Key")
+
+    def blockers(self, by_key):
+        """Ticket numbers under Blocked by; an id resolves through by_key unless it reads as `#n`."""
+        cell = self.get("Blocked by")
+        keys = [k.group(0) for k in self.id_re.finditer(cell) if not re.fullmatch(r"#\d+", k.group(0))]
+        rest = cell
+        for key in keys:  # `lead/infra#7` holds no map number 7
+            rest = rest.replace(key, " ")
+        nums = ids(rest, "#")
+        for key in keys:  # a bare `#n` is a map number, never a target id
+            row = by_key.get(key)
+            if row and row.num not in nums:
+                nums.append(row.num)
+        return nums
+
+    def waits_on(self):
+        return ids(self.get("Waits on"), "Q")
+
+    def rests_on(self):
+        return ids(self.get("Rests on"), "D")
+
+
+class Question:
+    def __init__(self, header, cells, line_no):
+        cells = cells + [""] * (len(header) - len(cells))
+        self.header, self.cells, self.line_no = header, cells, line_no
+        self.num = int(re.search(r"\d+", self.get("Q")).group(0))
+
+    def get(self, name):
+        return self.cells[self.header.index(name)] if name in self.header else ""
+
+    @property
+    def answered_by(self):
+        return self.get("Answered by").lower()
+
+    def blocks(self):
+        return ids(self.get("Blocks"), "#")
+
+    def interim(self):
+        return ids(self.get("Interim"), "D")
+
+
+class Map:
+    """MAP.md parsed once: every section the commands read, with line numbers."""
+
+    def __init__(self, effort_dir):
+        self.dir = pathlib.Path(effort_dir)
+        self.path = self.dir / "MAP.md"
+        if not self.path.exists():
+            raise Refused(f"No map: {self.path} doesn't exist.")
+        self.lines = self.path.read_text(encoding="utf-8").splitlines()
+        self.sections = {}  # '## name' -> (first body line, end line)
+        self.rows, self.questions, self.unknowns, self.r_lines = [], [], [], []
+        self.duplicates = []
+        self._load_connector()
+        self._parse()
+        self.decisions = Decisions(self.dir / "DECISIONS.md")
+
+    # -- the connector
+
+    def _load_connector(self):
+        """The connector the map's Connector line names, or None with the reason in connector_problem."""
+        self.connector, self.connector_problem = None, ""
+        name = self.header_field("Connector")
+        if not name:
+            self.connector_problem = ("The map has no Connector line; run "
+                                      f"`effort_map {self.dir} connect <connector>`.")
+            return
+        try:
+            self.connector = connector.Connector.named(name)
+        except connector.ConnectorError as error:
+            self.connector_problem = f"Connector {name}: {error}."
+
+    @property
+    def id_re(self):
+        return self.connector.id_re if self.connector else NO_ID
+
+    @property
+    def tickets_heading(self):
+        return self.connector.map_heading if self.connector else "Issues"
+
+    @property
+    def ready_name(self):
+        """`Ready to release`, or `Ready to paste` on an older map."""
+        return next((name for name in READY_NAMES if name in self.sections), READY_NAMES[0])
+
+    def need_connector(self):
+        if not self.connector:
+            raise Refused(self.connector_problem)
+        return self.connector
+
+    # -- parse
+
+    def _parse(self):
+        heads = [(i, line[3:].strip()) for i, line in enumerate(self.lines) if line.startswith("## ")]
+        for n, (i, name) in enumerate(heads):
+            end = heads[n + 1][0] if n + 1 < len(heads) else len(self.lines)
+            self.sections.setdefault(name, (i + 1, end))
+        self._parse_issues()
+        self._parse_questions()
+        self._parse_unknowns()
+        self._parse_requirements()
+
+    def body(self, name):
+        start, end = self.sections.get(name, (0, 0))
+        return range(start, end)
+
+    def _tables(self, name):
+        """(header, cells, line no, feature heading) for each table row in a section."""
+        header, feature = None, ""
+        for i in self.body(name):
+            line = self.lines[i]
+            if line.startswith("### "):
+                feature, header = line[4:].strip(), None
+                continue
+            if not line.lstrip().startswith("|"):
+                header = None if not line.strip() == "" else header
+                continue
+            cells = split_row(line)
+            if header is None:
+                header = cells
+                continue
+            if is_rule(cells):
+                continue
+            yield header, cells, i, feature
+
+    def _parse_issues(self):
+        seen = set()
+        for header, cells, i, feature in self._tables(self.tickets_heading):
+            if "#" not in header or "State" not in header:
+                continue
+            row = dict(zip(header, cells))
+            if not row.get("#", "").isdigit():
+                continue
+            r = Row(header, cells, i, feature, self.id_re)
+            if r.num in seen:
+                self.duplicates.append(f"#{r.num}")
+            seen.add(r.num)
+            self.rows.append(r)
+
+    def _parse_questions(self):
+        seen = set()
+        for header, cells, i, _ in self._tables("Open questions"):
+            if "Q" not in header or not re.fullmatch(r"Q\d+", dict(zip(header, cells)).get("Q", "")):
+                continue
+            q = Question(header, cells, i)
+            if q.num in seen:
+                self.duplicates.append(f"Q{q.num}")
+            seen.add(q.num)
+            self.questions.append(q)
+
+    def _parse_unknowns(self):
+        seen = set()
+        for i in self.body("Unknowns"):
+            match = re.match(r"-\s*U(\d+)\s*·\s*(.*)", self.lines[i])
+            if not match:
+                continue
+            num, rest = int(match.group(1)), match.group(2)
+            text = self._wrapped(i, rest)
+            waits = re.search(r"waits on:\s*(.+)$", text)
+            if num in seen:
+                self.duplicates.append(f"U{num}")
+            seen.add(num)
+            self.unknowns.append({"num": num, "text": text,
+                                  "waits_on": waits.group(1).strip() if waits else ""})
+
+    def _parse_requirements(self):
+        seen = set()
+        for i in self.body("Requirements"):
+            match = re.match(r"-\s*R(\d+)\s*·\s*(.*)", self.lines[i])
+            if not match:
+                continue
+            num = int(match.group(1))
+            text = self._wrapped(i, match.group(2))
+            targets = text.rsplit("→", 1)[1].strip() if "→" in text else ""
+            if num in seen:
+                self.duplicates.append(f"R{num}")
+            seen.add(num)
+            self.r_lines.append({"num": num, "text": text, "targets": targets, "line_no": i})
+
+    def _wrapped(self, i, first):
+        """A bullet's text, with its indented continuation lines joined on."""
+        parts = [first.strip()]
+        for line in self.lines[i + 1:]:
+            if not line.startswith("  ") or not line.strip():
+                break
+            parts.append(line.strip())
+        return " ".join(parts)
+
+    # -- lookups
+
+    def row(self, num):
+        for r in self.rows:
+            if r.num == num:
+                return r
+        raise Refused(f"#{num} isn't on the map.")
+
+    @property
+    def by_num(self):
+        return {r.num: r for r in self.rows}
+
+    @property
+    def by_key(self):
+        return {r.key: r for r in self.rows if r.key}
+
+    @property
+    def open_qs(self):
+        return {q.num: q for q in self.questions}
+
+    def header_field(self, name):
+        for line in self.lines[:20]:
+            match = re.search(rf"\*\*{name}:\*\*\s*([^·]+)", line)
+            if match:
+                return match.group(1).strip()
+        return ""
+
+    @property
+    def status(self):
+        return self.header_field("Status").split()[0].upper() if self.header_field("Status") else ""
+
+    def gap_check(self):
+        """(r, n) the Gap check line records, or None when it's missing."""
+        for line in self.lines:
+            match = re.match(r"Gap check:.*through R(\d+) and #(\d+)", line.strip())
+            if match:
+                return int(match.group(1)), int(match.group(2))
+        return None
+
+    def issue_files(self, num):
+        folder = self.dir / "issues"
+        return sorted(folder.glob(f"{num}-*.md")) if folder.is_dir() else []
+
+    def release_order(self, rows):
+        """Blockers before dependents (within rows), then by number."""
+        pending = {r.num: r for r in rows}
+        by_key, out = self.by_key, []
+        while pending:
+            ready = [r for r in pending.values() if not set(r.blockers(by_key)) & set(pending)]
+            if not ready:  # a cycle: fall back to number order
+                ready = list(pending.values())
+            pick = min(ready, key=lambda r: r.num)
+            out.append(pick)
+            del pending[pick.num]
+        return out
+
+
+class Decisions:
+    """DECISIONS.md entries: {n: {'title', 'text', 'superseded_by'}}."""
+
+    def __init__(self, path):
+        self.entries, self.duplicates = {}, []
+        if not path.exists():
+            return
+        current, lines = None, []
+        for line in path.read_text(encoding="utf-8").splitlines() + ["## END"]:
+            match = re.match(r"## D(\d+)\b", line)
+            if line.startswith("## "):
+                if current is not None:
+                    self._add(current, lines)
+                current, lines = (int(match.group(1)) if match else None), [line]
+            elif current is not None:
+                lines.append(line)
+
+    def _add(self, num, lines):
+        if num in self.entries:
+            self.duplicates.append(f"D{num}")
+        text = "\n".join(lines).strip()
+        superseded = re.search(r"\*\*Superseded by:\*\*\s*(D\d+)", text)
+        self.entries[num] = {"title": lines[0][3:].strip(), "text": text,
+                             "superseded_by": superseded.group(1) if superseded else ""}
+
+    def __contains__(self, num):
+        return num in self.entries
+
+    def full(self, num):
+        entry = self.entries.get(num)
+        if entry is None:
+            return f"D{num}: not in DECISIONS.md"
+        marker = f"\n(superseded by {entry['superseded_by']})" if entry["superseded_by"] else ""
+        return entry["text"] + marker
+
+
+# ---------------------------------------------------------------- writing
+
+class Edit:
+    """Line changes to one file, applied only if every old line is still there."""
+
+    def __init__(self, path, lines):
+        self.path, self.original = path, list(lines)
+        self.changes = {}  # line no -> (old, new or None to delete)
+        self.inserts = []  # (before line no, [new lines])
+
+    def replace(self, line_no, new):
+        old = self.original[line_no]
+        if old != new:
+            self.changes[line_no] = (old, new)
+
+    def delete(self, line_no):
+        self.changes[line_no] = (self.original[line_no], None)
+
+    def insert(self, before, new_lines):
+        self.inserts.append((before, list(new_lines)))
+
+    def apply(self):
+        current = self.path.read_text(encoding="utf-8").splitlines()
+        for line_no, (old, _) in self.changes.items():
+            if line_no >= len(current) or current[line_no] != old:
+                raise Refused(f"{self.path.name} line {line_no + 1} changed since it was read "
+                              f"(expected {old!r}); nothing written.")
+        out, report = [], []
+        inserts = {}
+        for before, new_lines in self.inserts:
+            inserts.setdefault(before, []).extend(new_lines)
+        for i, line in enumerate(current + [None]):
+            for new in inserts.get(i, []):
+                out.append(new)
+                report.append(f"  + {new}")
+            if line is None:
+                break
+            if i in self.changes:
+                old, new = self.changes[i]
+                if new is None:
+                    report.append(f"  - {old}")
+                    continue
+                report.append(f"  L{i + 1}: {new}")
+                out.append(new)
+            else:
+                out.append(line)
+        self.path.write_text("\n".join(out) + "\n", encoding="utf-8")
+        return report
+
+
+def today():
+    return datetime.date.today().isoformat()
+
+
+def set_updated(m, edit):
+    for i, line in enumerate(m.lines[:20]):
+        if "**Updated:**" in line:
+            edit.replace(i, re.sub(r"(\*\*Updated:\*\*\s*)\S+", rf"\g<1>{today()}", line))
+            return
+
+
+def write_row(edit, row):
+    edit.replace(row.line_no, join_row(row.cells))
+
+
+def ready_line(row, path):
+    return f"- #{row.num} {row.title} ({path})"
+
+
+def ready_block(m):
+    """(first line no, end line no, [(line no, ticket number)]) of Ready to release's list."""
+    body = list(m.body(m.ready_name))
+    entries = []
+    for i in body:
+        match = re.match(r"-?\s*#(\d+)\b", m.lines[i].strip())
+        if match:
+            entries.append((i, int(match.group(1))))
+    return body, entries
+
+
+def rewrite_ready(m, edit, rows):
+    """Make Ready to release list exactly these rows in release order."""
+    body, entries = ready_block(m)
+    if not body:
+        raise Refused(f"The map has no ## {READY_NAMES[0]} section.")
+    placeholder = [i for i in body if m.lines[i].strip().startswith("Nothing yet")]
+    for i, _ in entries:
+        edit.delete(i)
+    for i in placeholder:
+        edit.delete(i)
+    new = []
+    for row in m.release_order(rows):
+        files = m.issue_files(row.num)
+        new.append(ready_line(row, f"issues/{files[0].name}" if files else f"issues/{row.num}-*.md"))
+    if not new:
+        new = ["Nothing yet."]
+    if entries or placeholder:
+        anchor = min([i for i, _ in entries] + placeholder)
+    else:
+        anchor = body[0] + 1 if len(body) > 1 and not m.lines[body[0]].strip() else body[0]
+    edit.insert(anchor, new)
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_draft(m, num, size, rests_on):
+    row = m.row(num)
+    if row.state not in ("CANDIDATE", "DRAFT"):
+        raise Refused(f"#{num} is {row.state}, not CANDIDATE or DRAFT.")
+    if not m.issue_files(num):
+        raise Refused(f"#{num} has no file at issues/{num}-*.md; write it first.")
+    decisions = ids(" ".join(rests_on), "D")
+    missing = [f"D{d}" for d in decisions if d not in m.decisions]
+    if missing:
+        raise Refused(f"Rests on names decisions not in DECISIONS.md: {', '.join(missing)}.")
+    size = " ".join(size.split())
+    if not size or "|" in size:
+        raise Refused("--size needs the connector's size text, with no `|`.")
+    if m.connector and m.connector.filled("cold_read"):
+        text = m.issue_files(num)[0].read_text(encoding="utf-8")
+        review = re.search(r"(?ms)^## Review\s*$(.*?)(?=^## |\Z)", text)
+        if not review or not re.search(r"(?m)^Cold read: ", review.group(1)):
+            raise Refused(f"#{num} has no Cold read: line in ## Review; run the cold read first (WRITE.md step 9).")
+        unfixed = len(re.findall(r"(?m)^- Failed: .*\n(?!  - Fixed: )", review.group(1) + "\n"))
+        if unfixed:
+            raise Refused(f"#{num} has {unfixed} cold-read failure(s) with no Fixed: line under them; "
+                          f"send them to a writer (WRITE.md, Cold read step 4).")
+    rests = ", ".join(f"D{d}" for d in decisions) or "—"
+    row.set("State", "DRAFT")
+    row.set("Size", size)
+    row.set("Rests on", rests)
+    edit = Edit(m.path, m.lines)
+    write_row(edit, row)
+    set_updated(m, edit)
+    changed = edit.apply()
+    rests_text = f"rests on {rests}" if decisions else "rests on nothing"
+    return [f"#{num} DRAFT, {size}, {rests_text}"] + changed
+
+
+def cmd_ready(m, num):
+    row = m.row(num)
+    if row.state != "DRAFT":
+        raise Refused(f"#{num} is {row.state}, not DRAFT.")
+    files = m.issue_files(num)
+    if len(files) != 1:
+        raise Refused(f"#{num} needs exactly one file at issues/{num}-*.md; found {len(files)}.")
+    text = files[0].read_text(encoding="utf-8")
+    review = re.search(r"(?m)^## Review\s*$", text)
+    row.set("State", "READY")
+    edit = Edit(m.path, m.lines)
+    write_row(edit, row)
+    rewrite_ready(m, edit, [r for r in m.rows if r.state == "READY"])
+    set_updated(m, edit)
+    changed = edit.apply()
+    out = [f"#{num} READY"]
+    if review:
+        files[0].write_text(text[:review.start()].rstrip() + "\n", encoding="utf-8")
+        out.append(f"  removed ## Review from issues/{files[0].name}")
+    return out + changed
+
+
+def attachments_of(path):
+    """The file names a ticket file's `## Attachments` bullets list (`* name: ...` or `- name: ...`)."""
+    match = re.search(r"(?ms)^## Attachments\s*$(.*?)(?=^## |\Z)", path.read_text(encoding="utf-8"))
+    names = []
+    for line in (match.group(1) if match else "").splitlines():
+        if line.strip().startswith(("* ", "- ")):
+            names.append(line.strip()[2:].strip().split(":")[0].strip().strip("`"))
+    return names
+
+
+def cmd_release(m, num, key):
+    c = m.need_connector()
+    if not c.id_re.fullmatch(key) and c.id_re.fullmatch(key.upper()):
+        key = key.upper()  # an id typed in lower case, as `release 3 sec-12`
+    if not c.id_re.fullmatch(key):
+        raise Refused(f"{key} isn't a {c.target} id (like {c.id_example}).")
+    row = m.row(num)
+    if row.state != "READY":
+        raise Refused(f"#{num} is {row.state}, not READY.")
+    if row.reserved and row.key != key:
+        raise Refused(f"#{num} reserves {row.key}; release it under that key, not {key}.")
+    other = m.by_key.get(key)
+    if other and other.num != num:
+        raise Refused(f"{key} is already on #{other.num} ({other.title}).")
+    files = m.issue_files(num)
+    row.set("Key", key)
+    row.set("State", "RELEASED")
+    edit = Edit(m.path, m.lines)
+    write_row(edit, row)
+    rewrite_ready(m, edit, [r for r in m.rows if r.state == "READY"])
+    set_updated(m, edit)
+    changed = edit.apply()
+    out = [f"#{num} RELEASED as {key}"] + changed
+    for path in files:
+        for name in attachments_of(path):
+            target = m.dir / "attachments" / name
+            if target.exists():
+                target.unlink()
+                out.append(f"  deleted attachments/{name}")
+            else:
+                out.append(f"  warning: attachments/{name} is listed but missing")
+        path.unlink()
+        out.append(f"  deleted issues/{path.name}")
+    for path in sorted((m.dir / "cold-read").glob(f"{num}-*")):
+        path.unlink()
+        out.append(f"  deleted cold-read/{path.name}")
+    if c.filled("fingerprint"):
+        try:
+            out.append(f"  fingerprint {key}: {' '.join(record_fingerprint(m, num))}")
+        except Refused as refusal:
+            out.append(f"  warning: no fingerprint recorded ({str(refusal).rstrip('.')}); "
+                       "the first drift starts it")
+    return out
+
+
+# ---------------------------------------------------------------- fingerprints
+
+def squash(text):
+    return " ".join(str(text or "").split())
+
+
+def part_hash(name, text):
+    return hashlib.sha256(f"{name}\n{squash(text)}".encode("utf-8")).hexdigest()[:4]
+
+
+def issue_sections():
+    """issue-content's section parser, found by name from this file's real location (Paths
+    rule 3); loaded only when a fingerprint is taken."""
+    found = sorted(connector.SKILLS_ROOT.glob("*/issue-content/scripts/issue_sections.py"))
+    if not found:
+        raise Refused("issue-content isn't installed, so no fingerprint can be taken.")
+    if str(found[0].parent) not in sys.path:
+        sys.path.insert(0, str(found[0].parent))
+    import issue_sections as module
+    return module
+
+
+def fingerprint_parts(record, syntax):
+    """[(part name, hash)] for one line of the connector's `fingerprint` output."""
+    parts = [("Title", record.get("title", ""))]
+    opening, pairs = issue_sections().sections(record.get("text", ""), syntax)
+    if opening.strip():
+        parts.append(("Opening", opening))
+    parts += pairs
+    groups = {}
+    for sub in record.get("subtasks", []):
+        estimate = sub.get("estimate_hours")
+        groups.setdefault(sub.get("type", "other"), []).append(
+            " | ".join([squash(sub.get("summary")), squash(sub.get("description")),
+                        "" if estimate is None else f"{estimate:g}"]))
+    parts += [(f"{kind} sub-tasks", "\n".join(items)) for kind, items in groups.items()]
+    return [(name, part_hash(name, text)) for name, text in parts]
+
+
+def released_records(m, c):
+    """{id: record} from the connector's `fingerprint` command; Refused when it fails."""
+    code, out, err = c.run("fingerprint", effort=str(m.dir))
+    if code != 0:
+        last = (err.strip().splitlines() or out.strip().splitlines() or ["no output"])[-1]
+        raise Refused(f"The connector's descriptions command failed ({last}).")
+    records = {}
+    for line in out.splitlines():
+        if line.strip():
+            try:
+                record = json.loads(line)
+                records[record["id"]] = record
+            except (ValueError, KeyError, TypeError):
+                raise Refused(f"The connector's descriptions command printed a line that isn't a ticket: {line[:80]}")
+    return records
+
+
+def stored_fingerprints(m):
+    """{ticket number: (line no, id, [hashes])} from ## Released fingerprints."""
+    out = {}
+    for i in m.body(FINGERPRINTS):
+        match = FINGERPRINT_LINE.match(m.lines[i].strip())
+        if match:
+            out[int(match.group(1))] = (i, match.group(2), match.group(3).split())
+    return out
+
+
+def fingerprint_line(row, hashes):
+    return f"- #{row.num} · {row.key} · {' '.join(hashes)}"
+
+
+def put_fingerprints(m, edit, new):
+    """Write {row: [hashes]} into ## Released fingerprints, replacing a ticket's earlier line;
+    the section is made after Out of scope (before Related repos) when the map has none."""
+    stored = stored_fingerprints(m)
+    added = []
+    for row, hashes in sorted(new.items(), key=lambda item: item[0].num):
+        line = fingerprint_line(row, hashes)
+        if row.num in stored:
+            edit.replace(stored[row.num][0], line)
+        else:
+            added.append(line)
+    if not added:
+        return
+    if FINGERPRINTS in m.sections:
+        body = list(m.body(FINGERPRINTS))
+        entries = [i for i in body if FINGERPRINT_LINE.match(m.lines[i].strip())]
+        if entries:
+            edit.insert(entries[-1] + 1, added)
+        elif body and not m.lines[body[0]].strip():
+            edit.insert(body[0] + 1, added)
+        else:
+            edit.insert(m.sections[FINGERPRINTS][0], [""] + added + ([""] if body else []))
+        return
+    after = m.sections.get("Related repos")
+    if after:
+        edit.insert(after[0] - 1, [f"## {FINGERPRINTS}", ""] + added + [""])
+    else:
+        blank = [""] if m.lines and m.lines[-1].strip() else []
+        edit.insert(len(m.lines), blank + [f"## {FINGERPRINTS}", ""] + added)
+
+
+def record_fingerprint(m, num):
+    """Record ticket #num's fingerprint from the connector's `fingerprint` command; returns its
+    hashes. Refused when the command fails or its output has no line for the ticket's id."""
+    m = Map(m.dir)  # re-read: a release may just have written the map
+    c, row = m.need_connector(), m.row(num)
+    record = released_records(m, c).get(row.key)
+    if record is None:
+        raise Refused(f"{row.key} isn't in {c.target}'s descriptions")
+    hashes = [h for _, h in fingerprint_parts(record, c.ticket.get("heading_syntax", "##"))]
+    edit = Edit(m.path, m.lines)
+    put_fingerprints(m, edit, {row: hashes})
+    edit.apply()
+    return hashes
+
+
+def cmd_fingerprint(m, num):
+    c = m.need_connector()
+    if not c.filled("fingerprint"):
+        raise Refused(f"{c.name} waives `fingerprint`; there's nothing to record.")
+    row = m.row(num)
+    if row.state != "RELEASED":
+        raise Refused(f"#{num} is {row.state}, not RELEASED.")
+    try:
+        hashes = record_fingerprint(m, num)
+    except Refused as refusal:
+        raise Refused(f"{str(refusal).rstrip('.')}; run the intake first.")
+    return [f"#{num} fingerprint {row.key}: {' '.join(hashes)}"]
+
+
+def cmd_drift(m):
+    c = m.need_connector()
+    if not c.filled("fingerprint"):
+        return [f"{c.name} gives no released descriptions, so drift isn't checked."]
+    released = [r for r in m.rows if r.state == "RELEASED" and r.key and not r.reserved]
+    if not released:
+        return ["No released tickets; nothing to check."]
+    records = released_records(m, c)
+    syntax = c.ticket.get("heading_syntax", "##")
+    stored = stored_fingerprints(m)
+    out, started, unchanged = [], {}, 0
+    for row in released:
+        record = records.get(row.key)
+        label = f"{row.key} (#{row.num})"
+        if record is None:
+            out.append(f"{label}: not in {c.target}'s descriptions, so not checked (run the intake first).")
+            continue
+        parts = fingerprint_parts(record, syntax)
+        if row.num not in stored or stored[row.num][1] != row.key:
+            started[row] = [h for _, h in parts]
+            out.append(f"{label}: fingerprint started now; earlier edits not checked.")
+            continue
+        old = set(stored[row.num][2])
+        changed = [name for name, h in parts if h not in old]
+        gone = len(old - {h for _, h in parts}) - len(changed)
+        if not changed and gone <= 0:
+            unchanged += 1
+            continue
+        words = (", ".join(changed) + " changed") if changed else ""
+        if gone > 0:
+            words += ("; " if words else "") + f"{gone} part{'s' if gone > 1 else ''} removed"
+        out.append(f"{label}: {words}.")
+    if started:
+        edit = Edit(m.path, m.lines)
+        put_fingerprints(m, edit, started)
+        edit.apply()
+    changed_count = sum(1 for line in out if line.endswith(("changed.", "removed.")))
+    head = [f"Drift: {changed_count} changed, {unchanged} unchanged"
+            + (f", {len(started)} started" if started else "") + "."]
+    return head + out
+
+
+def cmd_connect(m, name):
+    current = m.header_field("Connector")
+    if current == name:
+        return [f"Connector is already {name}; nothing written."]
+    if current:
+        raise Refused(f"The map names connector {current}, not {name}.")
+    try:
+        connector.find(name)
+    except connector.ConnectorError as error:
+        raise Refused(f"{error}.")
+    for i, line in enumerate(m.lines[:20]):
+        if "**Started:**" in line:
+            edit = Edit(m.path, m.lines)
+            edit.replace(i, line.replace("**Started:**", f"**Connector:** {name} · **Started:**", 1))
+            return [f"Connector: {name}"] + edit.apply()
+    raise Refused("The map has no **Started:** line to put the Connector line on.")
+
+
+def cmd_lint(m, num):
+    """The connector's lint on ticket #num, its output and exit code passed through."""
+    c = m.need_connector()
+    m.row(num)
+    code, out, err = c.run("lint", effort=str(m.dir), n=num)
+    if err:
+        print(err, end="", file=sys.stderr)
+    return out.rstrip("\n").splitlines(), code
+
+
+def cmd_gather(m, num):
+    row = m.row(num)
+    by_num, open_qs = m.by_num, m.open_qs
+    out = [f"## #{row.num} · {row.feature or 'no feature'}", "",
+           join_row(row.header), join_row(["---"] * len(row.header)), join_row(row.cells), ""]
+    named = [r for r in m.r_lines if num in ids(r["targets"], "#")]
+    out += ["## Requirements naming it", ""]
+    out += [f"- R{r['num']} · {r['text']}" for r in named] or ["None."]
+    out += ["", "## Rests on", ""]
+    out += [m.decisions.full(d) + "\n" for d in row.rests_on()] or ["Nothing."]
+    out += ["", "## Blocked by", ""]
+    blockers = row.blockers(m.by_key)
+    for b in blockers:
+        r = by_num.get(b)
+        out.append(f"- #{b} · {r.key or 'no key'} · {r.title} · {r.state}" if r else f"- #{b}: not on the map")
+    if not blockers:
+        out.append("Nothing.")
+    out += ["", "## Waits on", ""]
+    for qn in row.waits_on():
+        q = open_qs.get(qn)
+        if q is None:
+            out.append(f"- Q{qn}: closed (not in Open questions)")
+            continue
+        out += [join_row(q.header), join_row(["---"] * len(q.header)), join_row(q.cells)]
+        out += [""] + [m.decisions.full(d) for d in q.interim()]
+        out.append("")
+    if not row.waits_on():
+        out.append("Nothing.")
+    return out
+
+
+# ---------------------------------------------------------------- check
+
+def check_problems(m):
+    problems = [m.connector_problem] if m.connector_problem else []
+    by_num, open_qs = m.by_num, m.open_qs
+    r_nums = {r["num"] for r in m.r_lines}
+
+    for r in m.r_lines:
+        if not r["targets"]:
+            problems.append(f"R{r['num']} points nowhere (no → targets).")
+            continue
+        for item in [t.strip() for t in re.split(r",(?![^(]*\))", r["targets"]) if t.strip()]:
+            scope = re.fullmatch(r"out of scope \(D(\d+)\)", item)
+            if scope:
+                if int(scope.group(1)) not in m.decisions:
+                    problems.append(f"R{r['num']} → {item}: D{scope.group(1)} isn't in DECISIONS.md.")
+            elif re.fullmatch(r"#\d+(\s*[-–]\s*#\d+)?", item):
+                missing = [n for n in ids(item, "#") if n not in by_num]
+                if missing:
+                    problems.append(f"R{r['num']} → {item}: not on the map: "
+                                    + ", ".join(f"#{n}" for n in missing))
+            elif re.fullmatch(r"Q\d+(\s*[-–]\s*Q\d+)?", item):
+                closed = [n for n in ids(item, "Q") if n not in open_qs]
+                if closed:
+                    problems.append(f"R{r['num']} → {item}: not open questions: "
+                                    + ", ".join(f"Q{n}" for n in closed))
+            elif re.fullmatch(r"R\d+(\s*[-–]\s*R\d+)?", item):
+                missing = [n for n in ids(item, "R") if n not in r_nums]
+                if missing:
+                    problems.append(f"R{r['num']} → {item}: no such requirement: "
+                                    + ", ".join(f"R{n}" for n in missing))
+            else:
+                problems.append(f"R{r['num']} → \"{item}\": not an issue, a question, or out of scope (Dn).")
+
+    for q in m.questions:
+        waiting = {r.num for r in m.rows if q.num in r.waits_on()}
+        blocks = set(q.blocks())
+        if blocks != waiting:
+            problems.append(f"Q{q.num} Blocks {fmt_nums(blocks)}, but the issues waiting on it are "
+                            f"{fmt_nums(waiting)}.")
+        for d in q.interim():
+            if d not in m.decisions:
+                problems.append(f"Q{q.num} Interim D{d} isn't in DECISIONS.md.")
+
+    for r in m.rows:
+        if r.state not in STATES:
+            problems.append(f"#{r.num} has unknown state {r.get('State')!r}.")
+        for d in r.rests_on():
+            if d not in m.decisions:
+                problems.append(f"#{r.num} Rests on D{d}, which isn't in DECISIONS.md.")
+        for b in r.blockers(m.by_key):
+            if b not in by_num:
+                problems.append(f"#{r.num} is blocked by #{b}, which isn't on the map.")
+        files = m.issue_files(r.num)
+        if r.state in ("DRAFT", "READY") and len(files) != 1:
+            problems.append(f"#{r.num} is {r.state} but has {len(files)} files at issues/{r.num}-*.md.")
+        kept = r.state == "CANDIDATE" and any(q in m.open_qs for q in r.waits_on())
+        if r.state in ("CANDIDATE", "RELEASED") and files and not kept:
+            problems.append(f"#{r.num} is {r.state} but has a file: issues/{files[0].name}.")
+        if r.state == "READY" and files and re.search(r"(?m)^## Review\s*$", files[0].read_text(encoding="utf-8")):
+            problems.append(f"#{r.num} is READY but issues/{files[0].name} still has ## Review.")
+        cell = r.get("Key").replace("(reserved)", "").strip()
+        if m.connector and cell not in NONE_CELLS and not m.id_re.fullmatch(cell):
+            problems.append(f"#{r.num} Key {cell!r} isn't a {m.connector.target} id "
+                            f"(like {m.connector.id_example}).")
+
+    _, entries = ready_block(m)
+    listed = [n for _, n in entries]
+    ready = [r.num for r in m.rows if r.state == "READY"]
+    if sorted(listed) != sorted(ready):
+        problems.append(f"{m.ready_name} lists {fmt_nums(listed)}, but the READY issues are {fmt_nums(ready)}.")
+
+    for dup in sorted(set(m.duplicates + m.decisions.duplicates)):
+        problems.append(f"{dup} is used more than once.")
+
+    session = m.dir / "SESSION.md"
+    if session.exists():
+        count = len(session.read_text(encoding="utf-8").splitlines())
+        if count > SESSION_LIMIT:
+            problems.append(f"SESSION.md is {count} lines, over {SESSION_LIMIT}.")
+    return problems
+
+
+def fmt_nums(nums):
+    return ", ".join(f"#{n}" for n in sorted(nums)) or "none"
+
+
+def next_rule(m, deferred):
+    rows, by_num, open_qs = m.rows, m.by_num, m.open_qs
+    by_key = m.by_key
+    ready = [r for r in rows if r.state == "READY"]
+    if ready:
+        return "RELEASE " + ", ".join(f"#{r.num}" for r in m.release_order(ready))
+    drafts = sorted((r for r in rows if r.state == "DRAFT" and r.num not in deferred), key=lambda r: r.num)
+    if drafts:
+        return f"SIGN OFF #{drafts[0].num}"
+
+    candidates = [r for r in rows if r.state == "CANDIDATE"]
+
+    def writable(r):
+        waits_ok = all(q not in open_qs or open_qs[q].interim() for q in r.waits_on())
+        blockers_ok = all(b in by_num and by_num[b].state == "RELEASED" for b in r.blockers(by_key))
+        return waits_ok and blockers_ok
+
+    eligible = [r for r in candidates if writable(r)]
+    if eligible:
+        def blocking(r):
+            return sum(1 for c in candidates if r.num in c.blockers(by_key))
+        first = m.connector.write_first if m.connector else ()
+        pick = min(eligible, key=lambda r: (r.kind not in first, -blocking(r), r.num))
+        return f"WRITE #{pick.num}"
+
+    planner_qs = [q for q in m.questions if q.answered_by == "planner"]
+    if planner_qs:
+        candidate_nums = {c.num for c in candidates}
+        pick = min(planner_qs, key=lambda q: (-len(set(q.blocks()) & candidate_nums), q.num))
+        return f"GRILL Q{pick.num}"
+
+    free = sorted((u for u in m.unknowns if u["waits_on"].lower().startswith("nothing")), key=lambda u: u["num"])
+    if free:
+        return f"CLARIFY U{free[0]['num']}"
+
+    gap = m.gap_check()
+    top_r = max((r["num"] for r in m.r_lines), default=0)
+    top_n = max((r.num for r in rows), default=0)
+    if gap is None:
+        return "GAP CHECK (no Gap check line)"
+    if top_r > gap[0] or top_n > gap[1]:
+        return f"GAP CHECK (since R{gap[0]} and #{gap[1]})"
+
+    if m.questions or m.unknowns or any(r.state != "RELEASED" for r in rows):
+        return "WAITING"
+    if m.status == "OPEN":
+        return "PLANNED"
+    if m.status == "PLANNED":
+        return "PLANNED; CLOSE when the work is done"
+    return "none"
+
+
+def cmd_check(m, deferred):
+    problems = check_problems(m)
+    out = problems or ["Map OK"]
+    rule = next_rule(m, deferred)
+    out.append(f"Next: {rule}")
+    out += dispatch_lines(m, rule)
+    return out, 1 if problems else 0
+
+
+# ---------------------------------------------------------------- dispatch
+
+LOOP_ROOT = connector.LINK_ROOT + "planning-loop/"
+# rule: (LOOP.md sections, planning-loop's other files, the connector slots whose files it
+# reads, the bend defaults and hook points that belong to it). Each slot here names the
+# rule in CONTRACT.md's Read at column (test_dispatch checks it).
+RULES = {
+    "RELEASE": (["2 · RELEASE"], [], ["release", "container", "verify"], ["after-release"]),
+    "SIGN OFF": (["3 · SIGN OFF"], [], ["release"], ["before-sign-off"]),
+    "WRITE": (["4 · WRITE"], ["WRITE.md"], ["breakdown", "write", "format", "cold_read"],
+              ["write.front_end", "before-write", "before-draft"]),
+    "GRILL": (["5 · GRILL"], [], ["grill_scope", "answerers", "delegated"], ["grill.first_ask"]),
+    "CLARIFY": (["6 · CLARIFY"], [], [], []),
+    "GAP CHECK": (["7 · GAP CHECK"], ["coverage-checklist.md"], ["checklist"], ["gap_check.sweeps"]),
+    "WAITING": (["8 · WAITING"], [], ["answerers", "delegated"], ["waiting.list", "waiting.take_back"]),
+    "PLANNED": (["9 · PLANNED"], [], [], []),
+    "CLOSE": (["10 · CLOSE"], [], ["done_signal", "backlog"], ["close.future_ideas", "before-close"]),
+}
+
+
+def rules_of(next_text):
+    """The loop rules a `Next:` text names: `PLANNED; CLOSE when ...` names two."""
+    found = []
+    for part in next_text.split(";"):
+        words = part.split()
+        for size in (2, 1):
+            name = " ".join(words[:size])
+            if name in RULES and name not in found:
+                found.append(name)
+                break
+    return found
+
+
+def slot_refs(c, slot):
+    """(path, heading) for each file a slot points at; a skill becomes ('skill', name)."""
+    entry = c.slots.get(slot, {})
+    if not c.filled(slot):
+        return []
+    refs = [c.shown(entry[key]) for key in ("file", "examples") if key in entry]
+    if "skill" in entry:
+        refs.append(("skill", entry["skill"]))
+    return refs
+
+
+def dispatch_lines(m, next_text):
+    rules = rules_of(next_text)
+    if not rules:
+        return []
+    machine = [f"{LOOP_ROOT}LOOP.md ({', '.join(s for r in rules for s in RULES[r][0])})"]
+    machine += [LOOP_ROOT + f for r in rules for f in RULES[r][1]]
+    out = ["Read: " + ", then ".join(machine)]
+    c = m.connector
+    if not c:
+        return out
+    files, skills = {}, []
+    for slot in [s for r in rules for s in RULES[r][2]]:
+        for path, heading in slot_refs(c, slot):
+            if path == "skill":
+                skills += [heading] if heading not in skills else []
+                continue
+            headings = files.setdefault(path, [])
+            if not heading:
+                files[path] = None  # the whole file
+            elif headings is not None and heading not in headings:
+                headings.append(heading)
+    parts = [f"{p} ({', '.join(h)})" if h else p for p, h in files.items()]
+    parts += [f"load the {s} skill" for s in skills]
+    if parts:
+        out.append("Read: " + "; ".join(parts))
+    owned = {b for r in rules for b in RULES[r][3]}
+    for bend in c.bends:
+        where = bend.get("point") or bend.get("target")
+        if where not in owned:
+            continue
+        action = bend.get("do") or bend.get("run") or ""
+        out.append(f"Bend: {bend['kind']} {where}" + (f": {action}" if action else "")
+                   + f" ({bend.get('reason', '')})")
+    return out
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    args = argv[1:]
+    if len(args) < 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    folder, command, rest = args[0], args[1], args[2:]
+    try:
+        m = Map(folder)
+        if command == "check":
+            deferred = set()
+            if rest[:1] == ["--deferred"] and len(rest) == 2:
+                deferred = {int(n) for n in re.findall(r"\d+", rest[1])}
+            elif rest:
+                raise ValueError
+            out, code = cmd_check(m, deferred)
+        elif command == "gather" and len(rest) == 1:
+            out, code = cmd_gather(m, int(rest[0].lstrip("#"))), 0
+        elif command == "lint" and len(rest) == 1:
+            out, code = cmd_lint(m, int(rest[0].lstrip("#")))
+        elif command == "draft" and len(rest) >= 4 and rest[1] == "--size" and rest[3] == "--rests-on":
+            out, code = cmd_draft(m, int(rest[0].lstrip("#")), rest[2], rest[4:]), 0
+        elif command == "draft" and len(rest) == 3 and rest[1] == "--size":
+            out, code = cmd_draft(m, int(rest[0].lstrip("#")), rest[2], []), 0
+        elif command == "ready" and len(rest) == 1:
+            out, code = cmd_ready(m, int(rest[0].lstrip("#"))), 0
+        elif command == "release" and len(rest) == 2:
+            out, code = cmd_release(m, int(rest[0].lstrip("#")), rest[1]), 0
+        elif command == "drift" and not rest:
+            out, code = cmd_drift(m), 0
+        elif command == "fingerprint" and len(rest) == 1:
+            out, code = cmd_fingerprint(m, int(rest[0].lstrip("#"))), 0
+        elif command == "connect" and len(rest) == 1:
+            out, code = cmd_connect(m, rest[0]), 0
+        else:
+            raise ValueError
+    except Refused as refusal:
+        print(f"Refused: {refusal}")
+        return 1
+    except ValueError:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    print("\n".join(out))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

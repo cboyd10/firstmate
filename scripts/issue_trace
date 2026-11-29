@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""issue_trace: how one plan-jira-issues issue got written, for attribution.
+
+Dev script. Not part of any skill.
+
+    issue_trace TRANSCRIPT.jsonl ISSUE
+
+ISSUE is `#n`, `n`, or the issue file's path (issues/<n>-<title>.md). The
+session's forks live in <session>/subagents/agent-<id>.jsonl, as for
+session_cost. A fork belongs to the issue when its brief or description
+names `#n` or `issues/<n>-`.
+
+Prints three parts:
+1. Chain: each fork's brief, every SendMessage to it, every report it
+   handed back, and every logged discard (SESSION.md's `Fork discards`
+   line, rule 7), in main-session turn order.
+2. Provenance: for each file the final report's Sources cite, where it was
+   read: by the fork itself, in the main session before the fork started
+   (inherited), or by an Explore agent whose report reached the main session
+   before then. A cited file the fork never read itself is flagged.
+3. Rule checks: lint runs and the last result; fork rules 1 (one fork at a
+   time), 2 (the fork edited only its issue and attachments), 4 (the main
+   session never read the issue), 7 (a replacement fork needs a logged
+   discard), 5 (report statuses, plus report lines that
+   mention an assumption, to check by hand); wide sweeps (main-session stretches
+   between planner messages that read 10+ code files inline with no Explore
+   agent).
+
+A turn is one main-session API turn (a distinct assistant message id), as in
+session_cost. Standard library only.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def _load_session_cost():
+    path = HERE / "session_cost"
+    loader = importlib.machinery.SourceFileLoader("session_cost", str(path))
+    spec = importlib.util.spec_from_loader("session_cost", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+sc = _load_session_cost()
+
+AGENT_ID = re.compile(r"agentId:\s*([0-9a-z]+)")
+NOTIFY = re.compile(r"<task-notification>.*?<task-id>([^<]+)</task-id>", re.S)
+NOTIFY_STATUS = re.compile(r"<status>([^<]*)</status>")
+NOTIFY_RESULT = re.compile(r"<result>(.*?)(?:</result>|\Z)", re.S)
+AGENT_MSG = re.compile(r'<agent-message from="([^"]+)">(.*)', re.S)
+STATUS = re.compile(r"(?mi)^\W*status\W*\s*(WRITTEN|STOPPED|BLOCKED)\b")
+SOURCES = re.compile(r"(?mis)^\W*sources\W*:?\s*(.*?)(?=^\W*(?:checks|flags|terms|map changes)\W*:|\Z)")
+FILE_CITE = re.compile(r"[\w.@-]*[\w@-]\.[A-Za-z]{1,6}(?::\d+(?:-\d+)?)?")
+PATHISH = re.compile(r"[\w.@~-]*/[\w./@-]*\.[A-Za-z]{1,6}\b|\b[\w@-]+\.(?:java|ts|html|scss|sql|xml|yml|yaml|json|py|md)\b")
+DISCARD_LINE = re.compile(r"Fork discards:([^\n]*)")
+ASSUME = re.compile(r"\b(assum\w*|guess\w*|presum\w*)\b", re.I)
+OWN_FILES = r"(?:issues/{n}-[^/\s]*|attachments/[^\s]*)"
+BOOK_FILES = re.compile(r"\b(MAP|SESSION|DECISIONS|GLOSSARY|CONTEXT)\.md\b")
+SWEEP_FILES = 10
+
+
+def records(path):
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                yield record
+
+
+def blocks(record, kind):
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        return [b for b in content if isinstance(b, dict) and b.get("type") == kind]
+    return []
+
+
+def user_text(record):
+    if record.get("type") != "user":
+        return ""
+    message = record.get("message")
+    return sc.message_text(message.get("content")) if isinstance(message, dict) else ""
+
+
+def call_text(block):
+    """What a tool call names: its command, path, pattern, or message."""
+    inp = block.get("input") or {}
+    return " ".join(str(inp.get(k, "")) for k in
+                    ("command", "file_path", "path", "pattern", "notebook_path", "content", "new_string"))
+
+
+def read_target_text(block):
+    """The part of a call that says what it reads (not the content it writes)."""
+    inp = block.get("input") or {}
+    return " ".join(str(inp.get(k, "")) for k in ("command", "file_path", "path", "pattern", "notebook_path"))
+
+
+class Fork:
+    def __init__(self, agent_id, launch_turn, description, brief):
+        self.id, self.launch_turn, self.description, self.brief = agent_id, launch_turn, description, brief
+        self.reports = []  # (turn, status, text)
+        self.transcript = None
+
+
+class Session:
+    """One main transcript, read once, in order."""
+
+    def __init__(self, path):
+        self.path = pathlib.Path(path)
+        self.events = []        # (turn, kind, agent id, text)
+        self.calls = []         # (turn, block) for every main-session tool call
+        self.results = {}       # tool_use_id -> result text
+        self.forks = {}         # agent id -> Fork
+        self.explores = {}      # agent id -> (launch turn, first report turn)
+        self.prompts = []       # turns at which a planner message arrived
+        self.discards = []      # (turn, text after "Fork discards:")
+        pending = {}            # tool_use_id -> (kind, turn, description, brief)
+        seen = set()
+        for record in records(self.path):
+            turn = len(seen)
+            if record.get("type") == "assistant":
+                message = record.get("message") or {}
+                if message.get("id"):
+                    seen.add(message["id"])
+                for block in blocks(record, "tool_use"):
+                    self.calls.append((turn, block))
+                    inp = block.get("input") or {}
+                    if block.get("name") in ("Agent", "Task"):
+                        kind = inp.get("subagent_type") or "general-purpose"
+                        pending[block.get("id")] = (kind, turn, inp.get("description", ""), inp.get("prompt", ""))
+                    elif block.get("name") == "SendMessage":
+                        self.events.append((turn, "send", inp.get("to", ""), inp.get("summary") or inp.get("message", "")))
+                    for match in DISCARD_LINE.finditer(call_text(block)):
+                        if match.group(1).strip() and "{#n" not in match.group(1):
+                            self.discards.append((turn, match.group(1).strip()))
+                continue
+            for block in blocks(record, "tool_result"):
+                text = sc.message_text(block.get("content")) if not isinstance(block.get("content"), str) else block["content"]
+                self.results[block.get("tool_use_id")] = text
+                launch = pending.pop(block.get("tool_use_id"), None)
+                match = AGENT_ID.search(text or "")
+                if launch and match:
+                    kind, at, description, brief = launch
+                    if kind == "fork":
+                        self.forks[match.group(1)] = Fork(match.group(1), at, description, brief)
+                        self.events.append((at, "fork", match.group(1), description))
+                    elif kind == "Explore":
+                        self.explores[match.group(1)] = (at, None)
+            text = user_text(record)
+            if not text:
+                continue
+            notify, message = NOTIFY.search(text), AGENT_MSG.search(text)
+            if notify or message:
+                agent = (notify or message).group(1).strip()
+                if notify:
+                    result, state = NOTIFY_RESULT.search(text), NOTIFY_STATUS.search(text)
+                    body, fallback = (result.group(1) if result else ""), (state.group(1) if state else "")
+                else:
+                    body, fallback = message.group(2), ""
+                status = STATUS.search(body)
+                status = status.group(1).upper() if status else (f"{fallback} (no Status line)" if fallback else "no Status line")
+                if agent in self.forks:
+                    self.forks[agent].reports.append((turn, status, body.strip()))
+                    self.events.append((turn, "report", agent, status))
+                elif agent in self.explores and self.explores[agent][1] is None:
+                    self.explores[agent] = (self.explores[agent][0], turn)
+            elif not text.lstrip().startswith("<"):
+                self.prompts.append(turn)
+        self.turns = len(seen)
+        subagents = self.path.parent / self.path.stem / "subagents"
+        for fork in self.forks.values():
+            transcript = subagents / f"agent-{fork.id}.jsonl"
+            fork.transcript = transcript if transcript.exists() else None
+
+    def forks_for(self, n):
+        """Forks whose issue is n: the first #m or issues/m- in the description, else in the brief."""
+        return [f for f in self.forks.values() if fork_issue(f) == n]
+
+
+ISSUE_REF = re.compile(r"#(\d+)\b|issues/(\d+)-")
+
+
+def fork_issue(fork):
+    for text in (fork.description, fork.brief):
+        match = ISSUE_REF.search(text or "")
+        if match:
+            return int(match.group(1) or match.group(2))
+    return None
+
+
+def fork_calls(fork):
+    """(own turn, block) for each tool call the fork made itself."""
+    if not fork.transcript:
+        return []
+    out, seen = [], set()
+    for record in records(fork.transcript):
+        if record.get("type") != "assistant":
+            continue
+        message = record.get("message") or {}
+        if message.get("id"):
+            seen.add(message["id"])
+        out.extend((len(seen), b) for b in blocks(record, "tool_use"))
+    return out
+
+
+def explore_calls(session, agent_id):
+    path = session.path.parent / session.path.stem / "subagents" / f"agent-{agent_id}.jsonl"
+    if not path.exists():
+        return []
+    return [b for r in records(path) if r.get("type") == "assistant" for b in blocks(r, "tool_use")]
+
+
+def parse_issue(arg):
+    match = re.search(r"issues/(\d+)-", arg) or re.fullmatch(r"#?(\d+)", arg.strip())
+    if not match:
+        raise SystemExit(f"issue_trace: can't tell the issue number from {arg!r}; pass #n or issues/<n>-<title>.md")
+    return int(match.group(1))
+
+
+def short(text, width=110):
+    text = " ".join((text or "").split())
+    return text if len(text) <= width else text[:width - 3] + "..."
+
+
+def chain_lines(session, n, forks):
+    ids = {f.id for f in forks}
+    lines = ["## Chain", ""]
+    if not forks:
+        return lines + [f"No fork names #{n}. It was written in the main session (or the brief named it differently).", ""]
+    events = [e for e in session.events if e[2] in ids]
+    events += [(t, "discard", "", d) for t, d in session.discards if re.search(rf"#{n}\b", d)]
+    for turn, kind, agent, text in sorted(events, key=lambda e: e[0]):
+        if kind == "fork":
+            fork = session.forks[agent]
+            missing = "" if fork.transcript else " (transcript missing)"
+            lines.append(f"- turn {turn}: fork {agent}{missing}: {short(text, 60)}")
+            lines.append(f"  brief: {short(fork.brief)}")
+        elif kind == "send":
+            lines.append(f"- turn {turn}: SendMessage to {agent}: {short(text)}")
+        elif kind == "report":
+            lines.append(f"- turn {turn}: report from {agent}: {text}")
+        else:
+            lines.append(f"- turn {turn}: discard logged: {short(text)}")
+    return lines + [""]
+
+
+def final_report(forks):
+    reports = [r for f in forks for r in f.reports]
+    return max(reports, key=lambda r: r[0])[2] if reports else ""
+
+
+def provenance_lines(session, forks, report):
+    lines = ["## Provenance", ""]
+    match = SOURCES.search(report)
+    if not match:
+        return lines + ["The final report has no Sources. Nothing to trace.", ""]
+    cites = list(dict.fromkeys(FILE_CITE.findall(match.group(1))))
+    decisions = sorted(set(re.findall(r"\bD\d+\b", match.group(1))), key=lambda d: int(d[1:]))
+    if decisions:
+        lines.append(f"Decisions cited: {', '.join(decisions)}")
+    if not cites:
+        return lines + ["No files cited.", ""]
+    start = min(f.launch_turn for f in forks)
+    own = [(f.id, t, b) for f in forks for t, b in fork_calls(f)]
+    for cite in cites:
+        name = cite.split(":")[0]
+        found = []
+        hit = next(((fid, t, b) for fid, t, b in own if name in read_target_text(b)), None)
+        if hit:
+            found.append(f"fork {hit[0]} own turn {hit[1]} ({hit[2].get('name')})")
+        inherited = next(((t, b) for t, b in session.calls if t < start and name in read_target_text(b)), None)
+        if inherited:
+            found.append(f"inherited, main turn {inherited[0]} ({inherited[1].get('name')})")
+        for agent, (launched, reported) in session.explores.items():
+            if reported is not None and reported <= start and any(name in read_target_text(b) for b in explore_calls(session, agent)):
+                found.append(f"Explore {agent} hand-back, main turn {reported}")
+                break
+        flag = "" if hit else "  << fork never read it"
+        lines.append(f"- {cite}: {'; '.join(found) or 'no read found (memory or a paste)'}{flag}")
+    return lines + [""]
+
+
+def check_lines(session, n, forks):
+    lines = ["## Rule checks", ""]
+    own_files = re.compile(OWN_FILES.format(n=n))
+    lint = re.compile(rf"effort_map\b[^;|&\n]*\blint\s+{n}\b")
+    lint_runs, strays = [], []
+    for fork in forks:
+        for _, block in fork_calls(fork):
+            name, inp = block.get("name"), block.get("input") or {}
+            if name == "Bash" and lint.search(inp.get("command", "")):
+                lint_runs.append(block.get("id"))
+            if name in sc.FILE_WRITE_TOOLS:
+                target = str(inp.get("file_path") or inp.get("notebook_path") or "")
+                if not own_files.search(target):
+                    strays.append(f"{fork.id}: {name} {target}")
+            elif name == "Bash" and sc.SHELL_EDIT.search(inp.get("command", "")) and BOOK_FILES.search(inp.get("command", "")):
+                strays.append(f"{fork.id}: Bash edit naming " + ", ".join(f"{b}.md" for b in sorted(set(BOOK_FILES.findall(inp["command"])))))
+    fork_results = {}
+    for fork in forks:
+        if fork.transcript:
+            for record in records(fork.transcript):
+                for block in blocks(record, "tool_result"):
+                    content = block.get("content")
+                    fork_results[block.get("tool_use_id")] = content if isinstance(content, str) else sc.message_text(content)
+    if lint_runs:
+        last = (fork_results.get(lint_runs[-1]) or "").strip().splitlines()
+        lines.append(f"- Lint: {len(lint_runs)} run(s); last printed: {short(last[0] if last else '(no output)', 80)}")
+    else:
+        lines.append(f"- Lint: never run on #{n} by its forks  << check")
+    lines.append("- rule 2 (own files only): " + ("ok" if not strays else "VIOLATED"))
+    lines += [f"  - {s}" for s in strays]
+    ids = {f.id for f in forks}
+    overlaps = []
+    for fork in forks:
+        end = fork.reports[0][0] if fork.reports else session.turns
+        overlaps += [o.id for o in session.forks.values()
+                     if o.id not in ids and fork.launch_turn < o.launch_turn < end]
+    logged = [d for _, d in session.discards if re.search(rf"#{n}\b", d)]
+    replaced = len(forks) - 1
+    rule7 = "ok" if replaced <= len(logged) else f"{replaced} replacement fork(s), {len(logged)} discard(s) logged"
+    lines.append(f"- rule 7 (replace only on a logged discard): {rule7}")
+    lines.append("- rule 1 (one fork at a time): " + ("ok" if not overlaps else f"another fork started meanwhile: {', '.join(overlaps)}"))
+    issue_read = re.compile(rf"issues/{n}-")
+    main_reads = [t for t, b in session.calls if b.get("name") in sc.FILE_READ_TOOLS | {"Bash"}
+                  and issue_read.search(read_target_text(b))
+                  and not (b.get("name") == "Bash" and sc.SHELL_EDIT.search((b.get("input") or {}).get("command", "")))]
+    lines.append("- rule 4 (main never reads the issue): " + ("ok" if not main_reads else f"read at main turn(s) {', '.join(map(str, main_reads))}"))
+    statuses = [f"{f.id}: {', '.join(r[1] for r in f.reports) or 'no report'}" for f in forks]
+    lines.append(f"- rule 5 (stop, don't guess): report statuses {'; '.join(statuses)}")
+    for fork in forks:
+        for turn, _, body in fork.reports:
+            for line in body.splitlines():
+                if ASSUME.search(line):
+                    lines.append(f"  - check by hand, turn {turn}: {short(line, 100)}")
+    lines += d116_lines(session)
+    return lines + [""]
+
+
+def d116_lines(session):
+    """Stretches between planner messages that read SWEEP_FILES+ code files inline with no Explore agent."""
+    bounds = sorted(set(session.prompts)) + [session.turns + 1]
+    explore_turns = [launched for launched, _ in session.explores.values()]
+    flagged = []
+    for start, end in zip([0] + bounds[:-1], bounds):
+        files = set()
+        for turn, block in session.calls:
+            if not (start <= turn < end) or block.get("name") not in sc.FILE_READ_TOOLS | {"Bash"}:
+                continue
+            if sc.categorize(block.get("name"), block.get("input") or {}) != sc.CODE:
+                continue
+            files.update(PATHISH.findall(read_target_text(block)))
+        if len(files) >= SWEEP_FILES and not any(start <= t < end for t in explore_turns):
+            flagged.append(f"turns {start}-{end - 1}: {len(files)} code files read inline")
+    head = "- wide sweeps go to Explore: " + ("ok" if not flagged else f"{len(flagged)} stretch(es)")
+    return [head] + [f"  - {f}" for f in flagged]
+
+
+def trace(transcript, issue):
+    n = parse_issue(issue)
+    session = Session(transcript)
+    forks = sorted(session.forks_for(n), key=lambda f: f.launch_turn)
+    lines = [f"# issue_trace · #{n} · {pathlib.Path(transcript).name} · {session.turns} main turns", ""]
+    lines += chain_lines(session, n, forks)
+    if forks:
+        lines += provenance_lines(session, forks, final_report(forks))
+        lines += check_lines(session, n, forks)
+    else:
+        lines += ["## Rule checks", ""] + d116_lines(session) + [""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 2:
+        print(__doc__.strip().splitlines()[4].strip(), file=sys.stderr)
+        return 2
+    sys.stdout.write(trace(args[0], args[1]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

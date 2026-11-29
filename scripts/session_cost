@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+"""session_cost: where a Claude Code session's tokens went, by category.
+
+Dev script. Not part of any skill.
+
+    session_cost [--issues N] [--unsorted] [--split] TRANSCRIPT.jsonl [...]
+
+For every tool call in each transcript (plus its subagents, found in
+<session>/subagents/*.jsonl) it estimates tokens as characters / 4:
+"written" is the tool input, "read back" is the tool result as it reached
+context (for an oversized result that is the preview, not the spilled file).
+An image in a result counts as IMAGE_TOKENS. Each call lands in exactly one
+category, chosen by the first matching rule in RULES order.
+
+Totals are normalized per issue written: distinct issues/<name>.md files the
+session wrote. --issues N overrides that count (for one transcript, the
+session's; for several, the combined table's). A footer gives the API's real
+usage totals, deduplicated by message id and not split by category.
+
+Several transcripts print a table each, then one combined table.
+--unsorted lists the calls that landed in Other, so the rules can be tuned.
+
+--split adds, per session and combined: real API usage
+for the main session vs its subagents; each category's carry cost in the main
+session (result tokens x the main-session API turns after it, stopping at a
+/compact boundary: roughly the cache reads it caused); and one row per
+subagent with its real usage total and its report's size and carry cost.
+
+Standard library only.
+"""
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+
+IMAGE_TOKENS = 1600
+UNSORTED_WIDTH = 100
+
+ISSUES = "Issue files"
+MOCKUPS = "Mockups"
+BOOKKEEPING = "Bookkeeping"
+MCHECKS = "M-checks"
+SKILLS = "Skill re-reads"
+EFFORT_READS = "Effort-file reads"
+CODE = "Code lookups"
+OTHER = "Other"
+CATEGORIES = [ISSUES, MOCKUPS, BOOKKEEPING, MCHECKS, SKILLS, EFFORT_READS, CODE, OTHER]
+
+FILE_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+FILE_READ_TOOLS = {"Read", "Grep", "Glob", "NotebookRead"}
+
+ISSUE_PATH = re.compile(r"issues/[\w.-]+\.md")
+BOOK_PATH = re.compile(r"\b(MAP|SESSION|DECISIONS|customer-questions)\.md\b")
+EFFORT_PATH = re.compile(r"\.claude/(efforts|jira-planning)/|\b(MAP|SESSION|DECISIONS)\.md\b|issues/")
+SKILL_PATH = re.compile(r"/skills/|\bruleset\b|SKILL\.md|WRITE\.md|BREAKDOWN\.md|MAP-FORMAT\.md")
+MOCKUP_PATH = re.compile(r"(attachments|scratchpad|mockup)[^\s'\"]*\.(html|png|css)\b")
+MOCKUP_CMD = re.compile(r"mockup_render|\bchrom(e|ium)\b|--headless|--screenshot")
+# A shell command that changes a file somewhere: python edits, in-place sed/perl,
+# a redirect or tee into a path (not 2>&1 or >/dev/null).
+SHELL_EDIT = re.compile(
+    r"replace\(|write_text\(|\.write\(|open\([^)]*['\"][wa]['\"]|sed -i|perl -[a-z]*i"
+    r"|\btee\b|(?<![0-9&>])>>?\s*(?!&|/dev/null)['\"]?[\w~./$-]"
+)
+ISSUE_RM = re.compile(r"\brm\b[^;|&\n]*issues/")
+STATE_CMD = re.compile(r"effort_map\b[^;|&\n]*\b(draft|ready|release)\b")
+CHECK_CMD = re.compile(r"effort_map\b[^;|&\n]*\b(lint|check)\b|effort_\w*check\b")
+GATHER_CMD = re.compile(r"effort_map\b[^;|&\n]*\bgather\b")
+SCRIPT_CMD = re.compile(r"\beffort_\w+|\bjira_fetch\b")
+READ_CMD = re.compile(
+    r"\b(cat|sed|grep|rg|head|tail|less|find|ls|wc|awk|diff|tree|python3?)\b"
+    r"|\bgit\b[^;|&\n]*\b(show|grep|log|diff|blame|ls-files|ls-tree)\b"
+)
+REDIRECT_TARGET = re.compile(r">>?\s*['\"]?([^\s'\"|&;<>]+)")
+
+
+def tool_text(name, tool_input):
+    """The text the rules look at: the command, the path, or the skill name."""
+    if name == "Bash":
+        return tool_input.get("command", "")
+    if name == "Skill":
+        return tool_input.get("skill", "")
+    parts = [str(tool_input.get(k, "")) for k in ("file_path", "path", "notebook_path", "pattern")]
+    return " ".join(p for p in parts if p)
+
+
+def categorize(name, tool_input):
+    """Return the single category for one tool call; the first matching rule wins."""
+    text = tool_text(name, tool_input)
+    is_bash = name == "Bash"
+    file_write = name in FILE_WRITE_TOOLS
+    shell_edit = is_bash and bool(SHELL_EDIT.search(text))
+
+    # State transitions (READY, RELEASED) edit the map and the issue file in one
+    # script, and RELEASED deletes the issue file: both are bookkeeping.
+    if shell_edit and BOOK_PATH.search(text):
+        return BOOKKEEPING
+    if is_bash and ISSUE_RM.search(text):
+        return BOOKKEEPING
+    if (file_write or shell_edit) and ISSUE_PATH.search(text):
+        return ISSUES
+    if MOCKUP_CMD.search(text) or MOCKUP_PATH.search(text):
+        return MOCKUPS
+    if file_write and BOOK_PATH.search(text):
+        return BOOKKEEPING
+    if is_bash and STATE_CMD.search(text):
+        return BOOKKEEPING
+    if is_bash and CHECK_CMD.search(text):
+        return MCHECKS
+    # Planning scripts live under skills/, so they are sorted before the skill-path rule.
+    if is_bash and GATHER_CMD.search(text):
+        return EFFORT_READS
+    if is_bash and SCRIPT_CMD.search(text):
+        return OTHER
+    if name == "Skill":
+        return SKILLS
+    readish = name in FILE_READ_TOOLS or (is_bash and READ_CMD.search(text))
+    if readish and SKILL_PATH.search(text):
+        return SKILLS
+    if readish and EFFORT_PATH.search(text):
+        return EFFORT_READS
+    if readish:
+        return CODE
+    return OTHER
+
+
+def issue_files_written(name, tool_input):
+    """Basenames of issue files this call writes."""
+    if name in FILE_WRITE_TOOLS and name != "Edit":
+        match = ISSUE_PATH.search(str(tool_input.get("file_path", "")))
+        return {match.group(0).split("/")[-1]} if match else set()
+    if name == "Bash":
+        found = set()
+        for target in REDIRECT_TARGET.findall(tool_input.get("command", "")):
+            match = ISSUE_PATH.search(target)
+            if match:
+                found.add(match.group(0).split("/")[-1])
+        return found
+    return set()
+
+
+def result_chars(content):
+    """Characters of a tool result as it reached context, and the number of images."""
+    if content is None:
+        return 0, 0
+    if isinstance(content, str):
+        return len(content), 0
+    chars = images = 0
+    for block in content:
+        if not isinstance(block, dict):
+            chars += len(str(block))
+        elif block.get("type") == "image":
+            images += 1
+        else:
+            chars += len(block.get("text", "") or "")
+    return chars, images
+
+
+class Tally:
+    """Per-category calls and token estimates, issue files, and API usage."""
+
+    def __init__(self, label):
+        self.label = label
+        self.rows = {c: [0, 0, 0] for c in CATEGORIES}  # calls, written, read back
+        self.issues = set()
+        self.usage = {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}
+        self.unsorted = []
+        self.calls = 0
+
+    def add(self, other):
+        for c in CATEGORIES:
+            for i in range(3):
+                self.rows[c][i] += other.rows[c][i]
+        self.issues |= {(other.label, name) for name in other.issues}
+        for k in self.usage:
+            self.usage[k] += other.usage[k]
+        self.calls += other.calls
+
+
+def read_transcript(path, tally, seen_messages):
+    """Add one .jsonl file's tool calls, results, and usage to tally."""
+    calls = {}
+    results = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            message = record.get("message")
+            if not isinstance(message, dict):
+                continue
+            if record.get("type") == "assistant":
+                msg_id = message.get("id")
+                usage = message.get("usage")
+                if usage and msg_id not in seen_messages:
+                    seen_messages.add(msg_id)
+                    tally.usage["input"] += usage.get("input_tokens", 0) or 0
+                    tally.usage["output"] += usage.get("output_tokens", 0) or 0
+                    tally.usage["cache_write"] += usage.get("cache_creation_input_tokens", 0) or 0
+                    tally.usage["cache_read"] += usage.get("cache_read_input_tokens", 0) or 0
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
+                    calls.setdefault(block.get("id"), (block.get("name", ""), block.get("input") or {}))
+                elif block.get("type") == "tool_result":
+                    results[block.get("tool_use_id")] = block.get("content")
+
+    for call_id, (name, tool_input) in calls.items():
+        category = categorize(name, tool_input)
+        chars, images = result_chars(results.get(call_id))
+        row = tally.rows[category]
+        row[0] += 1
+        row[1] += len(json.dumps(tool_input, ensure_ascii=False)) // 4
+        row[2] += chars // 4 + images * IMAGE_TOKENS
+        tally.calls += 1
+        tally.issues |= issue_files_written(name, tool_input)
+        if category == OTHER:
+            tally.unsorted.append(f"{name}: {tool_text(name, tool_input)}".replace("\n", " ⏎ ")[:UNSORTED_WIDTH])
+
+
+def read_session(path):
+    """Tally one session transcript plus its subagents."""
+    path = pathlib.Path(path)
+    tally = Tally(path.stem[:8])
+    seen = set()
+    read_transcript(path, tally, seen)
+    for sub in sorted((path.parent / path.stem / "subagents").glob("*.jsonl")):
+        read_transcript(sub, tally, seen)
+    return tally
+
+
+def usage_total(usage):
+    return sum(usage.values())
+
+
+# A background Explore agent reports in an agent-message; a fork's report comes
+# inside its task-notification.
+HANDBACK = re.compile(r'<agent-message from="([^"]+)">|<task-notification>\s*<task-id>([^<]+)</task-id>')
+
+
+def message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(b.get("text", "") or "" for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def turn_positions(path):
+    """For a main transcript: a function giving the main-session turns after a
+    tool result (by tool_use_id), the subagent hand-backs as (agent id, tokens,
+    later turns), and the total turn count. A turn is one distinct assistant
+    message id; a compact_boundary ends the carry. A background
+    subagent's report arrives as a user message: an agent-message or a
+    task-notification naming the agent id (HANDBACK)."""
+    seen = set()
+    positions = {}  # tool_use_id -> turn index when its result arrived
+    handbacks = []  # (agent id, tokens, turn index)
+    boundaries = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if record.get("subtype") == "compact_boundary":
+                boundaries.append(len(seen))
+                continue
+            message = record.get("message")
+            if not isinstance(message, dict):
+                continue
+            if record.get("type") == "assistant" and message.get("id"):
+                seen.add(message["id"])
+                continue
+            content = message.get("content")
+            if record.get("type") == "user":
+                text = message_text(content)
+                match = HANDBACK.search(text)
+                if match:
+                    handbacks.append((match.group(1) or match.group(2), len(text) // 4, len(seen)))
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        positions.setdefault(block.get("tool_use_id"), len(seen))
+    total = len(seen)
+
+    def after(at):
+        end = next((b for b in boundaries if b >= at), total)
+        return end - at
+
+    def later_turns(call_id):
+        return after(positions[call_id]) if call_id in positions else 0
+
+    return later_turns, [(aid, tokens, after(at)) for aid, tokens, at in handbacks], total
+
+
+def transcript_calls(path):
+    """tool_use_id -> (name, input, result content) for one transcript."""
+    calls, results = {}, {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            message = record.get("message") if isinstance(record, dict) else None
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                continue
+            for block in message["content"]:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
+                    calls.setdefault(block.get("id"), (block.get("name", ""), block.get("input") or {}))
+                elif block.get("type") == "tool_result":
+                    results[block.get("tool_use_id")] = block.get("content")
+    return {cid: (name, inp, results.get(cid)) for cid, (name, inp) in calls.items()}
+
+
+def result_tokens(content):
+    chars, images = result_chars(content)
+    return chars // 4 + images * IMAGE_TOKENS
+
+
+class Split:
+    """Main vs subagent tallies, main-session carry cost, and subagent prices."""
+
+    def __init__(self, label):
+        self.label = label
+        self.main = Tally(label)
+        self.subs = Tally(label)
+        self.carry = {c: 0 for c in CATEGORIES}
+        self.agents = []
+        self.turns = 0
+        self.handback_carry = 0
+
+    def add(self, other):
+        self.main.add(other.main)
+        self.subs.add(other.subs)
+        for c in CATEGORIES:
+            self.carry[c] += other.carry[c]
+        self.agents += other.agents
+        self.turns += other.turns
+        self.handback_carry += other.handback_carry
+
+
+def split_session(path):
+    """Split one session into main and subagents, with carry cost."""
+    path = pathlib.Path(path)
+    split = Split(path.stem[:8])
+    seen = set()
+    read_transcript(path, split.main, seen)
+    later_turns, handbacks, split.turns = turn_positions(path)
+    split.handback_carry = sum(tokens * later for _, tokens, later in handbacks)
+    main_calls = transcript_calls(path)
+    for call_id, (name, tool_input, content) in main_calls.items():
+        split.carry[categorize(name, tool_input)] += result_tokens(content) * later_turns(call_id)
+    for sub in sorted((path.parent / path.stem / "subagents").glob("*.jsonl")):
+        one = Tally(sub.stem)
+        read_transcript(sub, one, set())
+        _, _, turns = turn_positions(sub)
+        read_transcript(sub, split.subs, seen)
+        meta_path = sub.with_suffix(".meta.json")
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+        agent_id = sub.stem.removeprefix("agent-")
+        mine = [(tokens, later) for aid, tokens, later in handbacks if aid == agent_id]
+        split.agents.append({
+            "type": meta.get("agentType", "?"),
+            "description": meta.get("description", sub.stem),
+            "turns": turns,
+            "total": usage_total(one.usage),
+            "cache_read": one.usage["cache_read"],
+            "report": sum(tokens for tokens, _ in mine),
+            "report_carry": sum(tokens * later for tokens, later in mine),
+        })
+    return split
+
+
+def table_lines(table, left=1):
+    """A markdown table: the first `left` columns left-aligned, the rest right."""
+    widths = [max(len(r[i]) for r in table) for i in range(len(table[0]))]
+    lines = []
+    for n, row in enumerate(table):
+        cells = [c.ljust(w) if i < left else c.rjust(w) for i, (c, w) in enumerate(zip(row, widths))]
+        lines.append("| " + " | ".join(cells) + " |")
+        if n == 0:
+            lines.append("|" + "|".join("-" * (w + 2) for w in widths) + "|")
+    return lines
+
+
+def render_split(split):
+    """The --split sections for one session or the combined set, as lines."""
+    lines = [f"### Main vs subagents · {split.label} · main-session turns: {split.turns}", ""]
+    grand = usage_total(split.main.usage) + usage_total(split.subs.usage)
+    table = [["Part", "Output", "Cache write", "Cache read", "Uncached", "Total", "Share"]]
+    both = {k: split.main.usage[k] + split.subs.usage[k] for k in split.main.usage}
+    for label, u in (("Main", split.main.usage), ("Subagents", split.subs.usage), ("Total", both)):
+        t = usage_total(u)
+        table.append([label, fmt(u["output"]), fmt(u["cache_write"]), fmt(u["cache_read"]),
+                      fmt(u["input"]), fmt(t), pct(t, grand) if label != "Total" else ""])
+    lines += table_lines(table)
+
+    lines += ["", "### Carry cost by category (main session)", ""]
+    total_carry = sum(split.carry.values()) + split.handback_carry
+    table = [["Category", "Calls", "Read back", "Carry", "%"]]
+    for c in CATEGORIES:
+        calls, _, read = split.main.rows[c]
+        table.append([c, str(calls), fmt(read), fmt(split.carry[c]), pct(split.carry[c], total_carry)])
+    table.append(["Subagent hand-backs", str(len(split.agents)), fmt(sum(a["report"] for a in split.agents)),
+                  fmt(split.handback_carry), pct(split.handback_carry, total_carry)])
+    table.append(["Total", str(split.main.calls), "", fmt(total_carry), ""])
+    lines += table_lines(table)
+    lines.append("Carry counts tool results and hand-backs only, not the conversation text or skill loads.")
+
+    if split.agents:
+        lines += ["", "### Subagents", ""]
+        table = [["Type", "Description", "Turns", "Total", "Cache read", "Report", "Report carry"]]
+        for a in split.agents:
+            table.append([a["type"], a["description"][:40], str(a["turns"]), fmt(a["total"]),
+                          fmt(a["cache_read"]), fmt(a["report"]), fmt(a["report_carry"])])
+        for kind in sorted({a["type"] for a in split.agents}):
+            group = [a for a in split.agents if a["type"] == kind]
+            n = len(group)
+            table.append([f"{kind} avg", f"{n} agent(s)", str(sum(a["turns"] for a in group) // n),
+                          fmt(sum(a["total"] for a in group) // n),
+                          fmt(sum(a["cache_read"] for a in group) // n),
+                          fmt(sum(a["report"] for a in group) // n),
+                          fmt(sum(a["report_carry"] for a in group) // n)])
+        lines += table_lines(table, left=2)
+    return lines
+
+
+def fmt(tokens):
+    if tokens >= 1_000_000:
+        return f"{tokens / 1_000_000:.1f}M"
+    if tokens >= 1000:
+        return f"{tokens / 1000:.1f}K"
+    return str(tokens)
+
+
+def render(tally, issues):
+    """The table for one tally, as lines."""
+    total_written = sum(r[1] for r in tally.rows.values())
+    total_read = sum(r[2] for r in tally.rows.values())
+    head = f"## {tally.label} · {tally.calls} tool calls · issues written: {issues}"
+    lines = [head, ""]
+    cols = ["Category", "Calls", "Written", "%", "Read back", "%"]
+    if issues:
+        cols += ["Written/issue", "Read/issue"]
+    table = [cols]
+    for c in CATEGORIES:
+        calls, written, read = tally.rows[c]
+        row = [c, str(calls), fmt(written), pct(written, total_written), fmt(read), pct(read, total_read)]
+        if issues:
+            row += [fmt(written // issues), fmt(read // issues)]
+        table.append(row)
+    total = ["Total", str(tally.calls), fmt(total_written), "", fmt(total_read), ""]
+    if issues:
+        total += [fmt(total_written // issues), fmt(total_read // issues)]
+    table.append(total)
+    widths = [max(len(r[i]) for r in table) for i in range(len(cols))]
+    for n, row in enumerate(table):
+        cells = [row[0].ljust(widths[0])] + [cell.rjust(w) for cell, w in zip(row[1:], widths[1:])]
+        lines.append("| " + " | ".join(cells) + " |")
+        if n == 0:
+            lines.append("|" + "|".join("-" * (w + 2) for w in widths) + "|")
+    u = tally.usage
+    lines += [
+        "",
+        f"API usage (real, not split): output {fmt(u['output'])} · cache write {fmt(u['cache_write'])}"
+        f" · cache read {fmt(u['cache_read'])} · uncached input {fmt(u['input'])}",
+    ]
+    if not issues:
+        lines.append("No issue files written: raw totals only.")
+    return lines
+
+
+def pct(part, whole):
+    return f"{round(100 * part / whole)}%" if whole else "-"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("transcripts", nargs="+", help="session .jsonl files")
+    parser.add_argument("--issues", type=int, help="override the issues-written count")
+    parser.add_argument("--unsorted", action="store_true", help="list the calls sorted into Other")
+    parser.add_argument("--split", action="store_true",
+                        help="add main-vs-subagent usage, carry cost, and subagent prices")
+    args = parser.parse_args(argv)
+
+    out = []
+    tallies = []
+    splits = []
+    for path in args.transcripts:
+        if not pathlib.Path(path).is_file():
+            parser.error(f"no such transcript: {path}")
+        tally = read_session(path)
+        tallies.append(tally)
+        single_override = args.issues if len(args.transcripts) == 1 else None
+        issues = single_override if single_override is not None else len(tally.issues)
+        out += render(tally, issues) + [""]
+        if args.unsorted and tally.unsorted:
+            out += [f"Other ({tally.label}):"] + [f"  {u}" for u in tally.unsorted] + [""]
+        if args.split:
+            splits.append(split_session(path))
+            out += render_split(splits[-1]) + [""]
+
+    if len(tallies) > 1:
+        combined = Tally(f"Combined ({len(tallies)} sessions)")
+        for t in tallies:
+            combined.add(t)
+        issues = args.issues if args.issues is not None else len(combined.issues)
+        out += render(combined, issues)
+        if args.split:
+            all_splits = Split(combined.label)
+            for sp in splits:
+                all_splits.add(sp)
+            out += [""] + render_split(all_splits)
+
+    print("\n".join(out).rstrip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

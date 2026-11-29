@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""
+pickup_round: validate a review round and move the pickup on.
+
+Usage:
+  pickup_round --check KEY   the reviewer: validate round-N/findings.json only
+  pickup_round KEY           the main session: validate findings and routing,
+                             render PICKUP.md's review sections, set the stage
+
+findings.json is checked against criteria.json, the issue text, the ruleset's
+rule and category IDs, earlier rounds' finding IDs, and the round's snapshot
+tree. routing.json needs one entry per open finding, each with a cause; it
+refuses `fix` for a finding that already had its fix attempt (rule stuck)
+and any `fix` from round 3 on (rule cap).
+
+The stage after a valid round:
+  needs-input   a lead entry has no resolution yet (grill it, then rerun)
+  implementing  fixes to make (rounds 1-2); fix attempts are counted
+  done          no open finding left unresolved
+  stopped       round 3 or later with a fix still wanted (the cap); offer
+                pickup_status KEY --extra-round
+Candidates merge into review-pr's running candidates.json once per round.
+An invalid file changes nothing: every error is printed and the exit is 2.
+"""
+
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pickup_lib as pl  # noqa: E402
+
+rv = pl.review_validate
+
+
+def fail(errs):
+    print("Not valid. Fix these and run again:", file=sys.stderr)
+    for e in errs:
+        print(f"  {e}", file=sys.stderr)
+    sys.exit(2)
+
+
+def counts(findings):
+    open_ = pl.open_findings(findings)
+    return "/".join(str(sum(1 for f in open_ if f["severity"] == s)) for s in rv.SEVERITIES)
+
+
+def round_lines(n, findings, routing, closed):
+    lines = [f"### Round {n} ({findings.get('mode', '')})", ""]
+    shown = [f for f in findings.get("findings", []) if f["status"] == "open" or f.get("fixed_reason")]
+    if not pl.live_findings(findings, routing, closed):
+        lines.append("Clean: no open findings.")
+    lines += ["", "| ID | Severity | Trigger | Route | Cause | Fix or answer | Where | Status |", "|---|---|---|---|---|---|---|---|"]
+    for f in shown:
+        r = routing.get(f["id"], {})
+        route = r.get("route", "")
+        if route == "lead":
+            route = f"lead (rule {r.get('rule', '')})"
+        cause = r.get("cause", "")
+        if r.get("cause_note"):
+            cause += f": {r['cause_note']}"
+        if f["status"] == "fixed":
+            what, status = f.get("fixed_reason", ""), "fixed"
+        elif f["id"] in closed and f["id"] not in routing:
+            what, status = "", f"{closed[f['id']][1]} in round {closed[f['id']][0]}"
+        elif route.startswith("lead"):
+            what = f"Q: {r.get('question', '')} A: {r.get('answer', '(waiting)')}"
+            status = r.get("resolution") or "needs input"
+            if r.get("resolution_note"):
+                status += f" ({r['resolution_note']})"
+        else:
+            what, status = r.get("instruction", ""), "to fix" if route else "open"
+        where = ", ".join(f"`{l['file']}:{l.get('line', '')}`" for l in f.get("locations", []) if "file" in l)
+        triggers = ", ".join(t["ref"] for t in f.get("triggers", []))
+        cell = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
+        lines.append("| " + " | ".join(cell(x) for x in (f"{f['id']}: {f['title']}", f["severity"], triggers, route, cause,
+                                                           what, where, status)) + " |")
+    return lines
+
+
+def review_section(rec, upto):
+    lines = ["## Review rounds", ""]
+    for n in range(1, upto + 1):
+        findings, routing = pl.round_files(rec, n)
+        if findings:
+            lines += round_lines(n, findings, routing or {}, pl.closed_before(rec, n)) + [""]
+    return "\n".join(lines)
+
+
+def gaps_section(rec, state):
+    lines = ["## Issue gaps", ""]
+    if state.get("stopped") and state["stopped"].get("round") == 0:
+        lines.append(f"- Intake: {state['stopped']['reason']} (issue-gap)")
+    findings, _ = pl.round_files(rec, 1)
+    for key, ch in ((findings or {}).get("issue_checks") or {}).items():
+        if not ch.get("pass"):
+            lines.append(f"- {key}: {ch.get('gap', '')}")
+    return "\n".join(lines if len(lines) > 2 else lines + ["None."])
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    check = "--check" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--check"]
+    if len(args) != 1:
+        sys.exit("Usage: pickup_round [--check] KEY")
+    key = args[0].upper()
+    rec = pl.need_record(key)
+    state = pl.load_state(rec)
+    pl.need_stage(state, "round-N", *([] if check else ["needs-input"]))
+    n = state["round"]
+    findings, routing = pl.round_files(rec, n)
+    if findings is None:
+        raise pl.Stop(f"Write {pl.round_dir(rec, n) / 'findings.json'} first (RECORD.md).", 2)
+    parents, crit = pl.issue(rec), pl.criteria(rec)
+    previous = pl.round_files(rec, n - 1)[0] if n > 1 else None
+    errs = rv.Errors()
+    rv.validate_findings(findings, errs, round_no=n, tree=state["snapshots"].get(str(n)), criteria=crit,
+                         previous_ids=[f["id"] for f in (previous or {}).get("findings", [])],
+                         corpus=rv.issue_corpus(parents), entries=rv.load_entries())
+    if errs:
+        fail(errs)
+    if check:
+        print(f"OK: {key} round {n} findings pass · {counts(findings)} open (block/nonblock/question)")
+        return
+    if routing is None and pl.live_findings(findings, {}, pl.closed_before(rec, n)):
+        raise pl.Stop(f"Write {pl.round_dir(rec, n) / 'routing.json'} first: one entry per open finding (RECORD.md).", 2)
+    routing = routing or {}
+    closed = pl.closed_before(rec, n)
+    rv.validate_routing(routing, errs, findings=findings, round_no=n, fix_attempts=state["fix_attempts"], closed=closed)
+    if errs:
+        fail(errs)
+
+    if n not in state["candidates_merged"]:
+        merged = rv.merge_candidates(pl.firstmate_http.reviews_dir() / "candidates.json",
+                                     findings.get("candidates", []), f"pickup {key}")
+        state["candidates_merged"].append(n)
+    else:
+        merged = 0
+    outcome = rv.routing_outcome(routing, findings, n, closed)
+    open_ = pl.live_findings(findings, routing, closed)
+    fixes = [f["id"] for f in open_ if routing[f["id"]]["route"] == "fix" or routing[f["id"]].get("resolution") == "fix"]
+    if outcome == "implementing":
+        for fid in fixes:
+            state["fix_attempts"][fid] = state["fix_attempts"].get(fid, 0) + 1
+    if outcome == "stopped":
+        state["stopped"] = {"reason": "cap", "round": n, "open": fixes}
+    pl.render_section(rec, "review", review_section(rec, n))
+    pl.render_section(rec, "gaps", gaps_section(rec, state))
+    if outcome != state["stage"]:
+        pl.advance(rec, state, outcome, "pickup_round")
+    else:
+        pl.save_state(rec, state)
+    lead = [fid for fid in (f["id"] for f in open_) if routing[fid]["route"] == "lead"]
+    waiting = [fid for fid in lead if not routing[fid].get("resolution")]
+    print(f"{key} round {n}: {pl.plural(len(open_), 'open finding')} · {len(fixes)} to fix · {len(lead)} to the lead"
+          + (f" · {pl.plural(merged, 'candidate')} merged" if merged else "") + f" → {outcome}")
+    print({"needs-input": f"next: grill {', '.join(waiting)} one at a time (SKILL.md 8), then rerun pickup_round {key}",
+           "implementing": f"next: send the implementer the fix list: {', '.join(fixes)} (SKILL.md 9)",
+           "done": f"next: pickup_status {key} for the report (SKILL.md 10)",
+           "stopped": f"next: the cap stopped the run with {', '.join(fixes)} still to fix; pickup_status {key}, "
+                      f"then offer --extra-round"}[outcome])
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

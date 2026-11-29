@@ -1,0 +1,50 @@
+{
+  "contract": 1,
+  "name": "plan-github-issues",
+  "target": {"name": "GitHub", "outside": true},
+  "slots": {
+    "ticket": {"value": {
+      "name": "GitHub issue",
+      "id_pattern": "(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+",
+      "id_example": "#41",
+      "map_heading": "Issues",
+      "heading_syntax": "##",
+      "write_first": ["setup"],
+      "kinds": {"vertical": "issue", "seam": "issue", "foundation": "issue",
+                "adoption": "issue", "change": "issue", "fix": "issue", "setup": "issue"}
+    }},
+    "format":       {"skill": "github-formats"},
+    "breakdown":    {"file": "~/.agents/skills/code-breakdown/BREAKDOWN.md",
+                     "examples": "PARAMETERS.md#Breakdown"},
+    "grill_scope":  {"file": "~/.agents/skills/code-breakdown/BREAKDOWN.md#What GRILL asks"},
+    "answerers":    {"value": [], "file": "PARAMETERS.md#Answerers"},
+    "sources":      {"file": "PARAMETERS.md#Sources"},
+    "rulesets":     {"value": [{"skill": "shared-ruleset", "scope": "every repo"},
+                               {"skill": "personal-ruleset", "scope": "personal repos"}],
+                     "file": "PARAMETERS.md#Rulesets"},
+    "checklist":    {"file": "coverage-checklist.md"},
+    "write":        {"file": "WRITE.md"},
+    "lint":         {"run": "gh_lint {effort} {n}"},
+    "release":      {"file": "RELEASE.md", "combined_verdict": "approve and release #n"},
+    "verify":       {"run": "gh_intake {effort} --verify {id} {file}", "file": "RELEASE.md#Verify"},
+    "identity":     {"file": "RELEASE.md#Identity"},
+    "status":       {"run": "gh_intake {effort} --status {ids}", "file": "RELEASE.md#Status"},
+    "description":  {"run": "gh_intake {effort} --description {id}"},
+    "reopen":       {"file": "RELEASE.md#Reopen"},
+    "intake":       {"run": "gh_intake {effort}", "file": "RELEASE.md#Intake"},
+    "container":    {"value": {"label": "Milestone"}, "file": "RELEASE.md#Milestone"},
+    "reserved_id":  {"file": "RELEASE.md#Reserved numbers"},
+    "fingerprint":  {"run": "gh_intake {effort} --descriptions"},
+    "source_drift": {"run": "~/.agents/skills/code-breakdown/scripts/effort_code_check {effort}"},
+    "done_signal":  {"file": "RELEASE.md#Done"},
+    "delegated":    {"waive": "One person plans and picks up; a question needing research waits in GRILL."},
+    "cold_read":    {"file": "WRITE.md#Cold read",
+                     "value": {"match": {"files": "Files to change", "test_seams": "Test seams"},
+                               "on_mismatch": "fail"}},
+    "backlog":      {"file": "RELEASE.md#Backlog"}
+  },
+  "bends": [
+    {"kind": "hook", "point": "before-sign-off", "do": "RELEASE.md#Show the hitl line first",
+     "reason": "A human step must be seen before the content verdict."}
+  ]
+}

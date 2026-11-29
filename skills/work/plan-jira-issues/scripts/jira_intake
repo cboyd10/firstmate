@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""
+jira_intake: sync one plan-jira-issues effort's Jira issues into the local
+Jira cache and print a compact intake report, so the planning session never
+reads raw Jira data. connector.json's intake, verify, status, description,
+and fingerprint slots run it.
+
+Usage:
+  jira_intake <effort folder>                 sync, then report
+  jira_intake <effort folder> --refresh       full fetch, then report
+  jira_intake <effort folder> --csv <path> [<path> ...]
+                                              fill the cache from a CSV export (every file
+                                              of a split export), then report
+  jira_intake <effort folder> --description <KEY>
+  jira_intake <effort folder> --descriptions
+  jira_intake <effort folder> --status <KEY> [<KEY> ...]
+  jira_intake <effort folder> --verify <KEY> <issue file>
+
+The report lists, for the effort on <effort folder>/MAP.md:
+  - keyed map issues that need attention (missing from the Jira data, or under
+    another epic than the map's, or a sub-task key), and a count of the rest (keyed rows match by
+    key only),
+  - Jira issues whose summary exactly matches an unkeyed map title,
+  - issues under the effort's epic that aren't on the map,
+  - whether every issue is in a done status (Resolved).
+The sync covers the map's epic and keys only (shared jira_fetch, one delta
+sync per run). If Jira can't be reached, the report says
+so and falls back to the cache.
+--description prints one issue's current description from the cache, verbatim.
+--descriptions prints one JSON line for every keyed map issue the cache holds
+(reserved keys left out), for the code check and the fingerprint: {"id": KEY, "title": summary, "text": the description as Jira holds it,
+"subtasks": [{"key", "type", "summary", "description", "estimate_hours"}],
+"unplanned": [the same, for defects]}. estimate_hours is a technical task's
+estimate, and null for every other type. Defects are unplanned: testing
+creates them after release. No Jira calls.
+--csv fills the cache from the export's files in one call (a sub-task's parent
+may be in another file) and reports in one line any sub-task whose parent no
+file holds.
+--status syncs those keys (falling back to the cache, like the report) and
+prints each one's status, its technical tasks' statuses, and a verdict:
+STARTED, unstarted, or in planning (an unknown status counts as STARTED).
+--verify syncs one key and lists every difference between Jira and an issue
+file (title, type, estimate, description, acceptance criteria, technical
+tasks as edit/create/delete lines, attachment filenames), and whether the
+issue and its tasks are Ready For Development; `## Review` is ignored.
+
+Read-only toward Jira: it only runs searches.
+"""
+
+import datetime
+import json
+import os
+import pathlib
+import re
+import sys
+import urllib.error
+
+sys.dont_write_bytecode = True
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+import firstmate_issue  # noqa: E402
+from firstmate_issue import bullets, field, file_sections, number, tasks  # noqa: E402
+
+jira_fetch = firstmate_http.load_jira_fetch()
+
+KEY_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")
+
+
+# ---------------------------------------------------------------- the map
+
+def split_row(line):
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def load_map(effort_dir):
+    """Return (slug, epic key or '', [map issue rows as dicts with a clean 'Key'])."""
+    text = (pathlib.Path(effort_dir) / "MAP.md").read_text(encoding="utf-8")
+    epic_match = re.search(r"\*\*Epic:\*\*\s*([A-Z][A-Z0-9]*-\d+)", text)
+    epic = epic_match.group(1) if epic_match else ""
+
+    rows, header, in_issues = [], None, False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            in_issues = line.strip() == "## Issues"
+            header = None
+            continue
+        if not in_issues or not line.lstrip().startswith("|"):
+            continue
+        cells = split_row(line)
+        if "Title" in cells and "Key" in cells:
+            header = cells
+            continue
+        if header is None or set("".join(cells)) <= set("-: "):
+            continue
+        row = dict(zip(header, cells))
+        if row.get("#", "").isdigit():
+            key = KEY_RE.search(row.get("Key", ""))
+            row["_reserved"] = "(reserved)" in row.get("Key", "")
+            row["Key"] = key.group(0) if key else ""  # drops a "(reserved)" note
+            rows.append(row)
+    return pathlib.Path(effort_dir).name, epic, rows
+
+
+# ---------------------------------------------------------------- Jira data
+
+def jira_records(epic, keys, refresh):
+    """Sync, then return ({key: record}, epic keys, a one-line source note)."""
+    if not os.environ.get("FIRSTMATE_JIRA_TOKEN"):
+        reason = "FIRSTMATE_JIRA_TOKEN is not set"
+        client = None
+    else:
+        client, reason = firstmate_http.jira(), ""
+    cached = client is None
+    records, epic_keys = {}, set()
+    try:
+        if epic:
+            got = jira_fetch.fetch(epic=epic, client=client, cached=cached, refresh=refresh)
+            records.update((r["key"], r) for r in got)
+            epic_keys = set(records)
+        rest = [k for k in keys if k not in records]
+        if rest:
+            records.update((r["key"], r) for r in
+                           jira_fetch.fetch(rest, client=client, cached=cached, refresh=refresh))
+    except (firstmate_http.HttpError, urllib.error.URLError, OSError) as error:
+        reason, cached = str(error), True
+        records, epic_keys = {}, set()
+        if epic:
+            records.update((r["key"], r) for r in jira_fetch.fetch(epic=epic, cached=True))
+            epic_keys = set(records)
+        rest = [k for k in keys if k not in records]
+        if rest:
+            records.update((r["key"], r) for r in jira_fetch.fetch(rest, cached=True))
+    if cached:
+        note = f"Jira couldn't be reached ({reason}); showing the local cache{cache_age(epic, keys)}."
+    else:
+        note = f"Synced from Jira: {client.summary()}."
+    return records, epic_keys, note
+
+
+def cache_age(epic, keys):
+    cache = jira_fetch.Cache(jira_fetch.server_base_url())
+    times = []
+    if epic and epic in cache.epics:
+        times.append(cache.epics[epic]["synced"])
+    times += [cache.issues[p]["_synced"] for p in map(cache.parent_of, keys) if p]
+    if not times:
+        return " (empty for this effort)"
+    oldest = min(times)
+    if not oldest:
+        return " (from a CSV import)"
+    return f" (synced {datetime.datetime.fromtimestamp(oldest):%Y-%m-%d %H:%M} at the oldest)"
+
+
+# ---------------------------------------------------------------- report
+
+def md_cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def table(headers, rows):
+    out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    out += ["| " + " | ".join(md_cell(c) for c in r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+def report(effort_dir, refresh=False, csv_path=None):
+    slug, epic, map_rows = load_map(effort_dir)
+    keyed = [r for r in map_rows if r["Key"]]
+    unkeyed = [r for r in map_rows if not r["Key"]]
+    map_keys = [r["Key"] for r in keyed]
+    lines = [f"# Jira intake · {slug}", ""]
+    if not epic and not map_keys:
+        return "\n".join(lines + ["The map has no epic and no keys; nothing to sync."])
+
+    if csv_path:
+        paths = [csv_path] if isinstance(csv_path, (str, pathlib.Path)) else list(csv_path)
+        orphans = []
+        count = jira_fetch.import_csv(paths, unresolved=orphans)
+        records, epic_keys = {}, set()
+        if epic:
+            records.update((r["key"], r) for r in jira_fetch.fetch(epic=epic, cached=True))
+            epic_keys = set(records)
+        rest = [k for k in map_keys if k not in records]
+        if rest:
+            records.update((r["key"], r) for r in jira_fetch.fetch(rest, cached=True))
+        names = ", ".join(pathlib.Path(p).name for p in paths)
+        note = f"Filled the cache from {names} ({count} parent issues)."
+        if orphans:
+            note += "\n" + jira_fetch.unresolved_line(orphans)
+    else:
+        records, epic_keys, note = jira_records(epic, map_keys, refresh)
+    lines += [note, "", "## On the map", ""]
+
+    attention, matched = [], 0
+    owner = {via: record for record in records.values() for via in record["via"] if via != record["key"]}
+    for r in keyed:
+        issue = records.get(r["Key"])
+        if issue is None and r["Key"] in owner:
+            parent = owner[r["Key"]]
+            attention.append([r["#"], r["Key"], "", "", "", f"sub-task of {parent['key']} in Jira"])
+        elif issue is None:
+            attention.append([r["#"], r["Key"], "", "", "", "not in Jira data"])
+        elif epic and issue["epic"] != epic:
+            attention.append([r["#"], r["Key"], issue["type"], issue["status"], issue["summary"],
+                              f"epic {issue['epic'] or 'none'} in Jira"])
+        else:
+            matched += 1
+    if attention:
+        lines += [table(["#", "Key", "Type", "Status", "Jira summary", "Note"], attention), ""]
+    lines.append(f"{matched} keyed issues match" if keyed else "No keyed issues.")
+
+    lines += ["", "## Exact title matches for unkeyed map issues", ""]
+    matches = [[r["#"], r["Title"], i["key"], i["status"]]
+               for r in unkeyed for i in records.values()
+               if i["key"] not in map_keys and i["summary"] == r.get("Title", "")]
+    lines.append(table(["#", "Map title", "Key", "Status"], matches) if matches else "None.")
+
+    lines += ["", f"## Under the epic ({epic or 'no epic on the map'}), not on the map", ""]
+    extra = [[records[k]["key"], records[k]["type"], records[k]["status"], records[k]["summary"]]
+             for k in sorted(epic_keys - set(map_keys), key=jira_fetch.key_order)]
+    lines.append(table(["Key", "Type", "Status", "Summary"], extra) if extra else "None.")
+
+    tracked = [records[k] for k in set(map_keys) | epic_keys if k in records]
+    not_done = sorted(i["key"] for i in tracked if i["status"] not in firstmate_issue.DONE)
+    lines += ["", "## Done", ""]
+    if not tracked:
+        lines.append("No tracked issues in the Jira data.")
+    elif not_done:
+        lines.append(f"Not every issue is done ({len(not_done)} of {len(tracked)} open): " + ", ".join(not_done))
+    else:
+        lines.append(f"Every issue is in a done status ({len(tracked)} issues; "
+                     f"done means {', '.join(sorted(firstmate_issue.DONE))}).")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- descriptions
+
+def subtask_line(sub, estimate=False):
+    return {"key": sub["key"], "type": sub["type"], "summary": sub["summary"],
+            "description": sub["description"], "estimate_hours": sub["estimate_hours"] if estimate else None}
+
+
+def descriptions(effort_dir):
+    """JSON lines for the code check and the fingerprint: each cached keyed map issue."""
+    _, _, rows = load_map(effort_dir)
+    keys = sorted({r["Key"] for r in rows if r["Key"] and not r["_reserved"]})
+    lines = []
+    for record in jira_fetch.fetch(keys, cached=True) if keys else []:
+        groups = record["subtasks"]
+        subtasks = ([subtask_line(s) for s in groups["acceptance_criteria"]]
+                    + [subtask_line(s, estimate=True) for s in groups["technical_tasks"]]
+                    + [subtask_line(s) for s in groups["other"]])
+        lines.append(json.dumps({
+            "id": record["key"], "title": record["summary"],
+            "text": jira_fetch.raw_description(record["key"]) or "\n".join(record["sections"].values()),
+            "subtasks": subtasks, "unplanned": [subtask_line(s) for s in groups["defects"]]}))
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- status
+
+def verdict(statuses):
+    """STARTED, unstarted, or in planning for a parent's and its tasks' statuses."""
+    known = {firstmate_issue.IN_PLANNING, firstmate_issue.READY} | firstmate_issue.STARTED
+    unknown = sorted({s for s in statuses if s not in known})
+    if unknown:
+        return "STARTED (" + ", ".join(f'unknown status "{s}"' for s in unknown) + " counts as started)"
+    if any(s in firstmate_issue.STARTED for s in statuses):
+        return "STARTED"
+    if all(s == firstmate_issue.IN_PLANNING for s in statuses):
+        return "in planning"
+    return "unstarted"
+
+
+def status(effort_dir, keys):
+    keys = [k.upper() for k in keys]
+    records, _, note = jira_records("", keys, refresh=False)
+    by_input = {}
+    for record in records.values():
+        for key in record["via"]:
+            by_input[key] = record
+    lines = [f"# Status · {pathlib.Path(effort_dir).name}", "", note, ""]
+    for key in keys:
+        issue = by_input.get(key) or records.get(key)
+        if issue is None:
+            lines.append(f"- {key}: not in Jira data")
+            continue
+        task_list = issue["subtasks"]["technical_tasks"]
+        label = key if issue["key"] == key else f"{key} (sub-task of {issue['key']})"
+        tasks_text = ("tasks " + ", ".join(f"{t['key']} {t['status']}" for t in task_list)
+                      if task_list else "no technical tasks")
+        statuses = [issue["status"]] + [t["status"] for t in task_list]
+        lines.append(f"- {label}: {issue['status']}; {tasks_text}; {verdict(statuses)}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- verify
+
+def squash(text):
+    return " ".join((text or "").split())
+
+
+def first_difference(a, b, width=60):
+    a, b = squash(a), squash(b)
+    i = next((n for n, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return f"file: \"…{a[max(0, i - 10):i + width]}…\" / Jira: \"…{b[max(0, i - 10):i + width]}…\""
+
+
+def verify(key, issue_file):
+    key = key.upper()
+    path = pathlib.Path(issue_file)
+    if not os.environ.get("FIRSTMATE_JIRA_TOKEN"):
+        return f"Can't verify {key}: FIRSTMATE_JIRA_TOKEN is not set, so Jira can't be reached.", 1
+    try:
+        records = jira_fetch.fetch([key], client=firstmate_http.jira())
+    except (firstmate_http.HttpError, urllib.error.URLError, OSError) as error:
+        return f"Can't verify {key}: Jira couldn't be reached ({error}).", 1
+    if not records or records[0]["key"] != key:
+        return f"Can't verify {key}: it isn't a parent issue Jira returned.", 1
+    issue = records[0]
+    sections = file_sections(path.read_text(encoding="utf-8"))
+    top = sections.get("_top", "")
+    diffs = []
+
+    title = re.search(r"(?m)^# (.+)$", top)
+    if title and squash(title.group(1)) != squash(issue["summary"]):
+        diffs.append(f"Title: file \"{title.group(1).strip()}\", Jira \"{issue['summary']}\".")
+    issue_type = field(top, "Issue Type")
+    if issue_type and issue_type != issue["type"]:
+        diffs.append(f"Issue type: file {issue_type}, Jira {issue['type']}.")
+    estimate = number(field(top, "Original Estimate"))
+    if estimate is not None and estimate != issue["estimate_hours"]:
+        diffs.append(f"Original estimate: file {estimate:g}h, Jira {fmt_hours(issue['estimate_hours'])}.")
+
+    if "Description" in sections:
+        jira_text = jira_fetch.raw_description(key) or ""
+        if squash(sections["Description"]) != squash(jira_text):
+            diffs.append("Description differs (whitespace ignored): " + first_difference(sections["Description"], jira_text))
+
+    if "Acceptance Criteria" in sections:
+        want = [squash(b) for b in bullets(sections["Acceptance Criteria"])]
+        have = [squash(s["summary"]) for s in issue["subtasks"]["acceptance_criteria"]]
+        for b in want:
+            if b not in have:
+                diffs.append(f"Acceptance criterion missing in Jira: \"{b}\".")
+        for s in have:
+            if s not in want:
+                diffs.append(f"Acceptance criterion in Jira but not in the file: \"{s}\".")
+
+    jira_task_list = issue["subtasks"]["technical_tasks"]
+    for item in [issue] + jira_task_list:
+        if item["status"] != firstmate_issue.READY:
+            diffs.append(f"Status: {item['key']} is {item['status']}, not {firstmate_issue.READY}.")
+
+    if "Sub-tasks" in sections or jira_task_list:
+        # Tasks match by title; each difference is one edit, create, or delete line.
+        jira_tasks = {squash(s["summary"]): s for s in jira_task_list}
+        file_titles = set()
+        for title_text, task_estimate, body in tasks(sections.get("Sub-tasks", "")):
+            file_titles.add(squash(title_text))
+            task = jira_tasks.get(squash(title_text))
+            if task is None:
+                diffs.append(f"create: {title_text}")
+                continue
+            what = []
+            if task_estimate is not None and task_estimate != task["estimate_hours"]:
+                what.append(f"estimate file {task_estimate:g}h, Jira {fmt_hours(task['estimate_hours'])}")
+            if squash(body) != squash(task["description"]):
+                what.append("description differs: " + first_difference(body, task["description"]))
+            if what:
+                diffs.append(f"edit {task['key']}: " + "; ".join(what))
+        for title_text, task in jira_tasks.items():
+            if title_text not in file_titles:
+                diffs.append(f"delete {task['key']}: {task['summary']}")
+
+    if "Attachments" in sections:
+        want = {b.split(":")[0].strip().strip("`") for b in bullets(sections["Attachments"])}
+        have = set(issue["attachments"])
+        for name in sorted(want - have):
+            diffs.append(f"Attachment missing in Jira: {name}.")
+        for name in sorted(have - want):
+            diffs.append(f"Attachment in Jira but not in the file: {name}.")
+
+    head = f"# Verify {key} against {path.name}"
+    if not diffs:
+        return f"{head}\n\nMatches: everything the file holds is in Jira as written.", 0
+    return "\n".join([head, "", f"{len(diffs)} differences:", ""] + [f"- {d}" for d in diffs]), 0
+
+
+def fmt_hours(value):
+    return "none" if value is None else f"{value:g}h"
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    args = argv[1:]
+    if len(args) == 1 or (len(args) == 2 and args[1] == "--refresh"):
+        print(report(args[0], refresh=len(args) == 2))
+        return 0
+    if len(args) >= 3 and args[1] == "--csv":
+        print(report(args[0], csv_path=args[2:]))
+        return 0
+    if len(args) == 3 and args[1] == "--description":
+        text = jira_fetch.raw_description(args[2])
+        if text is None:
+            print(f"{args[2]} is not in the Jira cache; run the intake first.", file=sys.stderr)
+            return 1
+        print(text)
+        return 0
+    if len(args) == 2 and args[1] == "--descriptions":
+        text = descriptions(args[0])
+        if text:
+            print(text)
+        return 0
+    if len(args) >= 3 and args[1] == "--status":
+        print(status(args[0], args[2:]))
+        return 0
+    if len(args) == 4 and args[1] == "--verify":
+        text, code = verify(args[2], args[3])
+        print(text)
+        return code
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

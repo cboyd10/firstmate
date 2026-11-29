@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""
+jira_lint: the Jira connector's mechanical checks (WRITE.md, Mechanical
+checks M1-M20) and judgment-evidence checks on one ticket file. `effort_map
+lint` runs it through connector.json's `lint` slot and passes its output and
+exit code through.
+
+Usage:
+  jira_lint <effort folder> <n>
+
+Reads issues/<n>-*.md of the effort and its map row. Section orders come
+from jira-formats SKILL.md (`## The issue file` and `## Review (DRAFT only)`
+blocks, read each run); the judgment check IDs from the judgment
+tables of issue-content CONTENT.md, issue-content UI-SPEC.md, and this
+skill's WRITE.md. Prints each problem, or `Issue OK`, then the
+judgment footer. Exit 0 when OK, 1 on problems or a refusal, 2 on bad usage.
+
+Sections come from issue-content's issue_sections: the file by its `##` headings, the description by its `h3.` headings,
+and the criteria from both. Jira's own parts (technical tasks, estimate
+lines, field lines) still come from atlassian-client's firstmate_issue.
+"""
+
+import importlib.machinery
+import importlib.util
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+SKILLS_ROOT = pathlib.Path(__file__).resolve().parents[3]
+# Find the atlassian-client library and the planning loop's effort_map by name from this
+# file's real location.
+sys.path.insert(0, str(next(SKILLS_ROOT.glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402  (finds jira-formats, issue-content, and the ruleset)
+import firstmate_issue  # noqa: E402
+# issue-content's section parser, by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(SKILLS_ROOT.glob("*/issue-content/scripts"))))
+import issue_sections  # noqa: E402
+
+
+def _load_effort_map():
+    path = next(SKILLS_ROOT.glob("*/planning-loop/scripts/effort_map"))
+    loader = importlib.machinery.SourceFileLoader("effort_map", str(path))
+    spec = importlib.util.spec_from_loader("effort_map", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+effort_map = _load_effort_map()
+Refused = effort_map.Refused
+
+
+# ---------------------------------------------------------------- lint
+
+JIRA_FORMATS = firstmate_http.skill_dir("jira-formats") / "SKILL.md"
+WRITE_MD = pathlib.Path(__file__).resolve().parents[1] / "WRITE.md"
+JUDGMENT_FILES = (firstmate_http.skill_dir("issue-content") / "CONTENT.md",
+                  firstmate_http.skill_dir("issue-content") / "UI-SPEC.md", WRITE_MD)
+RULESET = firstmate_http.RULESET_DIR
+CODE_LANGS = {"java", "sql", "yaml", "javascript", "js", "json", "xml", "bash", "sh", "groovy",
+              "html", "css", "python"}
+INVESTIGATION_CRITERION = ("Should have the answer written on this issue, with the evidence "
+                           "(docs link, test-instance result)")
+TEST_LABEL = re.compile(r"^(\[[^\]]+\]|[A-Za-z0-9/-]+:)\s")
+EMOTICON = re.compile(r"(?<!\\)\((?:\*[rgby]?|on|off|y|n|i|/|x|!|\+|-|\?)\)")
+JIRA_MACROS = re.compile(r"\{(?:code|noformat|quote|panel|color|anchor)(?::[^}]*)?\}")
+PATH_TOKEN = re.compile(r"[\w.@-]+(?:/[\w.@-]+)+")
+JUDGMENT_FOOTER = "Judgment checks are yours (WRITE.md step 8)."
+
+
+def template_block(text, heading):
+    """The first ```markdown block after a `## heading` line in a skill file."""
+    start = text.index(f"\n## {heading}")
+    match = re.search(r"```markdown\n(.*?)\n```", text[start:], re.S)
+    return match.group(1)
+
+
+def jira_formats_orders():
+    """(## section order, h3. description order, ### Review order) from jira-formats, read each run."""
+    text = JIRA_FORMATS.read_text(encoding="utf-8")
+    issue = template_block(text, "The issue file")
+    review = template_block(text, "Review (DRAFT only)")
+    sections = [l[3:].strip() for l in issue.splitlines() if l.startswith("## ")]
+    parts = [l[3:].strip() for l in issue.splitlines() if l.startswith("h3.")]
+    review_parts = [l[4:].strip() for l in review.splitlines() if l.startswith("### ")]
+    return sections, parts, review_parts
+
+
+def judgment_numbers():
+    """Every J{n} in the judgment tables WRITE.md step 8 runs: one ID space."""
+    numbers = []
+    for path in JUDGMENT_FILES:
+        text = path.read_text(encoding="utf-8")
+        body = text[text.index("## Judgment checks"):]
+        numbers += [int(n) for n in re.findall(r"(?m)^\| J(\d+) \|", body)]
+    return numbers
+
+
+def ruleset_ids():
+    out = set()
+    for path in RULESET.glob("*.md"):
+        out |= set(re.findall(r"(?m)^### ([A-Z]+-\d+) ·", path.read_text(encoding="utf-8")))
+    return out
+
+
+def strip_code(text):
+    """Text with {code}/{noformat} blocks and ``` fences blanked, keeping line count."""
+    def blank(match):
+        return "\n" * match.group(0).count("\n")
+    text = re.sub(r"(?ms)^\{(code|noformat)[^}]*\}\s*$.*?^\{\1\}\s*$", blank, text)
+    return re.sub(r"(?ms)^```.*?^```\s*$", blank, text)
+
+
+def code_blocks(text):
+    """[(lang, first line, the nonblank line before the block)] for every {code:lang} block."""
+    out, lines = [], text.splitlines()
+    i = 0
+    while i < len(lines):
+        match = re.match(r"^\{code(?::([^}]*))?\}\s*$", lines[i].strip())
+        if match:
+            before = next((l for l in reversed(lines[:i]) if l.strip()), "")
+            j = i + 1
+            while j < len(lines) and lines[j].strip() != "{code}":
+                j += 1
+            body = lines[i + 1:j]
+            out.append((match.group(1) or "", body[0] if body else "", before))
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+def task_part(body, name):
+    """The text after `*{name}:*` in a technical task, up to the next `*Part:*` line."""
+    match = re.search(rf"(?ms)^\*{re.escape(name)}:\*(.*?)(?=^\*[A-Z][^*\n]*:\*|\Z)", body)
+    return match.group(1) if match else None
+
+
+def sentences(text):
+    text = " ".join(l.strip() for l in text.splitlines() if l.strip())
+    return [s for s in re.split(r"(?<=[.!?])[\"')]*\s+(?=[A-Z0-9\"'(])", text) if s.strip()] if text else []
+
+
+def lint_problems(m, num):
+    row = m.row(num)
+    files = m.issue_files(num)
+    if len(files) != 1:
+        raise Refused(f"#{num} needs exactly one file at issues/{num}-*.md; found {len(files)}.")
+    path = files[0]
+    text = path.read_text(encoding="utf-8")
+    top, pairs = issue_sections.sections(text, "##")
+    sections = {"_top": top, **dict(pairs)}  # the file: Jira's own helpers read it by name
+    description = sections.get("Description", "")
+    opening, described = issue_sections.sections(description, "h3.")
+    review = sections.get("Review", "")
+    without_review = text[:re.search(r"(?m)^## Review\s*$", text).start()] if review or "## Review" in text else text
+    task_list = firstmate_issue.tasks(sections.get("Sub-tasks", ""))
+    acceptance = issue_sections.bullets(sections.get("Acceptance Criteria", ""))
+    test = issue_sections.bullets(issue_sections.section(described, "Test criteria"))
+
+    def part(name):
+        return issue_sections.section(described, name)
+    kind = row.kind
+    variant = kind if kind in ("setup", "investigation") else ""
+    section_order, part_order, review_order = jira_formats_orders()
+    p = []
+
+    # M1: sections and description parts in jira-formats order, nothing "N/A".
+    present = [s for s in sections if s != "_top"]
+    unknown = [s for s in present if s not in section_order]
+    p += [f"M1 Unknown section: ## {s}." for s in unknown]
+    known = [s for s in present if s in section_order]
+    if known != sorted(known, key=section_order.index):
+        p.append(f"M1 Sections out of order: {', '.join(known)}; jira-formats order is {', '.join(section_order)}.")
+    parts = [h for h, _ in described]
+    p += [f"M1 Unknown description part: h3. {h}." for h in parts if h not in part_order]
+    known_parts = [h for h in parts if h in part_order]
+    if known_parts != sorted(known_parts, key=part_order.index):
+        p.append(f"M1 Description parts out of order: {', '.join(known_parts)}.")
+    for name in present:
+        if sections[name].strip().upper().rstrip(".") in ("N/A", "NA", "NONE"):
+            p.append(f"M1 ## {name} says N/A; omit a section that doesn't apply.")
+    for h, body in described:
+        if body.strip().upper().rstrip(".") in ("N/A", "NA", "NONE"):
+            p.append(f"M1 h3. {h} says N/A; omit a part that doesn't apply.")
+
+    # M2: the opening is 1-5 sentences.
+    count = len(sentences(opening))
+    if not 1 <= count <= 5:
+        p.append(f"M2 The opening is {count} sentences; it must be 1-5.")
+
+    # M4: Blocked by matches the map and every key is RELEASED.
+    blocked_text = part("Blocked by")
+    lines = [l.strip() for l in blocked_text.splitlines() if l.strip()]
+    file_keys = []
+    for line in lines:
+        match = re.match(r"^\*?\s*([A-Z][A-Z0-9]*-\d+):\s*\S", line)
+        if match:
+            file_keys.append(match.group(1))
+        else:
+            p.append(f"M4 Blocked by line isn't `KEY: what it provides`: {line}")
+    by_num, by_key = m.by_num, m.by_key
+    map_keys = []
+    for b in row.blockers(by_key):
+        blocker = by_num.get(b)
+        if blocker is None:
+            continue
+        if blocker.state != "RELEASED" or not blocker.key:
+            p.append(f"M4 Blocker #{b} isn't RELEASED, so it has no key to name.")
+        else:
+            map_keys.append(blocker.key)
+    if sorted(file_keys) != sorted(map_keys):
+        p.append(f"M4 Blocked by names {', '.join(file_keys) or 'nothing'}; the map's blockers are "
+                 f"{', '.join(map_keys) or 'none'}.")
+    for key in file_keys:
+        if key in by_key and by_key[key].state != "RELEASED":
+            p.append(f"M4 {key} isn't RELEASED.")
+
+    # M5: no placeholders, PENDING, strikethrough, or "updated" markers.
+    body = strip_code(without_review.split("\n", 1)[1] if without_review.startswith("<!--") else without_review)
+    body = re.sub(r"\{\{.*?\}\}", "", body)
+    body = JIRA_MACROS.sub("", body)
+    for match in re.finditer(r"\{[^{}\n]*\}", body):
+        p.append(f"M5 Placeholder: {match.group(0)}")
+    for word, label in ((r"\bTBD\b", "TBD"), (r"PENDING", "PENDING"), (r"(?<![\w&])#\d+\b", "issue number")):
+        for match in re.finditer(word, body):
+            p.append(f"M5 {label}: {line_around(body, match.start())}")
+    for match in re.finditer(r"(?<![\w-])-[^\s\-][^\n]*?[^\s\-]-(?![\w-])", body):
+        p.append(f"M5 Strikethrough: {match.group(0)}")
+    for match in re.finditer(r"\((?:updated|revised|changed)\b[^)]*\)|\bUPDATED\b", body, re.I):
+        p.append(f"M5 \"updated\" marker: {match.group(0)}")
+
+    # M7: test criteria are plain "Should..." bullets with no test-type label.
+    for c in test:
+        if TEST_LABEL.match(c):
+            p.append(f"M7 Test criterion starts with a label: {c}")
+        elif not c.startswith("Should"):
+            p.append(f"M7 Test criterion doesn't start with \"Should\": {c}")
+
+    # M8: every parent criterion assigned to exactly one task, word for word.
+    if task_list:
+        wanted = {c: 0 for c in acceptance}
+        wanted.update({f"Test: {c}": 0 for c in test})
+        for title, _, tbody in task_list:
+            met = issue_sections.bullets(task_part(tbody, "Criteria met") or "")
+            if not met and "none yet" not in (task_part(tbody, "Criteria met") or ""):
+                p.append(f"M8 Task \"{title}\" has no Criteria met (say `none yet`).")
+            for c in met:
+                if c.lower() == "none yet":
+                    continue
+                if c in wanted:
+                    wanted[c] += 1
+                elif c in test:
+                    p.append(f"M8 Task \"{title}\" lists a test criterion without the `Test:` prefix: {c}")
+                    wanted[f"Test: {c}"] += 1
+                else:
+                    p.append(f"M8 Task \"{title}\" lists a criterion the parent doesn't have word for word: {c}")
+        for c, n in wanted.items():
+            if n != 1:
+                p.append(f"M8 Criterion assigned to {n} tasks, not 1: {c}")
+
+    # M9: tasks are 3h or 6h and have a Merge check, except setup and investigation.
+    for title, estimate, tbody in task_list:
+        if estimate not in (3, 6):
+            p.append(f"M9 Task \"{title}\" is {estimate if estimate is not None else 'unestimated'}h, not 3h or 6h.")
+        merge = task_part(tbody, "Merge check")
+        if variant and merge is not None:
+            p.append(f"M9 Task \"{title}\" has a Merge check; a {variant} has none.")
+        if not variant and not (merge or "").strip():
+            p.append(f"M9 Task \"{title}\" has no Merge check.")
+
+    # M10: estimate arithmetic.
+    p += estimate_problems(sections, task_list, variant)
+
+    # M11: TypeScript in {code:javascript}.
+    for lang, _, _ in code_blocks(text):
+        if lang.lower() in ("typescript", "ts"):
+            p.append(f"M11 {{code:{lang}}}: TypeScript goes in {{code:javascript}}.")
+
+    # M12-M14: attachments.
+    attachments = issue_sections.bullets(sections.get("Attachments", ""))
+    listed = [b.split(":")[0].strip().strip("`") for b in attachments]
+    for b in attachments:
+        if ":" not in b or not re.match(r"^`?[\w.@-]+\.\w+`?$", b.split(":")[0].strip()):
+            p.append(f"M14 Attachment isn't listed as `filename: what it shows`: {b}")
+    for name in listed:
+        stem, ext = name.rsplit(".", 1) if "." in name else (name, "")
+        if ext == "html" and f"{stem}.png" not in listed:
+            p.append(f"M12 {name} has no {stem}.png listed.")
+        if ext == "png" and stem.endswith("-mockup") and f"{stem}.html" not in listed:
+            p.append(f"M12 {name} has no {stem}.html listed.")
+        if not (m.dir / "attachments" / name).exists():
+            p.append(f"M14 attachments/{name} is listed but doesn't exist.")
+        if name not in description:
+            p.append(f"M14 The description never names {name}.")
+        if ext == "html" and (m.dir / "attachments" / name).exists():
+            html = (m.dir / "attachments" / name).read_text(encoding="utf-8", errors="replace")
+            setup = part("Manual testing setup")
+            where = setup + "\n" + "\n".join(test)
+            for frame in re.findall(r"data-frame=\"([^\"]+)\"", html):
+                if frame not in where:
+                    p.append(f"M13 Mockup frame \"{frame}\" ({name}) isn't named in Manual testing setup "
+                             f"or a test criterion.")
+
+    # M16: Review parts in jira-formats order, starting with the breakdown line.
+    if review:
+        first = next((l for l in review.splitlines() if l.strip()), "")
+        if not first.startswith("Breakdown:"):
+            p.append("M16 ## Review doesn't start with the Breakdown: line.")
+        heads = [h for h in issue_sections.subsections(review) if h]
+        p += [f"M16 Unknown Review part: ### {h}." for h in heads if h not in review_order]
+        known_heads = [h for h in heads if h in review_order]
+        if known_heads != sorted(known_heads, key=review_order.index):
+            p.append(f"M16 Review parts out of order: {', '.join(known_heads)}.")
+
+    # M17: variant rules.
+    if variant == "setup":
+        if not acceptance:
+            p.append("M17 A setup slice needs visible-check acceptance criteria.")
+        if test:
+            p.append("M17 A setup slice has no test criteria.")
+    if variant == "investigation":
+        if [c.rstrip(".") for c in acceptance] != [INVESTIGATION_CRITERION]:
+            p.append(f"M17 An investigation has exactly one criterion: \"{INVESTIGATION_CRITERION}\".")
+        if test or task_list:
+            p.append("M17 An investigation has no test criteria and no technical tasks.")
+        estimate = firstmate_issue.number(firstmate_issue.field(sections.get("_top", ""), "Original Estimate"))
+        if estimate not in (3, 6):
+            p.append(f"M17 An investigation's timebox is 3h or 6h, not {estimate}.")
+
+    # M18: ASCII, Jira wiki markup, spans, emoticons.
+    for n, line in enumerate(without_review.splitlines(), 1):
+        bad = sorted({c for c in line if ord(c) > 127})
+        if bad:
+            p.append(f"M18 Non-ASCII {''.join(bad)!r} on line {n}.")
+    jira_text = description + "\n" + sections.get("Sub-tasks", "")
+    jira_text = re.sub(r"(?m)^\*\*[\w ]+:\*\*.*$", "", jira_text)  # file fields, not Jira text
+    plain = strip_code(jira_text)
+    if re.search(r"(?m)^```", jira_text):
+        p.append("M18 Markdown ``` fence in Jira text; use {code:lang}.")
+    if re.search(r"(?m)^#{1,6} ", description):
+        p.append("M18 Markdown heading in the description; use h3.")
+    if re.search(r"\*\*[^*\n]+\*\*", plain):
+        p.append("M18 Markdown **bold** in Jira text; Jira bold is *text*.")
+    opens = len(re.findall(r"(?m)^\{code(?::[^}]*)?\}\s*$", jira_text))
+    if opens % 2:
+        p.append("M18 Unbalanced {code} blocks.")
+    for lang, _, _ in code_blocks(jira_text):
+        if not lang:
+            p.append("M18 {code} block without a language.")
+        elif lang.lower() not in CODE_LANGS | {"typescript", "ts"}:
+            p.append(f"M18 {{code:{lang}}} isn't a language this Jira has.")
+    for match in re.finditer(r"\{\{(.*?)\}\}|(?<![\w*])\*([^*\n]+)\*(?![\w*])", plain):
+        inner = match.group(1) if match.group(1) is not None else match.group(2)
+        if re.search(r"\{[^}]*\}", inner):
+            p.append(f"M18 {{...}} inside a span: {match.group(0)}")
+    for match in EMOTICON.finditer(re.sub(r"\{\{.*?\}\}", "", plain)):
+        p.append(f"M18 Emoticon text {match.group(0)} not escaped: {line_around(plain, match.start())}")
+
+    # M19: full paths only in Read these first.
+    p += path_problems(part("Implementation guide"), plain,
+                       [PATH_TOKEN.search(b[1] if b[0].lower() != "json" else b[2]) for b in code_blocks(jira_text)])
+
+    # M20: one code block per file, each starting with its path.
+    seen = {}
+    for lang, first, before in code_blocks(jira_text):
+        source = before if lang.lower() == "json" else first
+        found = PATH_TOKEN.search(source)
+        if lang.lower() != "json" and not re.match(r"^\s*(//|#|--|/\*|<!--|\*)", first):
+            p.append(f"M20 {{code:{lang}}} block doesn't start with a path comment: {first.strip()}")
+        elif not found:
+            p.append(f"M20 {{code:{lang}}} block names no repo-relative path: {source.strip()}")
+        else:
+            seen[found.group(0)] = seen.get(found.group(0), 0) + 1
+    p += [f"M20 {path} has {n} code blocks; one per file." for path, n in seen.items() if n > 1]
+
+    # Judgment evidence.
+    p += evidence_problems(m, review, without_review)
+    return p
+
+
+def line_around(text, index):
+    start = text.rfind("\n", 0, index) + 1
+    end = text.find("\n", index)
+    return text[start:end if end >= 0 else None].strip()[:120]
+
+
+def estimate_problems(sections, task_list, variant):
+    if variant == "investigation":
+        return []
+    p = []
+    lines = firstmate_issue.review_estimates(sections)
+    top = sections.get("_top", "")
+    parent = firstmate_issue.number(firstmate_issue.field(top, "Original Estimate"))
+    for e in lines:
+        if e["raw"] is None:
+            p.append(f"M10 Estimate line doesn't parse: {e['line']}")
+            continue
+        total = sum(e[k] for k in firstmate_issue.ESTIMATE_PARTS)
+        if abs(total - e["raw"]) > 0.01:
+            p.append(f"M10 {e['label']}: parts sum to {total:g}h, not the raw {e['raw']:g}h.")
+        if e["raw"] > 6:
+            p.append(f"M10 {e['label']}: raw {e['raw']:g}h is over 6h; split it.")
+        elif e["rounded"] != rounded(e["raw"]):
+            p.append(f"M10 {e['label']}: raw {e['raw']:g}h rounds to {rounded(e['raw']):g}h, not {e['rounded']:g}h.")
+        if not e["reason"]:
+            p.append(f"M10 {e['label']}: no one-line reason for its Implement hours.")
+        if variant == "setup" and (e["tests"] or e["verify"]):
+            p.append(f"M10 {e['label']}: a setup slice uses Orient, Implement, and Manual check only.")
+    good = [e for e in lines if e["raw"] is not None]
+    if not task_list:
+        if len(lines) != 1:
+            p.append(f"M10 A parent without tasks has one estimate line in Review; found {len(lines)}.")
+        elif good:
+            if good[0]["raw"] > 6:
+                p.append("M10 A parent over 6h raw splits into technical tasks.")
+            if parent is not None and parent != good[0]["rounded"]:
+                p.append(f"M10 The parent estimate {parent:g}h isn't the rounded {good[0]['rounded']:g}h.")
+        return p
+    by_task = {e["task"]: e for e in good if e["task"] is not None}
+    for n, (title, estimate, _) in enumerate(task_list, 1):
+        e = by_task.get(n)
+        if e is None:
+            if not any(x["task"] == n for x in lines):
+                p.append(f"M10 Task {n} (\"{title}\") has no estimate line in Review.")
+            continue
+        if estimate is not None and estimate != e["rounded"]:
+            p.append(f"M10 Task {n}: its estimate is {estimate:g}h but Review rounds it to {e['rounded']:g}h.")
+    extra = sorted({e["task"] for e in lines if e["task"] is not None and e["task"] > len(task_list)})
+    p += [f"M10 Review estimates Task {n}, which doesn't exist." for n in extra]
+    task_sum = sum(t[1] or 0 for t in task_list)
+    raw_sum = sum(e["raw"] for e in good)
+    if parent is None:
+        p.append("M10 The parent has no Original Estimate.")
+    else:
+        if parent != task_sum:
+            p.append(f"M10 The parent estimate {parent:g}h isn't the sum of its tasks ({task_sum:g}h).")
+        if parent < raw_sum - 0.01:
+            p.append(f"M10 The parent estimate {parent:g}h is below the raw total {raw_sum:g}h.")
+        if parent > 18:
+            p.append(f"M10 The parent estimate {parent:g}h is over 18h; carve it (BREAKDOWN.md).")
+    return p
+
+
+def rounded(raw):
+    """jira-formats: round the raw sum to the nearest of 3 or 6; ties round up."""
+    return 3.0 if raw < 4.5 else 6.0
+
+
+def path_problems(guide, plain, code_paths):
+    allowed = set()
+    lines = guide.splitlines()
+    for i, line in enumerate(lines):
+        if "read these first" in line.lower():
+            for follow in lines[i + 1:]:
+                if not follow.strip():
+                    if allowed:
+                        break
+                    continue
+                if not re.match(r"^\s*[*#-]\s", follow):
+                    break
+                allowed |= set(re.findall(r"\{\{(.*?)\}\}", follow))
+            break
+    named = re.findall(r"\{\{(.*?)\}\}", plain)
+    full = allowed | {match.group(0) for match in code_paths if match}
+    bases = {}  # file name -> the distinct full paths that end in it
+    for name in full:
+        bases.setdefault(name.rsplit("/", 1)[-1], set()).add(name)
+    p = []
+    for name in sorted(set(named)):
+        if "/" not in name or not PATH_TOKEN.fullmatch(name) or name in allowed:
+            continue
+        base = name.rsplit("/", 1)[-1]
+        if name.count("/") == 1 and len(bases.get(base, set())) > 1:
+            continue  # parent folder only, because two named files share a name
+        p.append(f"M19 {{{{{name}}}}}: a full path appears only in Read these first; elsewhere name the file alone.")
+    return p
+
+
+def evidence_problems(m, review, without_review):
+    """issue-content's shared Judgment evidence check over this
+    connector's judgment tables, the map's ids, the rulesets, and the repo."""
+    known = ({f"R{r['num']}" for r in m.r_lines} | {f"Q{q.num}" for q in m.questions}
+             | {f"D{d}" for d in m.decisions.entries})
+    repo = m.dir.resolve().parents[2]  # <repo>/.claude/efforts/<slug>
+    return issue_sections.evidence_problems(
+        review, judgment_numbers(), known, ruleset_ids(), repo, without_review, keys=m.by_key,
+        tables="a judgment table (CONTENT.md, UI-SPEC.md, WRITE.md)")
+
+
+def cmd_lint(m, num):
+    problems = lint_problems(m, num)
+    return (problems or ["Issue OK"]) + [JUDGMENT_FOOTER], 1 if problems else 0
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if len(argv) != 3 or not argv[2].lstrip("#").isdigit():
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        out, code = cmd_lint(effort_map.Map(argv[1]), int(argv[2].lstrip("#")))
+    except Refused as refusal:
+        print(f"Refused: {refusal}")
+        return 1
+    print("\n".join(out))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,32 +1,56 @@
-# claude-config
+# firstmate
 
-Public version-controlled Claude Code configuration: custom skills and shell scripts.
+Skills for Claude Code and Junie CLI: planning work into Jira issues
+(plan-jira-issues), implementing one (pickup-issue), reviewing Bitbucket
+pull requests (review-pr), and the interview and glossary skills they share.
 
-## What's here
-
-- **`skills/`** — Custom Claude Code skills (slash commands). Each subdirectory is a skill with a `SKILL.md` defining its behavior.
-- **`scripts/`** — Shell utilities for Claude Code. Currently includes `statusline-command.sh`, a status line renderer for the Claude Code terminal UI.
+> **Renamed (temporary note):** this repo was `claude-config` until
+> 2026-11-29. GitHub redirects the old name, but update your clone when
+> convenient:
+> `git remote set-url origin git@github.com:cboyd10/firstmate.git`
 
 ## Setup
 
-Clone and symlink into `~/.claude/`:
+You need Python 3 (tested on 3.12), git, and Claude Code or Junie CLI.
 
 ```bash
-git clone git@github.com:cboyd10/claude-config.git <your-path>
-cd <your-path>
-
-# Replace the local directories with symlinks
-rm -rf ~/.claude/skills ~/.claude/scripts
-ln -s "$(pwd)/skills" ~/.claude/skills
-ln -s "$(pwd)/scripts" ~/.claude/scripts
+git clone git@github.com:cboyd10/firstmate.git
+cd firstmate
+scripts/link-skills.sh --work
 ```
 
-Then update your `settings.json` to reference the statusline script at its new path:
-```
-~/.claude/scripts/statusline-command.sh
-```
+This links each skill into `~/.claude/skills/` (Claude Code),
+`~/.agents/skills/`, and `~/.junie/skills/` if you have Junie. Re-run it
+after pulling. If a folder of the same name is already there (an old copy,
+say), the script lists it and asks before moving it aside (for example to
+`~/.junie/skills.replaced/plan-jira-issues-{date}`); it never deletes anything.
 
-## What's not here
+Each skill's README covers its own setup, such as the Jira and Bitbucket
+tokens.
 
-- `~/.claude/CLAUDE.md` — personal global instructions (private)
-- `~/.claude/settings.json` / `hooks/` — managed in a separate private dotfiles repo
+### Using these skills in Junie
+
+- **Run** a skill the same way as in Claude Code: `/plan-jira-issues`,
+  `/review-pr`. If one doesn't show up when you type `/`, type its full
+  name anyway, or put `$plan-jira-issues` in your prompt.
+- **Turn off the library skills once.** atlassian-client, team-ruleset,
+  review-checks, code-breakdown, issue-content, planning-loop,
+  shared-ruleset, and worktree-conventions are shared files, not tasks.
+  Claude Code hides them; Junie lists them. Run `/skills` and disable them
+  all. Junie remembers.
+- **Decline `/import` for these skills.** Junie offers to copy your Claude
+  Code skills. Copies go stale when you pull; the links from
+  `link-skills.sh` don't.
+- Each skill's README has a "Using it in Junie" section for the rest.
+
+## Layout
+
+| Folder | What |
+|---|---|
+| `skills/work/` | Team skills: plan-jira-issues, jira-formats, pickup-issue, review-pr, review-pr-comments, and libraries atlassian-client, review-checks, and team-ruleset |
+| `skills/personal/` | The lead's own: plan-github-issues, github-formats, and library personal-ruleset (`--all` links it) |
+| `skills/shared/` | Skills any bucket uses: grilling, domain-modeling, grill-with-docs, tdd, and libraries planning-loop, issue-content, code-breakdown, shared-ruleset, and worktree-conventions |
+| `scripts/` | `link-skills.sh` and maintainer tools |
+| `tests/` | `python3 -m unittest discover -s tests` |
+
+Rules for changing this repo are in `CLAUDE.md`.

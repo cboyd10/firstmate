@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+bitbucket_open_prs: list the open PRs in your Bitbucket inbox as JSON.
+
+Usage:
+  bitbucket_open_prs [--role reviewer|author] [--with-meta]
+
+Prints a JSON array, one object per PR: project, repo, id, url, title,
+jira_keys (empty when none), author {name, display}, draft, branches,
+head_commit, updated, comment_count, open_task_count, reviewers
+[{name, display, status}], role. With --with-meta it prints
+{"runner": username, "prs": [...]} instead. The runner (the token's owner)
+comes from the first response's X-AUSERNAME header, so it costs no call.
+
+Settings: FIRSTMATE_BITBUCKET_TOKEN and FIRSTMATE_BITBUCKET_BASE_URL (both required).
+Read-only. A summary goes to stderr.
+"""
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+
+JIRA_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+
+
+def person(user):
+    user = user or {}
+    return {"name": user.get("name") or user.get("slug") or "", "display": user.get("displayName") or ""}
+
+
+def summarize(pr, role):
+    repo = pr["toRef"]["repository"]
+    props = pr.get("properties") or {}
+    links = (pr.get("links") or {}).get("self") or [{}]
+    return {
+        "role": role,
+        "project": repo["project"]["key"],
+        "repo": repo["slug"],
+        "id": pr["id"],
+        "url": links[0].get("href", ""),
+        "title": pr["title"],
+        "jira_keys": list(dict.fromkeys(JIRA_KEY.findall(pr["title"]))),
+        "author": person(pr["author"]["user"]),
+        "draft": pr.get("draft", False),
+        "from_branch": pr["fromRef"]["displayId"],
+        "to_branch": pr["toRef"]["displayId"],
+        "head_commit": pr["fromRef"].get("latestCommit", ""),
+        "updated": pr.get("updatedDate"),
+        "comment_count": props.get("commentCount", 0),
+        "open_task_count": props.get("openTaskCount", 0),
+        "reviewers": [{**person(r["user"]), "status": r.get("status")} for r in pr.get("reviewers", [])],
+    }
+
+
+def list_inbox(client, role):
+    raw = client.pages("rest/api/latest/inbox/pull-requests", {"role": role.upper()}, limit=50)
+    return [summarize(pr, role) for pr in raw]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="List open PRs in your Bitbucket inbox as JSON")
+    parser.add_argument("--role", choices=["reviewer", "author"], default="reviewer")
+    parser.add_argument("--with-meta", action="store_true", help='print {"runner", "prs"}')
+    args = parser.parse_args()
+
+    client = firstmate_http.bitbucket()
+    prs = list_inbox(client, args.role)
+    runner = client.runner()
+    keyed = sum(1 for pr in prs if pr["jira_keys"])
+    print(f"{len(prs)} open PRs as {args.role}; {keyed} with a Jira key; runner {runner or 'unknown'}; "
+          f"{client.summary()}.", file=sys.stderr)
+    json.dump({"runner": runner, "prs": prs} if args.with_meta else prs, sys.stdout, indent=2)
+    print()
+
+
+if __name__ == "__main__":
+    main()

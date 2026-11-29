@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+worktree_path: print where a new git worktree named NAME goes (WORKTREE-LOCATION.md).
+
+Usage:
+  worktree_path NAME        run inside any checkout of the repo
+
+Prints the absolute path on stdout and exits 0 when the path is free, or when
+it's already a worktree of this repo on branch NAME (reuse it; stderr says
+so). Exits 1, printing why, when something else is at the path or the
+current folder isn't in a git repo.
+
+Rules: a bare repo puts worktrees inside the bare root ({bare-root}/{NAME},
+never {bare-root}/worktrees, git's own folder); any other repo puts them in
+a sibling folder (../{repo}-worktrees/{NAME}). The layout comes from
+`git worktree list --porcelain`, never from guessing at paths.
+
+Other scripts import locate() through their own loader.
+"""
+
+import pathlib
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+
+class Refused(Exception):
+    pass
+
+
+def worktrees(cwd):
+    """[{path, bare, branch, prunable}] from git, main entry first."""
+    done = subprocess.run(["git", "-C", str(cwd), "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Refused(f"not inside a git repo: {cwd}")
+    out, cur = [], None
+    for line in done.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            cur = {"path": pathlib.Path(line[9:]), "bare": False, "branch": None, "prunable": False}
+        elif cur is None:
+            continue
+        elif line == "bare":
+            cur["bare"] = True
+        elif line.startswith("branch refs/heads/"):
+            cur["branch"] = line[18:]
+        elif line.startswith("prunable"):
+            cur["prunable"] = True
+        elif not line:
+            out.append(cur)
+            cur = None
+    return out
+
+
+def locate(name, cwd="."):
+    """(path, "new" | "reuse") for a worktree named name; raises Refused for a clash."""
+    if not name or name.startswith("-") or name in (".", ".."):
+        raise Refused(f"not a worktree name: {name!r}")
+    trees = worktrees(cwd)
+    main = trees[0]
+    if main["bare"]:
+        if name == "worktrees":
+            raise Refused("never name a worktree `worktrees` at the bare root: git keeps its own records there")
+        path = main["path"] / name
+    else:
+        path = main["path"].parent / f"{main['path'].name}-worktrees" / name
+    for t in trees:
+        if t["path"] == path and not t["prunable"]:
+            if t["branch"] == name:
+                return path, "reuse"
+            raise Refused(f"{path} is already a worktree on branch {t['branch'] or '(detached)'}, not {name}")
+    if path.exists():
+        raise Refused(f"{path} already exists and isn't a worktree of this repo on branch {name}; never delete or overwrite it")
+    return path, "new"
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    if len(sys.argv) != 2:
+        sys.exit("Usage: worktree_path NAME")
+    try:
+        path, status = locate(sys.argv[1])
+    except Refused as e:
+        sys.exit(f"worktree_path: {e}")
+    if status == "reuse":
+        print(f"reuse: {path} is already a worktree on branch {sys.argv[1]}", file=sys.stderr)
+    print(path)
+
+
+if __name__ == "__main__":
+    main()

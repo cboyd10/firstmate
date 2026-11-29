@@ -1,0 +1,1117 @@
+#!/usr/bin/env python3
+"""
+render_guide: build guide.html for one PR folder.
+
+Usage:
+  render_guide [--check] PR-FOLDER
+
+Reads bundle.json (facts), review.json (the model's analysis; optional:
+without it the guide shows the header, Existing comments, and Run history),
+threads.json, dismissed.json, history.json, and state.json (all optional).
+The formats are in review-pr's REVIEWING.md and review-pr-comments' SKILL.md.
+
+The JSON holds forward links only; this script derives every reverse link and
+refuses to render when a file doesn't match its format, an ID doesn't
+resolve, or a quote isn't in the issue text. Each error names the file and
+the path inside it.
+
+It writes guide.html and nothing else, so re-rendering is always safe.
+--check validates and writes nothing. Other scripts import build() and
+run_delta() from here.
+
+Each guide section is one function in SECTIONS; a new feature is a data
+file, a section function, and one line in that list.
+"""
+
+import datetime
+import html
+import json
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+# Validation helpers live in the review-checks library, found the same way.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/review-checks/scripts"))))
+from review_validate import (  # noqa: E402,F401  (re-exported: review_finish and tests use these names here)
+    PLANNED_SECTIONS, Errors, check_loc, has_planned_criteria, issue_corpus, load_entries, need, normalize)
+
+SEVERITY = {"block": "Blocking", "nonblock": "Non-blocking", "question": "Question"}
+GROUPS = [("block", "g-block", "Blocking"), ("nonblock", "g-nonblock", "Non-blocking"), ("question", "g-question", "Questions")]
+CRITERIA_GROUPS = [("AC", "Acceptance criteria"), ("TC", "Test criteria"), ("TR", "Technical requirements"),
+                   ("SS", "Should still (touched by this PR)"), ("OC", "Other stated criteria")]
+STATUS = {"met": ("met", "Met"), "not_met": ("block", "Not met"), "cant_tell": ("question", "Can't tell"),
+          "elsewhere": ("other", "Another task"), "na": ("other", "n/a")}
+VERDICT_TONE = {"addressed": "met", "preference": "other", "question": "question"}
+CLAMP_CHARS = 420
+ID_TOKEN = re.compile(r"\{([A-Za-z][\w.:-]*)\}")
+
+
+def esc(text):
+    return html.escape(str(text), quote=True)
+
+
+def plural(n, one, many=None):
+    return one if n == 1 else (many or one + "s")
+
+
+# ---------- format checks, one per file ----------
+
+def validate_review(r, errs):
+    f = "review.json"
+    need(errs, f, "", r, "commit", str)
+    need(errs, f, "", r, "mode", str, choices=["full", "rereview", "diff-only"])
+    for i, p in enumerate(need(errs, f, "", r, "purpose", list) or []):
+        need(errs, f, f"purpose[{i}]", p, "text", str)
+        need(errs, f, f"purpose[{i}]", p, "source", str)
+    checks = need(errs, f, "", r, "issue_checks", dict) or {}
+    for key in ("what", "why", "criteria"):
+        ch = need(errs, f, "issue_checks", checks, key, dict)
+        if ch is None:
+            continue
+        if need(errs, f, f"issue_checks.{key}", ch, "pass", bool):
+            need(errs, f, f"issue_checks.{key}", ch, "quote", str)
+            need(errs, f, f"issue_checks.{key}", ch, "source", str)
+        else:
+            need(errs, f, f"issue_checks.{key}", ch, "gap", str)
+    for i, c in enumerate(need(errs, f, "", r, "criteria", list) or []):
+        p = f"criteria[{i}]"
+        need(errs, f, p, c, "id", str)
+        need(errs, f, p, c, "type", str, choices=[g for g, _ in CRITERIA_GROUPS])
+        need(errs, f, p, c, "status", str, choices=list(STATUS))
+        if ("quote" in c) == ("jira" in c):
+            errs.add(f, p, "needs exactly one of quote or jira")
+        for key in ("code", "tests"):
+            for j, loc in enumerate(need(errs, f, p, c, key, list, required=False) or []):
+                check_loc(errs, f, f"{p}.{key}[{j}]", loc)
+    for path, info in (need(errs, f, "", r, "files", dict) or {}).items():
+        need(errs, f, f"files[{path!r}]", info, "explain", str)
+        need(errs, f, f"files[{path!r}]", info, "serves", list, required=False)
+        need(errs, f, f"files[{path!r}]", info, "kind", str, required=False, choices=["prod", "test"])
+    seen = set()
+    for i, x in enumerate(need(errs, f, "", r, "findings", list) or []):
+        p = f"findings[{i}]"
+        fid = need(errs, f, p, x, "id", str)
+        if fid and not re.fullmatch(r"F\d+", fid):
+            errs.add(f, f"{p}.id", f"{fid!r} should look like F1")
+        if fid in seen:
+            errs.add(f, f"{p}.id", f"{fid} is used twice")
+        seen.add(fid)
+        sev = need(errs, f, p, x, "severity", str, choices=list(SEVERITY))
+        status = need(errs, f, p, x, "status", str, choices=["open", "fixed"])
+        need(errs, f, p, x, "title", str)
+        for j, t in enumerate(need(errs, f, p, x, "triggers", list) or []):
+            need(errs, f, f"{p}.triggers[{j}]", t, "ref", str)
+        for j, loc in enumerate(need(errs, f, p, x, "locations", list) or []):
+            check_loc(errs, f, f"{p}.locations[{j}]", loc)
+        need(errs, f, p, x, "body", str)
+        if status == "fixed" and not x.get("fixed_reason"):
+            errs.add(f, p, "a fixed finding needs fixed_reason citing the new code")
+        if x.get("talk"):
+            if not x.get("talking_points") or not x.get("pr_note"):
+                errs.add(f, p, "talk: true needs talking_points and pr_note")
+            if x.get("suggested_comment"):
+                errs.add(f, p, "talk: true has no suggested_comment")
+        elif sev in ("block", "question") and status != "fixed" and not x.get("suggested_comment"):
+            errs.add(f, p, f"a {SEVERITY[sev].lower()} finding needs suggested_comment (or talk: true)")
+    for i, n in enumerate(need(errs, f, "", r, "notes", list, required=False) or []):
+        need(errs, f, f"notes[{i}]", n, "file", str)
+        need(errs, f, f"notes[{i}]", n, "line", int, required=False)
+        need(errs, f, f"notes[{i}]", n, "text", str)
+    for i, h in enumerate(need(errs, f, "", r, "hygiene", list, required=False) or []):
+        need(errs, f, f"hygiene[{i}]", h, "ok", bool)
+        need(errs, f, f"hygiene[{i}]", h, "text", str)
+    for i, c in enumerate(need(errs, f, "", r, "candidates", list, required=False) or []):
+        p = f"candidates[{i}]"
+        cid = need(errs, f, p, c, "id", str)
+        if cid and not re.fullmatch(r"(rule|lint):[a-z0-9-]+:[a-z0-9-]+", cid):
+            errs.add(f, f"{p}.id", f"{cid!r} should look like rule:spring-boot:kebab-words")
+        need(errs, f, p, c, "kind", str, choices=["rule", "lint"])
+        need(errs, f, p, c, "text", str)
+
+
+def validate_threads(t, errs):
+    f = "threads.json"
+    need(errs, f, "", t, "commit", str)
+    for key, a in (need(errs, f, "", t, "threads", dict) or {}).items():
+        p = f"threads[{key!r}]"
+        need(errs, f, p, a, "verdict", str, choices=["open", "addressed", "preference", "question"])
+        need(errs, f, p, a, "label", str)
+        need(errs, f, p, a, "landed", str)
+        need(errs, f, p, a, "concerns", list, required=False)
+
+
+def validate_dismissed(d, errs):
+    for fid, entry in d.items():
+        need(errs, "dismissed.json", fid, entry, "reason", str)
+        need(errs, "dismissed.json", fid, entry, "at", str)
+
+
+def validate_history(h, errs):
+    if not isinstance(h, list):
+        errs.add("history.json", "", "expected a list")
+        return
+    for i, e in enumerate(h):
+        need(errs, "history.json", f"[{i}]", e, "run", int)
+        need(errs, "history.json", f"[{i}]", e, "commit", str)
+
+
+# ---------- rules and categories ----------
+
+def rule_pill(e):
+    if e["kind"] == "category":
+        tone = {"blocking category": "block", "non-blocking category": "nonblock"}.get(e["status"], "other")
+        return tone, e["status"].capitalize()
+    tone = {"always": "block", "justify": "nonblock"}.get(e["mode"], "other") if e["status"] == "adopted" else "other"
+    return tone, f"{e['status'].capitalize()} · {e['mode']}"
+
+
+def blocks(e):
+    return (e["kind"] == "rule" and e["status"] == "adopted") or e.get("status") == "blocking category"
+
+
+# ---------- text ----------
+
+class Refs:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.targets = {}
+
+    def add(self, ident, anchor, label=None):
+        self.targets[ident] = (anchor, label or ident)
+
+    def link(self, ident, where, strict=True):
+        if ident not in self.targets and re.fullmatch(r"[A-Z][A-Z0-9]+-\d+", ident):
+            return f'<a class="jira" href="{esc(self.ctx.jira_url(ident))}">{esc(ident)}</a>'
+        if ident not in self.targets:
+            if strict:
+                self.ctx.errs.add(where[0], where[1], f"unknown ID {ident!r}")
+            return f'<span class="ref">{esc(ident)}</span>'
+        anchor, label = self.targets[ident]
+        return f'<a class="ref" href="#{anchor}">{esc(label)}</a>'
+
+
+def inline(ctx, text, where, strict=True):
+    """Text with {ID} links and `code`. strict=False (history, comments-only
+    guides) shows an unresolved ID as plain text instead of failing."""
+    out, pos = [], 0
+    for m in re.finditer(r"\{([A-Za-z][\w.:-]*)\}|`([^`]+)`", text or ""):
+        out.append(esc(text[pos:m.start()]))
+        out.append(ctx.refs.link(m.group(1), where, strict) if m.group(1) else f"<code>{esc(m.group(2))}</code>")
+        pos = m.end()
+    out.append(esc((text or "")[pos:]))
+    return "".join(out)
+
+
+def markdown(text):
+    """A small Markdown subset for Bitbucket comments."""
+    out = []
+    for block in re.split(r"\n\s*\n", (text or "").strip()):
+        if block.startswith("```"):
+            out.append(f"<pre><code>{esc(re.sub(r'^```\w*\n?|\n?```$', '', block))}</code></pre>")
+            continue
+        lines = block.splitlines()
+        if lines and all(re.match(r"^\s*([-*]|\d+\.)\s", l) for l in lines):
+            out.append("<ul>" + "".join(f"<li>{md_inline(re.sub(r'^\s*([-*]|\d+\.)\s', '', l))}</li>" for l in lines) + "</ul>")
+        else:
+            out.append(f"<p>{'<br>'.join(md_inline(l) for l in lines)}</p>")
+    return "".join(out)
+
+
+def md_inline(text):
+    out = []
+    for p in re.split(r"(`[^`]+`)", text):
+        if p.startswith("`") and p.endswith("`") and len(p) > 1:
+            out.append(f"<code>{esc(p[1:-1])}</code>")
+        else:
+            s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc(p))
+            out.append(re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', s))
+    return "".join(out)
+
+
+def initials(name):
+    parts = re.sub(r"\(.*?\)", "", name).replace(",", " ").split()
+    if "," in name and len(parts) >= 2:
+        return (parts[1][0] + parts[0][0]).upper()
+    return "".join(p[0] for p in parts[:2]).upper() or "?"
+
+
+def display_name(name):
+    name = re.sub(r"\s*\(.*?\)", "", name or "").strip()
+    if "," in name:
+        last, first = [s.strip() for s in name.split(",", 1)]
+        return f"{first.split()[0]} {last}" if first else last
+    return name
+
+
+def when(value):
+    if not value:
+        return ""
+    if isinstance(value, (int, float)):
+        moment = datetime.datetime.fromtimestamp(value / 1000)
+    else:
+        try:
+            moment = datetime.datetime.fromisoformat(value)
+        except ValueError:
+            return esc(value)
+    return moment.strftime("%b %-d, %-H:%M")
+
+
+def day(value):
+    return (value or "")[:10]
+
+
+# ---------- files and locations ----------
+
+def file_id(path):
+    return "file-" + re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-")
+
+
+def is_test(path):
+    return bool(re.search(r"(^|/)(test|tests|e2e)/|\.spec\.|Test\.java$|IT\.java$", path))
+
+
+def loc_label(loc):
+    if loc.get("label"):
+        return loc["label"]
+    name = loc["file"].rsplit("/", 1)[-1]
+    if loc.get("line") is None:
+        return name
+    return f"{name}:{loc['line']}" + (f"-{loc['end']}" if loc.get("end") and loc["end"] != loc["line"] else "")
+
+
+def loc_link(ctx, loc, where, cls=""):
+    if loc["file"] not in ctx.files_by_path:
+        ctx.errs.add(where[0], where[1], f"file not in this PR: {loc['file']}")
+        return esc(loc_label(loc))
+    return f'<a{cls} href="#{file_id(loc["file"])}">{esc(loc_label(loc)).replace("_", "_<wbr>")}</a>'
+
+
+def flatten(message, out):
+    out.append(message)
+    for r in message.get("replies", []):
+        flatten(r, out)
+    return out
+
+
+# ---------- context ----------
+
+class Ctx:
+    def __init__(self, folder):
+        self.folder = pathlib.Path(folder)
+        self.errs = Errors()
+        self.bundle = self.read("bundle.json", required=True)
+        self.review = self.read("review.json")
+        self.threads_json = self.read("threads.json") or {"threads": {}}
+        self.dismissed = self.read("dismissed.json") or {}
+        self.history = self.read("history.json") or []
+        self.state = self.read("state.json") or {}
+        if self.review is not None:
+            validate_review(self.review, self.errs)
+        if (self.folder / "threads.json").exists():
+            validate_threads(self.threads_json, self.errs)
+        validate_dismissed(self.dismissed, self.errs)
+        validate_history(self.history, self.errs)
+        if self.errs:
+            return
+        self.pr = self.bundle["pr"]
+        self.jira = self.bundle.get("jira") or []
+        self.jira_base = (self.bundle.get("jira_base_url") or firstmate_http.server_url("jira")).rstrip("/")
+        self.entries = load_entries()
+        self.refs = Refs(self)
+        self.files_by_path = {f["path"]: f for f in self.pr.get("files", [])}
+        self.threads = {str(t["id"]): t for t in self.pr.get("threads", [])}
+        self.labels = {tid: f"C{i}" for i, tid in enumerate(self.threads, 1)}
+        self.analysis = {k: v for k, v in self.threads_json.get("threads", {}).items()}
+        r = self.review or {}
+        self.findings = r.get("findings", [])
+        self.criteria = r.get("criteria", [])
+        self.by_id = {f["id"]: f for f in self.findings}
+        self.fixed = [f for f in self.findings if f["status"] == "fixed"]
+        self.dismissed_findings = [f for f in self.findings if f["id"] in self.dismissed and f["status"] != "fixed"]
+        self.open = [f for f in self.findings if f["status"] == "open" and f["id"] not in self.dismissed]
+        self.cited = {}
+        self.finished = self.is_finished()
+        self.run = self.history[-1]["run"] if self.finished else (self.history[-1]["run"] + 1 if self.history else 1)
+        self.delta = run_delta(self)
+
+    def read(self, name, required=False):
+        path = self.folder / name
+        if not path.exists():
+            if required:
+                self.errs.add(name, "", "not found")
+            return None
+        try:
+            return json.loads(path.read_text())
+        except json.JSONDecodeError as error:
+            self.errs.add(name, "", f"not valid JSON ({error})")
+            return None
+
+    def jira_url(self, key):
+        return f"{self.jira_base}/browse/{key}"
+
+    def is_finished(self):
+        """True when review_finish already recorded this exact run."""
+        commit = (self.review or {}).get("commit") or self.pr.get("head_commit")
+        return bool(self.history and self.state.get("reviewed_commit") == commit
+                    and self.history[-1]["commit"] == commit and self.state.get("updated") == self.pr.get("updated"))
+
+    def thread_ref(self, tid):
+        return self.labels.get(str(tid), str(tid))
+
+
+def run_delta(ctx):
+    """What this run changed: finding IDs opened, fixed, dismissed, reopened, and
+    threads with messages new since the last finished review."""
+    if ctx.finished:
+        last = ctx.history[-1]
+        return {k: last.get(k, []) for k in ("opened", "fixed", "dismissed", "reopened", "threads_new")}
+    previous = ctx.history
+    opened_before = {i for h in previous for i in h.get("opened", [])}
+    fixed_before = {i for h in previous for i in h.get("fixed", [])}
+    since = previous[-1].get("at", "") if previous else ""
+    seen = set(ctx.state.get("seen_comment_ids", []))
+    threads_new = [t["id"] for t in ctx.threads.values()
+                   if any(m["id"] not in seen for m in flatten(t, []))] if ctx.state else []
+    return {
+        "opened": [f["id"] for f in ctx.findings if f["id"] not in opened_before],
+        "fixed": [f["id"] for f in ctx.fixed if f["id"] not in fixed_before],
+        "dismissed": [fid for fid, d in ctx.dismissed.items() if d.get("at", "") > since],
+        "reopened": [f["id"] for f in ctx.findings if f.get("reopened")],
+        "threads_new": threads_new,
+    }
+
+
+# ---------- cross-file checks and link targets ----------
+
+def prepare(ctx):
+    r = ctx.review
+    for c in ctx.criteria:
+        ctx.refs.add(c["id"], f"cov-{c['id']}")
+    for f in ctx.findings:
+        ctx.refs.add(f["id"], f["id"])
+    for tid, label in ctx.labels.items():
+        ctx.refs.add(label, label)
+
+    def cite(ref, by):
+        if ref in ctx.entries:
+            ctx.refs.add(ref, f"rule-{ref}", ctx.entries[ref]["name"])
+            ctx.cited.setdefault(ref, [])
+            if by not in ctx.cited[ref]:
+                ctx.cited[ref].append(by)
+    for f in ctx.findings:
+        for t in f.get("triggers", []):
+            cite(t["ref"], f["id"])
+        for text in [f.get("body", ""), f.get("suggested_comment", ""), f.get("fixed_reason", "")]:
+            for m in ID_TOKEN.finditer(text or ""):
+                cite(m.group(1), f["id"])
+    for tid, a in ctx.analysis.items():
+        for c in a.get("concerns", []):
+            cite(c, ctx.thread_ref(tid))
+        for m in ID_TOKEN.finditer(a.get("landed", "")):
+            cite(m.group(1), ctx.thread_ref(tid))
+    for n in (r or {}).get("notes", []):
+        if n.get("ref"):
+            cite(n["ref"], n["ref"])
+
+    # Every reference in a trigger, concern, or note must resolve.
+    for i, f in enumerate(ctx.findings):
+        for j, t in enumerate(f.get("triggers", [])):
+            if t["ref"] not in ctx.refs.targets:
+                ctx.errs.add("review.json", f"findings[{i}].triggers[{j}]", f"unknown ID {t['ref']!r}")
+    for tid, a in ctx.analysis.items():
+        if tid not in ctx.threads:
+            ctx.errs.add("threads.json", f"threads[{tid!r}]", "not a thread on this PR")
+        for c in a.get("concerns", []):
+            if c not in ctx.refs.targets and ctx.review is not None:
+                ctx.errs.add("threads.json", f"threads[{tid!r}].concerns", f"unknown ID {c!r}")
+    if (ctx.folder / "threads.json").exists() or ctx.review is not None:
+        for tid in ctx.threads:
+            if tid not in ctx.analysis:
+                ctx.errs.add("threads.json", "threads", f"no entry for thread {tid} ({ctx.labels[tid]})")
+    for fid in ctx.dismissed:
+        if ctx.review is not None and fid not in ctx.by_id:
+            ctx.errs.add("dismissed.json", fid, "not a finding in review.json")
+    if r is None:
+        return
+
+    # Quotes are the issue's own words.
+    corpus = issue_corpus(ctx.jira)
+    def quoted(path, text):
+        if normalize(text) not in corpus:
+            ctx.errs.add("review.json", path, f"quote not found in the issue text: {text[:80]!r}")
+    for key, ch in r["issue_checks"].items():
+        if ch.get("pass"):
+            quoted(f"issue_checks.{key}.quote", ch["quote"])
+    for i, c in enumerate(ctx.criteria):
+        if "quote" in c:
+            quoted(f"criteria[{i}].quote", c["quote"])
+    if not r["issue_checks"]["criteria"].get("pass") and ctx.criteria:
+        ctx.errs.add("review.json", "criteria", "the criteria check failed, so there are no criteria rows")
+    if ctx.jira and has_planned_criteria(ctx.jira) and any(c["type"] == "OC" for c in ctx.criteria):
+        ctx.errs.add("review.json", "criteria", "type OC is only for issues with no planned criteria section")
+    for path in r.get("files", {}):
+        if path not in ctx.files_by_path:
+            ctx.errs.add("review.json", f"files[{path!r}]", "not a file in this PR")
+
+    # Stable finding IDs across runs.
+    previous = [h for h in ctx.history if not (ctx.finished and h is ctx.history[-1])]
+    before = {i for h in previous for i in h.get("opened", [])}
+    for fid in sorted(before - set(ctx.by_id), key=lambda x: int(x[1:])):
+        ctx.errs.add("review.json", "findings", f"{fid} was in an earlier review; keep it (open, fixed, or dismissed)")
+    top = max((int(x[1:]) for x in before), default=0)
+    for f in ctx.findings:
+        if f["id"] not in before and int(f["id"][1:]) <= top:
+            ctx.errs.add("review.json", f"findings[{f['id']}]", f"new findings continue after F{top}")
+
+
+# ---------- diff cards ----------
+
+def thread_tone(ctx, tid):
+    a = ctx.analysis.get(tid, {})
+    verdict = a.get("verdict")
+    if verdict in VERDICT_TONE:
+        return VERDICT_TONE[verdict]
+    if verdict == "open":
+        criteria_ids = {c["id"] for c in ctx.criteria}
+        heavy = any(c in criteria_ids or (c in ctx.entries and blocks(ctx.entries[c])) for c in a.get("concerns", []))
+        return "block" if heavy else "nonblock"
+    return "other"
+
+
+def place_cards(ctx):
+    cards = {}
+
+    def place(loc, tone, ref, text, where):
+        if loc["file"] not in ctx.files_by_path:
+            ctx.errs.add(where[0], where[1], f"file not in this PR: {loc['file']}")
+            return
+        cards.setdefault(loc["file"], []).append({"tone": tone, "ref": ref, "text": text, "line": loc.get("line"),
+                                                  "end": loc.get("end"), "side": loc.get("side", "new")})
+    for i, f in enumerate(ctx.findings):
+        if f["status"] == "fixed" or f["id"] in ctx.dismissed:
+            continue
+        for loc in f.get("locations", []):
+            place(loc, f["severity"], f["id"], f.get("card") or f["title"], ("review.json", f"findings[{i}].locations"))
+    for tid, t in ctx.threads.items():
+        if t.get("file") in ctx.files_by_path:
+            a = ctx.analysis.get(tid, {})
+            first = (t.get("text") or "").strip().splitlines()[0] if (t.get("text") or "").strip() else ""
+            text = a.get("card") or (first[:140] + ("…" if len(first) > 140 else ""))
+            place({"file": t["file"], "line": None if t.get("orphaned") else t.get("line"),
+                   "side": "old" if t.get("file_type") == "FROM" else "new"}, "comment", ctx.thread_ref(tid), text, ("bundle.json", f"threads[{tid}]"))
+    for i, n in enumerate((ctx.review or {}).get("notes", [])):
+        place(n, "trace", n.get("ref"), n["text"], ("review.json", f"notes[{i}]"))
+    ctx.cards = cards
+
+
+def card_html(ctx, c):
+    ref = ctx.refs.link(c["ref"], ("review.json", "card")) if c["ref"] else ""
+    label = {"comment": "Comment", **SEVERITY}.get(c["tone"])
+    pill = "" if c["tone"] == "trace" else f'<span class="pill {"other" if c["tone"] == "comment" else c["tone"]}">{esc(label)}</span>'
+    return f'<div class="card {c["tone"]}">{ref}{pill}<span class="t">{inline(ctx, c["text"], ("review.json", c["ref"] or "note"))}</span></div>'
+
+
+def render_file(ctx, f):
+    info = (ctx.review or {}).get("files", {}).get(f["path"], {})
+    since_lines = set((ctx.bundle.get("since") or {}).get("files", {}).get(f["path"], []))
+    by_line, top, bottom, present = {}, [], [], set()
+    for h in f["hunks"]:
+        for l in h["lines"]:
+            present.add(("old", l["old"]) if l["type"] == "REMOVED" else ("new", l["new"]))
+    for c in ctx.cards.get(f["path"], []):
+        if c.get("end") and c["end"] != c["line"]:
+            top.append(c)
+        elif c["line"] is None or (c["side"], c["line"]) not in present:
+            bottom.append(c)
+        else:
+            by_line.setdefault((c["side"], c["line"]), []).append(c)
+    rows = []
+    for h in f["hunks"]:
+        rows.append(f'<tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="mk"></td>'
+                    f'<td>@@ -{h["old_start"]},{h["old_span"]} +{h["new_start"]},{h["new_span"]} @@</td></tr>')
+        for l in h["lines"]:
+            cls, mk = {"ADDED": ("add", "+"), "REMOVED": ("del", "-")}.get(l["type"], ("ctx", " "))
+            key = ("old", l["old"]) if l["type"] == "REMOVED" else ("new", l["new"])
+            notes = by_line.get(key, [])
+            marks = (" since" if l["type"] != "REMOVED" and l["new"] in since_lines else "") + (" hasnote" if notes else "")
+            rows.append(f'<tr class="{cls}{marks}"><td class="ln">{l["old"] if l["old"] is not None else ""}</td>'
+                        f'<td class="ln new">{l["new"] if l["new"] is not None else ""}</td><td class="mk">{mk}</td><td>{esc(l["text"])}</td></tr>')
+            if notes:
+                rows.append(f'<tr class="note"><td colspan="4">{"".join(card_html(ctx, c) for c in notes)}</td></tr>')
+        if h.get("truncated"):
+            rows.append('<tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="mk"></td><td>… truncated by Bitbucket</td></tr>')
+
+    def note_box(items, pos):
+        if not items:
+            return ""
+        label = "Spans several lines" if pos == "top" else "Not in this diff"
+        return f'<div class="filenotes {pos}"><div class="label">{label}</div>{"".join(card_html(ctx, c) for c in items)}</div>'
+    adds = sum(1 for h in f["hunks"] for l in h["lines"] if l["type"] == "ADDED")
+    dels = sum(1 for h in f["hunks"] for l in h["lines"] if l["type"] == "REMOVED")
+    gen = f.get("generated")
+    explain = info.get("explain", "")
+    if ctx.review is not None and not explain and not gen:
+        ctx.errs.add("review.json", "files", f"no explanation for {f['path']}")
+    serves = info.get("serves", [])
+    serves_html = ('<div class="serves">Serves ' + "".join(ctx.refs.link(s, ("review.json", f"files[{f['path']!r}].serves")) for s in serves) + "</div>") if serves else ""
+    explain_html = inline(ctx, explain, ("review.json", f"files[{f['path']!r}]")) if explain else "Generated file: review its source instead."
+    body = '<p class="trigger">Binary file.</p>' if f.get("binary") else f'<div class="diffbox"><table class="diff">{"".join(rows)}</table></div>'
+    tags = ('<span class="pill other">Generated</span>' if gen else "") + ('<span class="pill since">Changed since last review</span>' if since_lines else "")
+    return f'''<article class="file" id="{file_id(f["path"])}" data-c{" data-start-closed" if gen else ""}>
+    <div class="fileh"><button type="button" class="tgl ftgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="path">{esc(f["path"])}</span></button>{tags}<span class="stat"><span class="a">+{adds}</span> <span class="d">−{dels}</span></span><a href="{esc(ctx.pr["url"])}/diff#{esc(f["path"])}" class="trigger">Open in Bitbucket</a></div>
+    <div class="cb"><div class="explain"><p>{explain_html}</p>{serves_html}</div>
+    {note_box(top, "top")}{body}{note_box(bottom, "bottom")}</div>
+  </article>'''
+
+
+# ---------- sections ----------
+
+def section(sid, title, body, n):
+    return f'<section id="{sid}"><h2><span class="n">{n}</span>{title}</h2>{body}</section>'
+
+
+def facts(ctx):
+    pr, out = ctx.pr, []
+    if ctx.bundle.get("source", "bitbucket") == "bitbucket":
+        b = pr.get("build") or {"state": "unknown"}
+        count = f' · {b["successful"]} of {b["total"]}' if b.get("total") else ""
+        out.append({"SUCCESSFUL": ("met", f"Build passed{count}"), "FAILED": ("block", f"Build failing since {when(b.get('since'))}"),
+                    "INPROGRESS": ("other", "Build running"), "none": ("other", "No build reported")}.get(b["state"], ("other", "Build state unknown")))
+        m = pr.get("merge") or {"state": "unknown"}
+        if m.get("state") != "ok":
+            out.append(("other", "Merge check unknown"))
+        elif m.get("conflicted"):
+            out.append(("block", f"Conflicts with {pr['to_branch']}"))
+        elif m.get("can_merge"):
+            out.append(("met", "No conflicts · can merge"))
+        else:
+            out.append(("nonblock", "Can't merge yet: " + "; ".join(m.get("vetoes") or ["vetoed"])))
+        approved = [display_name(r["display"]) for r in pr.get("reviewers", []) if r.get("status") == "APPROVED"]
+        needs = [display_name(r["display"]) for r in pr.get("reviewers", []) if r.get("status") == "NEEDS_WORK"]
+        runner = ctx.bundle.get("runner")
+        you = next((r for r in pr.get("reviewers", []) if r.get("name") == runner), None)
+        tail = "" if not you else (" · you approved" if you.get("status") == "APPROVED" else " · you haven't approved")
+        if needs:
+            out.append(("block", "Needs work from " + ", ".join(needs)))
+        tasks = pr.get("open_task_count") or 0
+        if tasks:
+            out.append(("nonblock", f"{tasks} open {plural(tasks, 'task')}"))
+        out.append(("other", ("Approved by " + ", ".join(approved) if approved else "No approvals yet") + tail))
+    since = ctx.bundle.get("since") or {}
+    run = f"Run {ctx.run}" + (f' · re-reviewed since <code>{esc(since["from_commit"][:7])}</code>' if since.get("from_commit") else "")
+    pills = "".join(f'<span class="pill {t}">{esc(x)}</span>' for t, x in out) + f'<span class="pill since">{run}</span>'
+    return f'<div class="facts" aria-label="PR state">{pills}</div>'
+
+
+def sec_header(ctx, n):
+    pr = ctx.pr
+    keys = pr.get("jira_keys") or []
+    task_key, parent = (keys[0] if keys else None), (ctx.jira[0] if ctx.jira else None)
+    task_bit = ""
+    if parent:
+        tasks = parent["subtasks"].get("technical_tasks", [])
+        idx = next((i for i, t in enumerate(tasks, 1) if t["key"] == task_key), None)
+        p_link = f'<a href="{esc(ctx.jira_url(parent["key"]))}" class="jira">{esc(parent["key"])}</a>'
+        if idx:
+            task_bit = (f'<span>Task <a href="{esc(ctx.jira_url(task_key))}" class="jira">{esc(task_key)}</a> ({idx} of {len(tasks)}) '
+                        f'of {esc(parent["type"].lower())} {p_link} {esc(parent["summary"])}</span>')
+        else:
+            task_bit = f'<span>{esc(parent["type"])} {p_link} {esc(parent["summary"])}</span>'
+    commit = ((ctx.review or {}).get("commit") or pr["head_commit"])[:7]
+    reviewed = day(ctx.history[-1]["at"]) if ctx.finished else datetime.date.today().isoformat()
+    diff_only = "" if pr.get("clone") else " · reviewed from the diff only"
+    author = pr["author"]["display"] if isinstance(pr["author"], dict) else pr["author"]
+    return f'''<header class="head">
+  <div class="label">Review guide</div>
+  <h1>{esc(pr["title"])}</h1>
+  <div class="meta">
+    <span>PR <a href="{esc(pr["url"])}">#{pr["id"]}</a> by <b>{esc(display_name(author))}</b></span>
+    <span><code>{esc(pr["from_branch"])}</code> → <code>{esc(pr["to_branch"])}</code></span>
+    {task_bit}
+    <span>Reviewed commit <code>{esc(commit)}</code> · {esc(reviewed)}{diff_only}</span>
+  </div>
+  {facts(ctx)}
+</header>'''
+
+
+def status_line(ctx):
+    link = lambda i: ctx.refs.link(i, ("review.json", "summary"))
+    blocking = [f for f in ctx.open if f["severity"] == "block"]
+    not_met = [c for c in ctx.criteria if c["status"] == "not_met"]
+    if blocking or not_met:
+        n, items = len(blocking) + len(not_met), []
+        if blocking:
+            items.append(f'<li>{len(blocking)} open blocking {plural(len(blocking), "finding")}: {" ".join(link(f["id"]) for f in blocking)}</li>')
+        if not_met:
+            items.append(f'<li>{len(not_met)} in-scope {plural(len(not_met), "criterion", "criteria")} not met: {" ".join(link(c["id"]) for c in not_met)}</li>')
+        return (f'<div class="status" role="status"><span class="ico" aria-hidden="true"></span><strong>{n} {plural(n, "thing")} '
+                f'stand{"s" if n == 1 else ""} in the way of approval</strong><ul>{"".join(items)}</ul></div>'), f"{n} {plural(n, 'thing')} in the way"
+    unsure = [c for c in ctx.criteria if c["status"] == "cant_tell"]
+    items = []
+    if ctx.criteria:
+        items.append("<li>Every in-scope criterion is met.</li>" if not unsure else
+                     f'<li>No in-scope criterion is unmet; {len(unsure)} can\'t be confirmed from the code: {" ".join(link(c["id"]) for c in unsure)}</li>')
+    qs = [f for f in ctx.open if f["severity"] == "question"]
+    nb = [f for f in ctx.open if f["severity"] == "nonblock"]
+    if qs:
+        items.append(f'<li>{len(qs)} {plural(len(qs), "question")} to settle with the author first: {" ".join(link(f["id"]) for f in qs)}</li>')
+    if nb:
+        items.append(f'<li>{len(nb)} non-blocking {plural(len(nb), "finding")} you can mention or skip: {" ".join(link(f["id"]) for f in nb)}</li>')
+    return (f'<div class="status ready" role="status"><span class="ico" aria-hidden="true"></span><strong>Nothing found that blocks approval</strong>'
+            f'<ul>{"".join(items)}</ul></div>'), "Nothing blocks approval"
+
+
+def sec_summary(ctx, n):
+    r = ctx.review
+    CHECKS = [("what", "What should be built"), ("why", "Why it's wanted"), ("criteria", "How success is measured")]
+    gaps, passes = [], []
+    for key, label in CHECKS:
+        ch = r["issue_checks"][key]
+        where = ("review.json", f"issue_checks.{key}")
+        if ch.get("pass"):
+            passes.append(f'<div class="chk"><span class="pill met">Found</span><div><b>{label}</b> <span class="src">{inline(ctx, ch["source"], where)}</span>'
+                          f'<blockquote>{inline(ctx, ch["quote"], where)}</blockquote></div></div>')
+        else:
+            gaps.append(f'<li><b>{label}:</b> {inline(ctx, ch["gap"], where)}</li>')
+    gaps_html = (f'<div class="gaps" role="note"><strong>Issue gaps</strong><span class="why">Not a finding against this PR: the issue doesn\'t give the review '
+                 f'everything it needs, so parts of this guide are weaker.</span><ul>{"".join(gaps)}</ul></div>') if gaps else ""
+    status, _ = status_line(ctx)
+    since = ""
+    d = ctx.delta
+    if ctx.run > 1:
+        link = lambda i: ctx.refs.link(i, ("review.json", "summary"))
+        bits = []
+        if d["fixed"]:
+            bits.append(" ".join(map(link, d["fixed"])) + " fixed")
+        if d["dismissed"]:
+            bits.append(" ".join(map(link, d["dismissed"])) + " dismissed by you")
+        new = [i for i in d["opened"] if i in ctx.by_id]
+        if new:
+            bits.append(" ".join(map(link, new)) + " new")
+        if d["reopened"]:
+            bits.append(" ".join(map(link, d["reopened"])) + " reopened")
+        if d["threads_new"]:
+            bits.append("new messages in " + " ".join(ctx.refs.link(ctx.thread_ref(t), ("bundle.json", "threads")) for t in d["threads_new"]))
+        changed = (ctx.bundle.get("since") or {}).get("files") or {}
+        if changed:
+            bits.append(f'<a href="#since">{len(changed)} {plural(len(changed), "file")} changed</a>')
+        since = (f'<p class="sinceline"><span class="pill since">Since your last review</span><span>{" · ".join(bits) or "nothing new"}</span></p>')
+    counts = {s: sum(1 for f in ctx.open if f["severity"] == s) for s, _, _ in GROUPS}
+    count_html = "".join(f'<a class="count" href="#{gid}"><span class="pill {s}">{label}</span><b>{counts[s]}</b></a>' for s, gid, label in GROUPS)
+    if ctx.fixed:
+        count_html += f'<a class="count" href="#g-fixed"><span class="pill met">Fixed</span><b>{len(ctx.fixed)}</b></a>'
+    if ctx.dismissed_findings:
+        count_html += f'<a class="count" href="#g-dismissed"><span class="pill other">Dismissed</span><b>{len(ctx.dismissed_findings)}</b></a>'
+    checks = (f'<details class="chks"><summary>Issue checks: {len(passes)} of 3 found in the issue, with the text that shows it</summary>'
+              f'<div class="body">{"".join(passes)}</div></details>') if passes else ""
+    note = ('<p class="trigger">This guide is an analysis to help you review. Its findings are judgment calls, each with its reason. You decide what to '
+            'comment on, what to ask, and whether to approve. Suggested comments are a starting point to adapt.</p>')
+    return section("summary", "Summary", f'{gaps_html}{status}{since}<div class="counts">{count_html}</div>{checks}{note}', n)
+
+
+def sec_purpose(ctx, n):
+    items = ctx.review.get("purpose", [])
+    if not items:
+        body = '<p class="trigger">The issue doesn\'t say why this work exists.</p>'
+    else:
+        body = "<p>" + " ".join(f'{inline(ctx, p["text"], ("review.json", f"purpose[{i}]"))} <span class="src">({inline(ctx, p["source"], ("review.json", f"purpose[{i}]"))})</span>'
+                                for i, p in enumerate(items)) + "</p>"
+    return section("purpose", "What this PR is for", body, n)
+
+
+def sec_coverage(ctx, n):
+    if not ctx.review["issue_checks"]["criteria"].get("pass"):
+        return section("coverage", "Criteria coverage", '<p class="trigger">The issue has no statement anyone could pass or fail, so there is nothing to check coverage against. See Issue gaps.</p>', n)
+
+    def cell(items, where):
+        out = []
+        for it in items:
+            if it.get("ref"):
+                out.append(ctx.refs.link(it["ref"], where) + (f' {esc(it["label"])}' if it.get("label") else ""))
+            else:
+                short = it if it.get("label") else {**it, "label": re.sub(r"\.(java|ts|sql|md)(?=:|$)", "", loc_label(it))}
+                out.append(loc_link(ctx, short, where, ' class="ref"'))
+        return f'<div class="refs">{"".join(out)}</div>' if out else "n/a"
+    rows = []
+    for t, label in CRITERIA_GROUPS:
+        group = [(i, c) for i, c in enumerate(ctx.criteria) if c["type"] == t]
+        if not group:
+            continue
+        rows.append(f'<tr class="gh"><th colspan="5">{label}</th></tr>')
+        for i, c in group:
+            where = ("review.json", f"criteria[{i}]")
+            tone, text = STATUS[c["status"]]
+            crit = (f'{inline(ctx, c["quote"], where)}' if "quote" in c else
+                    f'<a class="jira" href="{esc(ctx.jira_url(c["jira"]))}">{esc(c["jira"])}</a> {esc(sub_summary(ctx, c["jira"]))}')
+            rows.append(f'<tr id="cov-{c["id"]}"><td><span class="ref">{c["id"]}</span></td><td class="crit">{crit}</td>'
+                        f'<td><span class="pill {tone}">{esc(c.get("status_label") or text)}</span></td><td>{cell(c.get("code", []), where)}</td><td>{cell(c.get("tests", []), where)}</td></tr>')
+    body = ('<p class="trigger">What this PR is held to, grouped by type, in issue order. Criteria another task delivers show as “Another task”.</p>'
+            f'<div class="tablebox"><table class="grid"><thead><tr><th>ID</th><th>Criterion</th><th>Status</th><th>Code</th><th>Tests</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
+    return section("coverage", "Criteria coverage", body, n)
+
+
+def sub_summary(ctx, key):
+    for parent in ctx.jira:
+        for group in parent.get("subtasks", {}).values():
+            for s in group:
+                if s["key"] == key:
+                    return s["summary"]
+    ctx.errs.add("review.json", "criteria", f"sub-task {key} is not in the issue")
+    return ""
+
+
+def split_files(ctx):
+    info = ctx.review.get("files", {})
+    prod, test = [], []
+    for f in ctx.pr["files"]:
+        kind = info.get(f["path"], {}).get("kind") or ("test" if is_test(f["path"]) else "prod")
+        (test if kind == "test" else prod).append(f)
+    return prod, test
+
+
+def sec_changes(ctx, n):
+    prod, _ = split_files(ctx)
+    since = ctx.bundle.get("since") or {}
+    box = legend2 = ""
+    if since.get("files"):
+        fixed_by_file = {}
+        for f in ctx.fixed:
+            if f["id"] in ctx.delta["fixed"]:
+                for loc in f.get("locations", []):
+                    fixed_by_file.setdefault(loc["file"], []).append(f["id"])
+        items = []
+        for path, lines in since["files"].items():
+            name = esc(path.rsplit("/", 1)[-1])
+            fixes = fixed_by_file.get(path)
+            fix = (" · fixes " + " ".join(ctx.refs.link(i, ("bundle.json", "since")) for i in dict.fromkeys(fixes))) if fixes else ""
+            target = f'<a href="#{file_id(path)}">{name}</a>' if path in ctx.files_by_path else f"<code>{name}</code>"
+            items.append(f'<li>{target} · {len(lines)} {plural(len(lines), "line")} changed{fix}</li>')
+        box = (f'<div class="sincebox" id="since"><strong>Changed since your last review</strong><span class="why"><code>{esc(since["from_commit"][:7])}</code> → '
+               f'<code>{esc(ctx.pr["head_commit"][:7])}</code> · files not listed are unchanged since then</span><ul>{"".join(items)}</ul></div>')
+        legend2 = '<div class="legend"><span class="pill since">Changed since your last review</span><span><span class="mark" aria-hidden="true"></span>marks a line changed since then</span></div>'
+    elif since.get("fallback"):
+        box = f'<p class="trigger">Re-reviewed in full: no since-diff ({esc(since["fallback"])}).</p>'
+    body = ('<p class="legend-text">Every hunk is shown in full. Generated and lock files start collapsed. Cards sit under the line they concern; anything spanning more lines sits at the top of the file.</p>'
+            '<div class="legend"><span class="pill block">Blocking</span><span class="pill nonblock">Non-blocking</span><span class="pill question">Question</span><span class="pill other">Comment</span><span class="ref">AC-1</span> traces to a criterion</div>'
+            f'{legend2}{box}<div class="files">{"".join(render_file(ctx, f) for f in prod) or "<p class=trigger>No production files changed.</p>"}</div>')
+    return section("changes", "Changes", body, n)
+
+
+def sec_tests(ctx, n):
+    _, test = split_files(ctx)
+    return section("tests", "Tests", f'<div class="files">{"".join(render_file(ctx, f) for f in test) or "<p class=trigger>No test files changed.</p>"}</div>', n)
+
+
+def also_raised(ctx, f):
+    trig = {t["ref"] for t in f.get("triggers", [])}
+    out = []
+    for tid, t in ctx.threads.items():
+        concerns = set(ctx.analysis.get(tid, {}).get("concerns", []))
+        overlap = any(t.get("file") == loc["file"] and t.get("line") is not None and loc.get("line") is not None
+                      and loc["line"] <= t["line"] <= (loc.get("end") or loc["line"]) for loc in f.get("locations", []))
+        if f["id"] in concerns or (trig & concerns and overlap):
+            out.append(ctx.thread_ref(tid))
+    return out
+
+
+def where_to_post(ctx, f, also):
+    post = f.get("post_as")
+    if post is None:
+        post = {"reply": also[0]} if also else (f["locations"][0] if f.get("locations") else "pr")
+    if post == "pr":
+        return "Post as a PR-level comment (the Overview tab's comment box)."
+    if isinstance(post, dict) and "reply" in post:
+        tid = next((k for k, v in ctx.labels.items() if v == post["reply"]), None)
+        t = ctx.threads.get(tid, {})
+        spot = f' on {esc(t["file"].rsplit("/", 1)[-1])}' if t.get("file") else ""
+        return f'Reply in the existing thread {ctx.refs.link(post["reply"], ("review.json", f["id"]))}{spot} rather than starting a new one.'
+    if isinstance(post, dict) and post.get("file"):
+        name = esc(post["file"].rsplit("/", 1)[-1])
+        line = f' line {post["line"]}' if post.get("line") else ""
+        span = f' (the first line of {post["line"]}-{post["end"]})' if post.get("end") and post["end"] != post.get("line") else ""
+        return f'Post on <a href="{esc(ctx.pr["url"])}/diff#{esc(post["file"])}">{name}</a>{line} in Bitbucket\'s Diff tab{span}.'
+    return esc(str(post))
+
+
+def finding_head(ctx, f, pills, acts=""):
+    where = ("review.json", f["id"])
+    return (f'<div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span>'
+            f'<span class="ref">{f["id"]}</span><span>{inline(ctx, f["title"], where)}</span></button></h4><span class="acts">{acts}{pills}</span></div>')
+
+
+def triggers_html(ctx, f):
+    return " · ".join(ctx.refs.link(t["ref"], ("review.json", f["id"])) + (f' {esc(t["outcome"])}' if t.get("outcome") else "") for t in f.get("triggers", []))
+
+
+def is_draft(ctx, f):
+    return any(ctx.entries.get(t["ref"], {}).get("kind") == "rule" and ctx.entries[t["ref"]]["status"] == "draft" for t in f.get("triggers", []))
+
+
+def open_finding(ctx, f):
+    where = ("review.json", f["id"])
+    sev = f["severity"]
+    also = also_raised(ctx, f)
+    locs = ", ".join(loc_link(ctx, l, where) for l in f.get("locations", []))
+    raised = (" · also raised in comment " + " ".join(ctx.refs.link(c, where) for c in also)) if also else ""
+    reopened = f'<p class="trigger"><b>Reopened:</b> {inline(ctx, f["reopened"], where)}</p>' if f.get("reopened") else ""
+    extra = ""
+    if f.get("talk"):
+        points = "".join(f"<li>{inline(ctx, p, where)}</li>" for p in f["talking_points"])
+        extra = (f'<div class="talk"><div class="label">Raise this in person</div><ul>{points}</ul></div>'
+                 f'<div class="suggest"><div class="label">PR note so other reviewers know</div><p>{esc(f["pr_note"])}</p>'
+                 f'<div class="where">Post as a PR-level comment (the Overview tab\'s comment box).</div></div>')
+    elif f.get("suggested_comment"):
+        extra = (f'<div class="suggest"><div class="label">Suggested comment</div><p>{esc(f["suggested_comment"])}</p>'
+                 f'<div class="where">{where_to_post(ctx, f, also)}</div></div>')
+    pills = ('<span class="pill other">Draft rule</span>' if is_draft(ctx, f) else "") + \
+            ('<span class="pill other">Raise in person</span>' if f.get("talk") else "") + f'<span class="pill {sev}">{SEVERITY[sev]}</span>'
+    cmd = f"dismiss {f['id']} on {ctx.folder.name}: "
+    acts = f'<button type="button" class="dismiss" data-cmd="{esc(cmd)}" title="Copies a line to paste to Claude with your reason">Dismiss</button>'
+    return (f'<article class="finding {sev}" id="{f["id"]}" data-c>{finding_head(ctx, f, pills, acts)}'
+            f'<div class="cb"><div class="trigger">Trigger: {triggers_html(ctx, f)}{" · " + locs if locs else ""}{raised}</div>{reopened}'
+            f'<p>{inline(ctx, f["body"], where)}</p>{extra}</div></article>')
+
+
+def fixed_in(ctx, fid):
+    for h in ctx.history:
+        if fid in h.get("fixed", []):
+            return h["run"]
+    return ctx.run
+
+
+def group(gid, tone, label, items, closed=False):
+    return (f'<div class="group" id="{gid}" data-c{" data-start-closed" if closed else ""}><h3 class="ghead"><button type="button" class="tgl" aria-expanded="true">'
+            f'<span class="chev" aria-hidden="true"></span><span class="pill {tone}">{label}</span><span class="gcount">{len(items)}</span><span class="hint">collapsed</span></button></h3>'
+            f'<div class="cb">{"".join(items)}</div></div>')
+
+
+def sec_findings(ctx, n):
+    parts = []
+    for sev, gid, label in GROUPS:
+        items = [open_finding(ctx, f) for f in ctx.open if f["severity"] == sev]
+        if items:
+            parts.append(group(gid, sev, label, items))
+    if not parts:
+        parts.append('<p class="trigger">No open findings.</p>')
+    if ctx.fixed:
+        arts = []
+        for f in ctx.fixed:
+            where = ("review.json", f["id"])
+            arts.append(f'<article class="finding fixed" id="{f["id"]}" data-c>{finding_head(ctx, f, f"<span class=\"pill met\">Fixed in run {fixed_in(ctx, f["id"])}</span>")}'
+                        f'<div class="cb"><div class="trigger">Was {SEVERITY[f["severity"]].lower()} · {triggers_html(ctx, f)}</div>'
+                        f'<p class="why-fixed"><b>Why it\'s fixed:</b> {inline(ctx, f["fixed_reason"], where)}</p></div></article>')
+        parts.append(group("g-fixed", "met", "Fixed", arts, closed=True))
+    if ctx.dismissed_findings:
+        arts = []
+        for f in ctx.dismissed_findings:
+            d = ctx.dismissed[f["id"]]
+            cmd = f"undo dismiss {f['id']} on {ctx.folder.name}"
+            acts = f'<button type="button" class="dismiss" data-cmd="{esc(cmd)}" title="Copies a line to paste to Claude">Undo</button>'
+            arts.append(f'<article class="finding fixed" id="{f["id"]}" data-c>{finding_head(ctx, f, "<span class=\"pill other\">Dismissed</span>", acts)}'
+                        f'<div class="cb"><div class="trigger">Was {SEVERITY[f["severity"]].lower()} · {triggers_html(ctx, f)} · dismissed by you on {esc(day(d["at"]))}</div>'
+                        f'<p><b>Your reason:</b> {esc(d["reason"])}</p><p class="trigger">Not raised again unless this code changes. Doesn\'t count toward the summary or the index page.</p></div></article>')
+        parts.append(group("g-dismissed", "other", "Dismissed", arts, closed=True))
+    return section("findings", "Findings", "".join(parts), n)
+
+
+def message_html(m, hidden=False):
+    long = len(m.get("text", "")) > CLAMP_CHARS
+    return (f'<div class="msg{" earlier-msg" if hidden else ""}"{" hidden" if hidden else ""}><div class="by"><span class="av" aria-hidden="true">{esc(initials(m["author"]))}</span>'
+            f'<b>{esc(display_name(m["author"]))}</b><span>{when(m.get("created"))}</span></div>'
+            f'<div class="text{" clamp" if long else ""}">{markdown(m.get("text", ""))}</div>'
+            + ('<button type="button" class="more">Show the full comment</button>' if long else "") + "</div>")
+
+
+def render_thread(ctx, tid, t):
+    label = ctx.thread_ref(tid)
+    a = ctx.analysis.get(tid, {})
+    messages = flatten(t, [])
+    replies = len(messages) - 1
+    where_ = ("threads.json", f"threads[{tid!r}]")
+    if not t.get("file"):
+        where = "the PR"
+    elif t["file"] in ctx.files_by_path and ctx.review is not None:
+        where = loc_link(ctx, {"file": t["file"], "line": None if t.get("orphaned") else t.get("line")}, where_)
+        where += " (that line has changed since)" if t.get("orphaned") else ""
+    else:
+        where = f'<code>{esc(t["file"].rsplit("/", 1)[-1])}</code>' + ("" if t["file"] in ctx.files_by_path else " (no longer in this PR)")
+    kind = "Task " if t.get("kind") == "task" or t.get("severity") == "BLOCKER" else ""
+    if len(messages) > 3:
+        middle = messages[1:-1]
+        msgs = (message_html(messages[0]) + f'<button type="button" class="earlier">Show {len(middle)} earlier {plural(len(middle), "reply", "replies")}</button>'
+                + "".join(message_html(m, hidden=True) for m in middle) + message_html(messages[-1]))
+    else:
+        msgs = "".join(message_html(m) for m in messages)
+    new = '<span class="pill since">New since your last review</span>' if t["id"] in ctx.delta["threads_new"] and ctx.run > 1 else ""
+    pill = f'<span class="pill {thread_tone(ctx, tid)}">{esc(a.get("label") or t.get("state", "").capitalize())}</span>'
+    strict = ctx.review is not None
+    landed = (f'<div class="landed"><span class="label">Where it landed</span><p>{inline(ctx, a["landed"], where_, strict)}</p>'
+              + (f'<p class="you"><b>For you:</b> {inline(ctx, a["for_you"], where_, strict)}</p>' if a.get("for_you") else "") + "</div>") if a else ""
+    return (f'<article class="thread" id="{label}" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span>'
+            f'<span class="ref">{label}</span><span class="who"><b>{esc(display_name(t["author"]))}</b></span></button><span class="who">{kind}on {where} · '
+            f'{replies or "no"} {plural(replies, "reply", "replies")}</span></h4><span class="acts">{new}{pill}</span></div>'
+            f'<div class="cb">{landed}<div class="msgs">{msgs}</div></div></article>')
+
+
+def sec_comments(ctx, n):
+    threads = [render_thread(ctx, tid, t) for tid, t in ctx.threads.items()]
+    intro = (f'<p class="trigger">All {len(threads)} comment {plural(len(threads), "thread")} on the PR, open or resolved, traced to what they concern. '
+             'Each opens with where it landed; long threads show the first comment and the latest reply.</p>') if threads else '<p class="trigger">No comments on this PR.</p>'
+    return section("comments", "Existing comments", intro + "".join(threads), n)
+
+
+def sec_rules(ctx, n):
+    out = []
+    for rid in sorted(ctx.cited, key=lambda r: (ctx.entries[r]["kind"] != "rule", r)):
+        e = ctx.entries[rid]
+        tone, label = rule_pill(e)
+        wi = ""
+        if e["why"] or e["instead"]:
+            wi = '<dl class="wi">' + (f"<dt>Why</dt><dd>{esc(e['why'])}</dd>" if e["why"] else "") + (f"<dt>Instead</dt><dd>{esc(e['instead'])}</dd>" if e["instead"] else "") + "</dl>"
+        by = "".join(ctx.refs.link(b, ("review.json", rid)) for b in ctx.cited[rid])
+        out.append(f'<article class="rule" id="rule-{rid}"><div class="rh"><span class="ref">{esc(e["name"])}</span><span class="pill {tone}">{esc(label)}</span>'
+                   f'<span class="src">{esc(e["source"])}</span></div><p class="rt">{esc(e["text"])}</p>{wi}<div class="by2">Cited by {by}</div></article>')
+    body = ('<p class="trigger">Every rule or review category this guide cites, with why it exists and what to do instead. Each tag links here; “Cited by” links back.</p>'
+            '<div class="sevkey"><div><span class="label">Adopted · always</span>Broken means blocking.</div>'
+            '<div><span class="label">Adopted · justify</span>Broken with no reason in the PR means blocking; with a reason, non-blocking and the reason is quoted.</div>'
+            '<div><span class="label">Draft</span>Broken means non-blocking, labeled “draft rule”.</div>'
+            '<div><span class="label">Judgment</span>A review category plus concrete evidence. Blocking categories block; without evidence it\'s a question.</div></div>'
+            f'<div class="rules">{"".join(out) or "<p class=trigger>None cited.</p>"}</div>')
+    return section("rules", "Rules and categories cited", body, n)
+
+
+def sec_hygiene(ctx, n):
+    items = "".join(f'<div><span class="pill {"met" if h["ok"] else "nonblock"}">{"OK" if h["ok"] else "Missing"}</span>{inline(ctx, h["text"], ("review.json", "hygiene"))}</div>'
+                    for h in ctx.review.get("hygiene", []))
+    return section("hygiene", "PR hygiene", f'<div class="hyg">{items or "<p class=trigger>Nothing checked.</p>"}</div>', n)
+
+
+def sec_candidates(ctx, n):
+    cands = ctx.review.get("candidates", [])
+    body = (f'<details class="cands"><summary>{len(cands)} {plural(len(cands), "candidate")} for the lead (not findings; don\'t comment on these)</summary><div class="body">'
+            + "".join(f'<div class="card trace"><span class="ref">{esc(c["id"])}</span><span class="t">{inline(ctx, c["text"], ("review.json", c["id"]))}</span></div>' for c in cands)
+            + "</div></details>") if cands else '<p class="trigger">None.</p>'
+    return section("candidates", "Candidates", body, n)
+
+
+def history_text(ctx, h):
+    link = lambda i: ctx.refs.link(i, ("history.json", f"run {h['run']}")) if i in ctx.refs.targets else esc(i)
+    route = {"full": "First review." if h["run"] == 1 else "Full review.", "rereview": "Re-reviewed new commits.", "comments": "Comments only."}.get(h.get("route"), "")
+    bits = [route]
+    for key, word in (("opened", "Opened"), ("fixed", "Fixed"), ("reopened", "Reopened"), ("dismissed", "Dismissed")):
+        if h.get(key):
+            bits.append(f'{word} {" ".join(link(i) for i in h[key])}.')
+    if h.get("threads_new"):
+        bits.append("New messages in " + " ".join(link(ctx.thread_ref(t)) for t in h["threads_new"]) + ".")
+    return " ".join(b for b in bits if b)
+
+
+def counts_text(c):
+    return " · ".join(f"{c.get(k, 0)} {label.lower()}" for k, label in (("block", "Blocking"), ("nonblock", "Non-blocking"), ("question", "Questions"))) if c else ""
+
+
+def sec_history(ctx, n):
+    entries = list(ctx.history)
+    if ctx.review is not None and not ctx.finished:
+        counts = {s: sum(1 for f in ctx.open if f["severity"] == s) for s, _, _ in GROUPS}
+        entries.append({"run": ctx.run, "at": "this run", "commit": ctx.review["commit"], "route": ctx.review["mode"] if ctx.run > 1 else "full",
+                        "counts": counts, **ctx.delta, "pending": True})
+    rows = []
+    for h in reversed(entries):
+        for ev in reversed(h.get("later", [])):
+            rows.append(f'<tr><td></td><td>{esc(day(ev["at"]))}</td><td></td><td></td><td>{inline(ctx, ev["text"], ("history.json", "later"), strict=False)}</td></tr>')
+        date = "this run (not finished)" if h.get("pending") else day(h.get("at"))
+        rows.append(f'<tr><td>{h["run"]}</td><td>{esc(date)}</td><td><code>{esc(h["commit"][:7])}</code></td><td>{esc(counts_text(h.get("counts")))}</td><td>{history_text(ctx, h)}</td></tr>')
+    body = ('<p class="trigger">One line per run, newest first, from history.json in the PR folder.</p>'
+            '<div class="tablebox"><table class="grid"><thead><tr><th>Run</th><th>Date</th><th>Commit</th><th>Result</th><th>What changed</th></tr></thead>'
+            f'<tbody>{"".join(rows) or "<tr><td colspan=5>No runs yet.</td></tr>"}</tbody></table></div>')
+    return section("history", "Run history", body, n)
+
+
+# (id, nav label, function, needs review.json, needs a Jira issue)
+SECTIONS = [
+    ("header", None, sec_header, False, False),
+    ("summary", "Summary", sec_summary, True, False),
+    ("purpose", "Purpose", sec_purpose, True, True),
+    ("coverage", "Coverage", sec_coverage, True, True),
+    ("changes", "Changes", sec_changes, True, False),
+    ("tests", "Tests", sec_tests, True, False),
+    ("findings", "Findings", sec_findings, True, False),
+    ("comments", "Comments", sec_comments, False, False),
+    ("rules", "Rules", sec_rules, True, False),
+    ("hygiene", "Hygiene", sec_hygiene, True, False),
+    ("candidates", "Candidates", sec_candidates, True, False),
+    ("history", "History", sec_history, False, False),
+]
+
+
+def build(folder):
+    """Validate and render. Returns (html or None, errors, ctx)."""
+    ctx = Ctx(folder)
+    if ctx.errs:
+        return None, ctx.errs, ctx
+    prepare(ctx)
+    place_cards(ctx)
+    chosen = [s for s in SECTIONS if (ctx.review is not None or not s[3]) and (ctx.jira or not s[4])]
+    parts, nav = [], []
+    for n, (sid, label, fn, _, _) in enumerate(chosen, 1):
+        parts.append(fn(ctx, n))
+        if label:
+            nav.append(f'<li><a href="#{sid}">{label}</a></li>')
+    if ctx.errs:
+        return None, ctx.errs, ctx
+    pr = ctx.pr
+    commit = ((ctx.review or {}).get("commit") or pr["head_commit"])[:7]
+    css = (HERE / "guide/guide.css").read_text()
+    js = (HERE / "guide/guide.js").read_text()
+    page = f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{esc(pr["repo"])} #{pr["id"]} review</title>
+<style>{css}</style></head>
+<body data-state-key="{esc(pr["project"])}-{esc(pr["repo"])}-{pr["id"]}@{esc(commit)}">
+<nav class="bar" aria-label="Sections"><ul>{"".join(nav)}
+<li class="all"><button type="button" data-all="open">Expand all</button></li><li><button type="button" data-all="close">Collapse all</button></li>
+</ul></nav>
+<div class="wrap">
+{"".join(parts)}
+</div>
+<script>{js}</script>
+</body></html>
+'''
+    page = re.sub(r'<a ((?:class="[^"]*" )?href="https?://)', r'<a target="_blank" rel="noopener" \1', page)
+    return page, ctx.errs, ctx
+
+
+def summary_line(ctx):
+    """The status line in a few words, for reports and the index."""
+    return status_line(ctx)[1] if ctx.review is not None else "Comments only"
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    args = [a for a in sys.argv[1:] if a != "--check"]
+    if len(args) != 1:
+        sys.exit("Usage: render_guide [--check] PR-FOLDER")
+    page, errs, ctx = build(args[0])
+    if errs:
+        print("Not rendered. Fix these and run again:", file=sys.stderr)
+        for e in errs:
+            print(f"  {e}", file=sys.stderr)
+        sys.exit(2)
+    if "--check" in sys.argv:
+        print(f"OK: {args[0]} is ready to render.", file=sys.stderr)
+        return
+    out = pathlib.Path(args[0]) / "guide.html"
+    out.write_text(page)
+    print(f"Wrote {out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""
+context_signal: a planning connector's UserPromptSubmit hook.
+
+Usage:
+  context_signal < HOOK-JSON    Claude Code runs it; no arguments
+
+Reads the hook's JSON on stdin, takes `transcript_path`, and finds the last
+main-session assistant entry that records `usage`. Context is
+input_tokens + cache_read_input_tokens + cache_creation_input_tokens.
+At the reset point or above, prints one fact line, which Claude Code adds
+to the prompt's context:
+
+  Context ~142K (reset point 130K).
+
+Below it, prints nothing. It names no command: LOOP.md's Stop points rule
+is the only place that acts on the line.
+
+Any error (no transcript, bad JSON, no usage yet) prints nothing and exits
+0, so the hook can never block a prompt.
+"""
+
+import json
+import os
+import sys
+
+RESET_POINT = 130_000
+TAIL_BYTES = 1 << 20  # the last usage is almost always in the final MB
+
+
+def context_tokens(usage):
+    return sum(int(usage.get(k) or 0) for k in
+               ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+
+
+def last_usage(lines):
+    """The usage of the last main-session assistant entry in lines, or None."""
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
+            continue
+        usage = (entry.get("message") or {}).get("usage")
+        if isinstance(usage, dict):
+            return usage
+    return None
+
+
+def transcript_usage(path):
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        start = max(0, size - TAIL_BYTES)
+        f.seek(start)
+        lines = f.read().decode("utf-8", "replace").splitlines()
+        if start:
+            lines = lines[1:]  # the first line is cut mid-entry
+        usage = last_usage(lines)
+        if usage is None and start:
+            f.seek(0)
+            usage = last_usage(f.read().decode("utf-8", "replace").splitlines())
+    return usage
+
+
+def signal(hook_input):
+    """The line to print for this hook input, or '' for none."""
+    path = (hook_input or {}).get("transcript_path")
+    if not path or not os.path.isfile(path):
+        return ""
+    usage = transcript_usage(path)
+    if usage is None:
+        return ""
+    tokens = context_tokens(usage)
+    if tokens < RESET_POINT:
+        return ""
+    return f"Context ~{round(tokens / 1000)}K (reset point {RESET_POINT // 1000}K)."
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    try:
+        line = signal(json.load(sys.stdin))
+    except Exception:  # never block a prompt
+        return 0
+    if line:
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

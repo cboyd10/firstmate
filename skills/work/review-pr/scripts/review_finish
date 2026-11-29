@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""
+review_finish: everything after the model writes review.json and threads.json.
+
+Usage:
+  review_finish --check PR-FOLDER   validate only (subagents run this until it passes)
+  review_finish PR-FOLDER           validate, record the run, render the guide
+
+Without --check, after validating it:
+  - appends one history.json entry for this run (a second finish of the same
+    run replaces that entry instead of adding one);
+  - removes reopened findings from dismissed.json;
+  - writes state.json from the bundle, so the next run knows what was seen;
+  - merges the review's candidates into candidates.json in the reviews folder;
+  - renders guide.html.
+A failed check changes nothing, so the next run retries the PR.
+Prints one line: the folder, the status line, and the counts.
+"""
+
+import json
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# Find the atlassian-client library by name from this file's real location.
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+
+render_guide = firstmate_http.load_script(HERE / "render_guide")
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/review-checks/scripts"))))
+import review_validate  # noqa: E402
+
+
+def fail(errs):
+    print("Not finished. Fix these and run again:", file=sys.stderr)
+    for e in errs:
+        print(f"  {e}", file=sys.stderr)
+    sys.exit(2)
+
+
+def all_message_ids(threads):
+    ids = []
+    for t in threads:
+        for m in render_guide.flatten(t, []):
+            ids.append(m["id"])
+    return sorted(set(ids))
+
+
+def history_entry(ctx, run_json):
+    reopened = set(ctx.delta["reopened"])
+    still_open = [f for f in ctx.findings if f["status"] == "open" and (f["id"] not in ctx.dismissed or f["id"] in reopened)]
+    counts = {s: sum(1 for f in still_open if f["severity"] == s) for s in ("block", "nonblock", "question")}
+    if run_json.get("route") == "comments" and ctx.review is not None and ctx.history:
+        route = "comments"
+    elif ctx.review is None:
+        route = "comments"
+    else:
+        route = "rereview" if ctx.review.get("mode") == "rereview" else "full"
+    return {"run": ctx.run, "at": firstmate_http.now(),
+            "commit": (ctx.review or {}).get("commit") or ctx.pr["head_commit"], "route": route,
+            "counts": counts, **{k: ctx.delta[k] for k in ("opened", "fixed", "dismissed", "reopened", "threads_new")},
+            "later": []}
+
+
+def candidates_file(folder):
+    root = folder.parent.parent if folder.parent.name == "local" else folder.parent
+    return root / "candidates.json"
+
+
+def merge_candidates(ctx):
+    return review_validate.merge_candidates(candidates_file(ctx.folder), (ctx.review or {}).get("candidates", []), ctx.folder.name)
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    check = "--check" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--check"]
+    if len(args) != 1:
+        sys.exit("Usage: review_finish [--check] PR-FOLDER")
+    folder = pathlib.Path(args[0]).expanduser().resolve()
+    page, errs, ctx = render_guide.build(folder)
+    if errs:
+        fail(errs)
+    if check:
+        print(f"OK: {folder.name} passes; run review_finish without --check to record it.", file=sys.stderr)
+        return
+
+    run_json = json.loads((folder / "run.json").read_text()) if (folder / "run.json").exists() else {}
+    entry = history_entry(ctx, run_json)
+    history = list(ctx.history)
+    if ctx.finished:
+        entry["run"], entry["later"] = history[-1]["run"], history[-1].get("later", [])
+        history[-1] = entry
+    else:
+        history.append(entry)
+
+    dismissed = dict(ctx.dismissed)
+    for fid in entry["reopened"]:
+        dismissed.pop(fid, None)
+
+    pr = ctx.pr
+    state = dict(ctx.state)
+    state.update({
+        "reviewed_commit": entry["commit"],
+        "updated": pr.get("updated"),
+        "comment_count": pr.get("comment_count"),
+        "seen_comment_ids": all_message_ids(pr.get("threads", [])),
+        "build": (pr.get("build") or {}).get("state", "unknown"),
+        "merge": (pr.get("merge") or {}).get("state", "unknown"),
+        "role": (run_json.get("listing") or {}).get("role") or state.get("role") or "reviewer",
+        "gone": state.get("gone"),
+    })
+
+    firstmate_http.write_json(folder / "history.json", history)
+    firstmate_http.write_json(folder / "dismissed.json", dismissed)
+    firstmate_http.write_json(folder / "state.json", state)
+    merged = merge_candidates(ctx)
+
+    page, errs, ctx = render_guide.build(folder)
+    if errs:
+        fail(errs)
+    (folder / "guide.html").write_text(page)
+    counts = entry["counts"]
+    print(f"{folder.name}: {render_guide.summary_line(ctx)} · {counts['block']} blocking, {counts['nonblock']} non-blocking, "
+          f"{counts['question']} {render_guide.plural(counts['question'], 'question')} · run {entry['run']}"
+          + (f" · {merged} {render_guide.plural(merged, 'candidate')}" if merged else "")
+          + f" · {folder / 'guide.html'}")
+
+
+if __name__ == "__main__":
+    main()

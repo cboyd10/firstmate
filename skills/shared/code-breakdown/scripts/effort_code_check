@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""
+effort_code_check: find code merged since an effort's last code check that
+its tickets cite, so a planning session can re-verify those tickets before a
+developer follows stale guidance. A connector's `source_drift` slot runs it.
+
+Usage (run from inside the work repo):
+  effort_code_check <effort folder>
+  effort_code_check --head
+
+The first form reads `Code checked: <hash>` from <effort folder>/MAP.md,
+fetches origin, lists files changed in <hash>..origin/<default branch>, and
+reports each changed file cited by:
+  - the effort's local ticket files (issues/*.md: DRAFT, READY, revisions),
+  - released tickets' descriptions, from the command in the connector's
+    `fingerprint` slot (one JSON line per ticket: its `text` and every
+    sub-task's summary and description, `unplanned` ones included).
+    The connector is the one the map's `**Connector:**` line names; when it
+    waives `fingerprint`, or the map names none, only local files are
+    checked, and the report says so in one line.
+It ends with the hash to record as the new `Code checked` line.
+--head fetches origin and prints the hash CHART records.
+
+Files are matched by repo-relative path: a cited path matches a changed file
+when it is the same path or a trailing part of it. Read-only except for
+`git fetch`.
+"""
+
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+# Find the planning loop's connector module by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/planning-loop/scripts"))))
+import connector  # noqa: E402
+
+EXTENSIONS = (
+    "java|kt|ts|js|html|scss|css|sql|xml|ya?ml|properties|json|groovy|sh|py|md"
+)
+PATH_RE = re.compile(rf"(?<![\w./-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:{EXTENSIONS}))(?![\w/-])")
+CHECKED_RE = re.compile(r"\*\*Code checked:\*\*\s*([0-9a-f]{7,40})")
+CONNECTOR_RE = re.compile(r"\*\*Connector:\*\*\s*([^\s·]+)")
+
+
+def git(*args):
+    return subprocess.run(
+        ["git", *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def default_remote_branch():
+    try:
+        return git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    except subprocess.CalledProcessError:
+        for name in ("origin/master", "origin/main"):
+            try:
+                git("rev-parse", "--verify", "--quiet", name)
+                return name
+            except subprocess.CalledProcessError:
+                continue
+    sys.exit("No origin/HEAD, origin/master, or origin/main to check against.")
+
+
+FETCH_TIMEOUT_SECONDS = 30
+
+
+def fetch_head():
+    """Fetch origin (no prompts, time-limited) and return (branch, short hash, warning)."""
+    warning = ""
+    try:
+        subprocess.run(
+            ["git", "fetch", "--quiet", "origin"],
+            check=True, capture_output=True, text=True,
+            timeout=FETCH_TIMEOUT_SECONDS,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"},
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        warning = ("git fetch failed or timed out (VPN or credentials?); "
+                   "checked against the last fetched origin refs instead.")
+    branch = default_remote_branch()
+    return branch, git("rev-parse", "--short", branch), warning
+
+
+def cited_paths(text):
+    return set(PATH_RE.findall(text))
+
+
+def map_keys(map_text, c):
+    keys, header, in_issues = {}, None, False
+    for line in map_text.splitlines():
+        if line.startswith("## "):
+            in_issues, header = line.strip() == f"## {c.map_heading}", None
+            continue
+        if not in_issues or not line.lstrip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if "Title" in cells and "Key" in cells:
+            header = cells
+            continue
+        if header:
+            row = dict(zip(header, cells))
+            key = c.id_re.search(row.get("Key", ""))
+            if row.get("#", "").isdigit() and key and "reserved" not in row.get("Key", ""):
+                keys[key.group(0)] = row["#"]
+    return keys
+
+
+def map_connector(map_text):
+    """(the map's connector, or None, and the one-line note when released tickets can't be read)."""
+    named = CONNECTOR_RE.search(map_text)
+    if not named:
+        return None, "The map has no Connector line, so released tickets aren't checked (local files only)."
+    try:
+        c = connector.Connector.named(named.group(1))
+    except connector.ConnectorError as error:
+        return None, f"Connector {named.group(1)}: {error}; released tickets aren't checked (local files only)."
+    if not c.filled("fingerprint"):
+        return None, f"{c.name} gives no released descriptions, so only local files are checked."
+    return c, ""
+
+
+def released_texts(effort_dir, c, notes):
+    """{id: ticket text} from the connector's descriptions command; a failure becomes a note."""
+    code, out, err = c.run("fingerprint", effort=str(effort_dir))
+    if code != 0:
+        last = (err.strip().splitlines() or ["no output"])[-1]
+        notes.append(f"The connector's descriptions command failed ({last}); released tickets aren't checked.")
+        return {}
+    texts = {}
+    for line in out.splitlines():
+        if line.strip():
+            record = json.loads(line)
+            subs = record.get("subtasks", []) + record.get("unplanned", [])
+            texts[record["id"]] = "\n".join([record.get("text", "")]
+                                            + [f"{s.get('summary', '')}\n{s.get('description', '')}" for s in subs])
+    return texts
+
+
+def sources(effort_dir, map_text, uncached, notes):
+    """Yield (label, text) for every ticket text the check can read; append to
+    `uncached` the released ids the connector gave no description for."""
+    for path in sorted((effort_dir / "issues").glob("*.md")):
+        yield f"issues/{path.name}", path.read_text(encoding="utf-8")
+    c, note = map_connector(map_text)
+    if not c:
+        notes.append(note)
+        return
+    keys = map_keys(map_text, c)
+    texts = released_texts(effort_dir, c, notes) if keys else {}
+    uncached.extend(k for k in keys if k not in texts)
+    for key, text in texts.items():
+        if key in keys:
+            yield f"{key} (#{keys[key]})", text
+    if uncached:
+        notes.append(f"Released tickets not in {c.target}'s descriptions, so not checked: "
+                     + ", ".join(sorted(uncached)) + " (run the intake first).")
+
+
+def matches(changed, cited):
+    return changed == cited or changed.endswith("/" + cited)
+
+
+def check(effort_dir):
+    effort_dir = pathlib.Path(effort_dir)
+    map_text = (effort_dir / "MAP.md").read_text(encoding="utf-8")
+    found = CHECKED_RE.search(map_text)
+    if not found:
+        sys.exit("MAP.md has no `**Code checked:** <hash>` line; CHART records it (effort_code_check --head).")
+    old = found.group(1)
+    branch, new, warning = fetch_head()
+    commits = git("rev-list", "--count", f"{old}..{branch}")
+    changed = [p for p in git("diff", "--name-only", f"{old}..{branch}").splitlines() if p]
+
+    cites, uncached, notes = {}, [], []
+    for label, text in sources(effort_dir, map_text, uncached, notes):
+        for path in cited_paths(text):
+            cites.setdefault(path, set()).add(label)
+
+    hits = []
+    for path in changed:
+        labels = sorted({l for cited, ls in cites.items() if matches(path, cited) for l in ls})
+        if labels:
+            log = git("log", "--format=%h %s", f"{old}..{branch}", "--", path).splitlines()
+            hits.append((path, "; ".join(log[:3]) + (" ..." if len(log) > 3 else ""), ", ".join(labels)))
+
+    out = [
+        f"# Code check · {effort_dir.name}",
+        "",
+        f"Checked {old}..{new} on {branch}: {commits} commits, {len(changed)} files changed.",
+    ]
+    if warning:
+        out.append("Warning: " + warning)
+    out += notes
+    out += ["", "## Cited files that changed", ""]
+    if hits:
+        out += ["| File | Commits | Cited by |", "|---|---|---|"]
+        out += [f"| {p} | {c.replace('|', '/')} | {l} |" for p, c, l in hits]
+    else:
+        out.append("None.")
+    out += ["", f"Record on the map once every hit is handled: **Code checked:** {new}"]
+    return "\n".join(out)
+
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if argv[1:] == ["--head"]:
+        _, head, warning = fetch_head()
+        if warning:
+            print("Warning: " + warning, file=sys.stderr)
+        print(head)
+        return 0
+    if len(argv) == 2 and not argv[1].startswith("-"):
+        print(check(argv[1]))
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

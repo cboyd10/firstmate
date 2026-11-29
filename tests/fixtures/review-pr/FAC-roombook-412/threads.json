@@ -1,0 +1,21 @@
+{
+  "commit": "9f8e7d6c0b1a2938475665aa01bc23de45f67890",
+  "threads": {
+    "9101": {
+      "concerns": [
+        "OC-2"
+      ],
+      "label": "Resolved \u00b7 fixed",
+      "landed": "You asked for an owner check; Dana added it with a test in 9f8e7d6 (lines 64-66). Confirmed in the code.",
+      "card": "Your task: owner check. Fixed.",
+      "verdict": "addressed"
+    },
+    "9140": {
+      "concerns": [],
+      "label": "Open \u00b7 answered since your last review",
+      "landed": "Marcus asked for how-to-test steps. Dana added them to the description and replied; the thread is still open, waiting on Marcus to resolve it.",
+      "for_you": "Nothing to do; this is Marcus's thread.",
+      "verdict": "addressed"
+    }
+  }
+}

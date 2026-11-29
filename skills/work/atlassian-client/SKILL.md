@@ -1,0 +1,24 @@
+---
+name: atlassian-client
+description: Reference files only, never a task. Read-only Jira and Bitbucket client scripts (jira_fetch, firstmate_http, firstmate_issue) that plan-jira-issues, review-pr, review-checks, and pickup-issue scripts import. Not for direct use.
+disable-model-invocation: true
+user-invocable: false
+---
+
+# atlassian-client
+
+A library skill: shared code, no workflow. Other skills' scripts find it by
+name from their own real location; nothing loads this file as a task.
+
+- `scripts/firstmate_http.py`: read-only HTTP clients for Jira and
+  Bitbucket (tokens from `FIRSTMATE_JIRA_TOKEN`, `FIRSTMATE_BITBUCKET_TOKEN`),
+  JSON writing, `skill_dir(name)` for finding another skill or library,
+  `output_dir(name)` for a skill's folder under `~/firstmate/`.
+- `scripts/jira_fetch`: fetch and cache Jira issues; runnable on its own
+  (`jira_fetch --help`).
+- `scripts/firstmate_issue.py`: the plan-jira-issues issue file parser and the
+  Jira status names.
+
+Used by: plan-jira-issues (jira_intake, jira_lint),
+review-pr (every script), review-checks (review_brief), pickup-issue
+(pickup_start and the scripts that read its record).
