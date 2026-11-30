@@ -21,3 +21,4 @@ real trade-off. A later ADR that reverses one marks the old file
 - [0015](0015-efforts-stay-local.md) · Efforts stay local; ADRs are the committed record
 - [0016](0016-v2-landed-as-one-commit.md) · v2 landed as one squashed commit
 - [0017](0017-base-urls-required.md) · Base URLs are required variables, with no default hosts
+- [0018](0018-review-core-and-tracker-scope.md) · Shared review core with tracker scope files
