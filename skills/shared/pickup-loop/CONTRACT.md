@@ -10,7 +10,7 @@ connector, and a connector never adds, skips, or reorders a stage.
 
 | Slot | Need | Supplies | Read at |
 |---|---|---|---|
-| `id` | required | the id pattern and an example; how the record (`{repo}-{id}`) and the branch and worktree are named | every script, Start |
+| `id` | required | the id pattern and an example, and an optional alias for other ways of writing it; how the record (`{repo}-{id}`) and the branch and worktree are named | every script, Start |
 | `intake` | required | the intake command, and the file that says how to follow its output: refusals, blockers, the base, which task | 1 · Intake |
 | `scope` | required | the scope file the reviewer reads after CHECKS.md, and the scope module and rulesets review-checks is handed (ADR 0018) | both briefs, pickup_approve, pickup_round, the reviewer |
 | `approach` | required | `grill` with the file of its orient, grill, and gate steps, or `script` with the command that writes approach.json | 2 · Approach |
@@ -36,6 +36,7 @@ checks it; nothing else parses it. A fictional example:
   "tracker": "Example Tracker",
   "slots": {
     "id":          {"value": {"pattern": "EX-[0-9]+", "example": "EX-12",
+                              "alias": {"pattern": "#?([0-9]+)", "id": "EX-\\1", "example": "12"},
                               "record": "{repo}-{id}", "branch": "{id}"}},
     "intake":      {"run": "example_pickup_start {id}", "file": "SKILL.md#Intake"},
     "scope":       {"file": "~/.agents/skills/example-formats/REVIEW-SCOPE.md",
@@ -71,7 +72,9 @@ Rules:
   `~/.agents/skills/<skill>/FILE`; a `#Heading` suffix names a heading that
   exists in that file. `run` is a script in the connector's `scripts/` or
   such a path. `{id}`, `{file}`, and `{record}` are the only placeholders.
-- `id.value.pattern` compiles and `example` matches it.
+- `id.value.pattern` compiles and `example` matches it. An optional
+  `alias` (`pattern`, `id`, `example`) turns another way of writing an id
+  into one the pattern matches; scripts accept either.
 - `intake` has both `run` and `file`; `scope` has `file` and `value`
   (`module`, a `.py` file; `rulesets`, at least one ruleset skill);
   `revise` has `file` and `value` (`format`, `write`, `content`, and a

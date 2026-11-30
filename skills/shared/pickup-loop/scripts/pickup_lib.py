@@ -156,13 +156,16 @@ def record_for(key, cwd=".", create=False):
     except worktree_path.Refused:
         if create:
             raise Stop("run the intake inside a checkout of the repo the issue changes")
-    found = sorted(pickups_root().glob(f"*-{key}"))
+    found = [p for p in sorted(pickups_root().glob(f"*-{key}"))
+             if (load(p / "state.json", {}) or {}).get("key") == key]  # `*-12` also matches `repo-EX-12`
     return found[0] if len(found) == 1 else None
 
 
 def find_record(given):
-    """(id, record or None): the id as typed, else upper-cased (an upper-case id typed in lower case)."""
-    for key in dict.fromkeys((given, given.upper())):
+    """(id, record or None): the id as typed, upper-cased (an upper-case id typed in lower case), or as a
+    connector's id alias makes it (`12` for `EX-12`)."""
+    aliased = [c.canonical(given) for c in map(pickup_connector.Connector, (p.parent for p in pickup_connector.every()))]
+    for key in dict.fromkeys([given, given.upper(), *filter(None, aliased)]):
         rec = record_for(key)
         if rec is not None and (rec / "state.json").exists():
             return key, rec
@@ -188,7 +191,7 @@ def new_state(key, connector, **fields):
     """A fresh state.json body; the connector's intake fills the rest and calls advance()."""
     state = {"key": key, "connector": connector, "stage": "none", "round": 0, "cycle_start": 0,
              "check_failures": 0, "check_runs": 0, "snapshots": {}, "fix_attempts": {}, "waiting": None,
-             "abandoned": None, "base_red_accepted": False, "candidates_merged": [], "history": []}
+             "abandoned": None, "base_red_accepted": False, "stale_accepted": False, "blockers_accepted": False, "candidates_merged": [], "history": []}
     state.update(fields)
     return state
 
@@ -217,11 +220,14 @@ def cycle_round(state, n=None):
 
 def wait(rec, state, reason, resume_to, questions, by, flag=None):
     """Send the pickup to waiting: write waiting.json, note it in state.json, render PICKUP.md's Waiting section.
-    questions: [{"text", "recommended", "source"}], numbered W1, W2, ... here."""
+    questions: [{"text", "recommended", "source", optional "flag"}], numbered W1, W2, ... here. With no flag
+    given, the first question's flag is the waiting's."""
     if reason not in REASONS:
         raise ValueError(f"unknown waiting reason {reason}")
     items = [{"id": f"W{i}", "text": q["text"], "recommended": q.get("recommended", ""),
-              "source": q.get("source", "intake"), "answer": None, "kind": None} for i, q in enumerate(questions, 1)]
+              "source": q.get("source", "intake"), "answer": None, "kind": None, **({"flag": q["flag"]} if q.get("flag") else {})}
+             for i, q in enumerate(questions, 1)]
+    flag = flag or next((q["flag"] for q in items if q.get("flag")), None)
     body = {"reason": reason, "resume_to": resume_to, "questions": items, "flag": flag}
     firstmate_http.write_json(rec / "waiting.json", body)
     state["waiting"] = {"reason": reason, "resume_to": resume_to, "since": firstmate_http.now(), "flag": flag}
@@ -240,8 +246,29 @@ def waiting_section(body, resumed=False):
         lines.append(f"- **Planning rule:** {body['flag']['rule']}: {body['flag']['why']}")
     for q in body["questions"]:
         answer = f" **A.** {q['answer']} ({q['kind']})" if q.get("answer") else ""
-        lines.append(f"- **{q['id']}** ({q['source']}) {q['text']}{answer}")
+        flag = f" (planning rule: {q['flag']['rule']})" if q.get("flag") and q["flag"] != body.get("flag") else ""
+        lines.append(f"- **{q['id']}** ({q['source']}) {q['text']}{flag}{answer}")
     return "\n".join(lines)
+
+
+def flags_of(body):
+    """Every planning-rule flag a waiting wrote: its own and its questions', once each."""
+    out = [body["flag"]] if (body or {}).get("flag") else []
+    out += [q["flag"] for q in (body or {}).get("questions", []) if q.get("flag") and q["flag"] not in out]
+    return out
+
+
+def add_feedback(rec, state, items, by):
+    """Write round-{N+1}/feedback.json from items ({"text", "source", optional thread_id, path, line}),
+    numbered U1, U2, ...; start a new cycle and send the pickup to implementing. Returns the items."""
+    n = state["round"] + 1
+    items = [{"id": f"U{i}", "source": it.get("source", "user"), "text": it["text"], "thread_id": it.get("thread_id"),
+              "path": it.get("path"), "line": it.get("line")} for i, it in enumerate(items, 1)]
+    round_dir(rec, n).mkdir(exist_ok=True)
+    firstmate_http.write_json(round_dir(rec, n) / "feedback.json", {"items": items})
+    state["cycle_start"] = state["round"]
+    advance(rec, state, "implementing", by)
+    return items
 
 
 def unanswered(body):

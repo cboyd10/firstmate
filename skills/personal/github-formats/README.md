@@ -12,10 +12,11 @@ steps, and the verify commands, with every criterion something the model
 can check. An issue is `afk` unless pickup literally cannot do it. v1's
 Summary, Context, and Implementation Notes sections, its `Depends on #n`
 line, and its pickup-time downgrade are gone. Its branch, pull request,
-and stacking conventions are pickup rules and come back with the GitHub
-pickup skill.
+and stacking conventions are pickup rules, now in pickup-github-issue.
 
 | File | For |
 |---|---|
 | `SKILL.md` | The issue file and its sections, afk and hitl, the unattended contract, the markdown rules, and the review section. |
 | `scripts/gh_tables.py` | Reads an issue's sections and plan tables, for plan-github-issues' scripts and the pickup skill. |
+| `REVIEW-SCOPE.md`, `scripts/gh_review_scope.py` | For reviews: what an issue holds a change to (pickup-github-issue's reviewer). |
+| `scripts/gh_cli.py` | One way to run the GitHub CLI, for both GitHub skills' scripts. |

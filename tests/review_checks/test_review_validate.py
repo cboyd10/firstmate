@@ -148,12 +148,40 @@ class ValidateRoutingTest(unittest.TestCase):
     def test_review_error_only_from_the_lead(self):
         r = copy.deepcopy(GOOD)
         r["F1"]["cause"] = "review-error"
-        self.assertIn("routing.json: F1.cause: only the user's answer sets review-error", check_routing(r))
+        self.assertIn("routing.json: F1.cause: only the user's answer, or a cited choice, sets review-error", check_routing(r))
         r = copy.deepcopy(GOOD)
         r["F2"].update(answer="wrong", resolution="review-error", resolution_note="n")
-        self.assertIn("routing.json: F2.cause: review-error is the cause exactly when the user's resolution is review-error", check_routing(r))
+        self.assertIn("routing.json: F2.cause: review-error is the cause exactly when the resolution is review-error", check_routing(r))
         r["F2"]["cause"] = "review-error"
         self.assertEqual(check_routing(r), [])
+
+    def test_choice_and_proceed_carry_the_choice_and_its_citation(self):
+        r = copy.deepcopy(GOOD)
+        r["F2"] = {"route": "choice", "rule": "3", "cause": "issue-gap", "cause_note": "n"}
+        errs = check_routing(r)
+        for missing in ("choice", "cite", "resolution"):
+            self.assertIn(f"routing.json: F2.{missing}: missing", errs)
+        r["F2"].update(choice="5-second toast", cite="src/toast.ts:12", resolution="accepted", resolution_note="matches")
+        self.assertEqual(check_routing(r), [])
+        r["F1"] = {"route": "proceed", "rule": "4", "cause": "issue-gap", "cause_note": "n", "choice": "c", "cite": "x"}
+        errs = check_routing(r)
+        self.assertIn("routing.json: F1.rule: proceed is rule 5's route (several noticeable fixes)", errs)
+        self.assertIn("routing.json: F1.instruction: missing", errs)
+        r["F1"].update(rule="5", instruction="use the list's toast")
+        self.assertEqual(check_routing(r), [])
+        self.assertEqual(rv.routing_outcome(r, round1(), 1), "implementing")
+        self.assertIn("routing.json: F1.route: already had its fix attempt; route it to the user with rule stuck",
+                      check_routing(r, attempts={"F1": 1}))
+
+    def test_a_cited_choice_can_close_a_finding_as_review_error(self):
+        r = {"F1": {"route": "choice", "rule": "2", "cause": "review-error", "cause_note": "n", "choice": "keep it",
+                    "cite": "#41 · Required behavior", "resolution": "review-error", "resolution_note": "the issue says so"},
+             "F2": {"route": "choice", "rule": "3", "cause": "issue-gap", "cause_note": "n", "choice": "c", "cite": "x",
+                    "resolution": "fix", "instruction": "do c"}}
+        self.assertEqual(check_routing(r), [])
+        self.assertEqual(rv.routing_outcome(r, round1(), 1), "implementing")
+        self.assertIn("routing.json: F2.route: round 3 makes no more fixes; route it to the user with rule cap",
+                      check_routing(r, round_no=3))
 
     def test_outcomes(self):
         f = round1()

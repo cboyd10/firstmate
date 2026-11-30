@@ -163,6 +163,8 @@ def main():
         sys.exit(2)
     crit = applied(fresh, a)
     plan = pl.worktree_plan(state["branch"], a.get("base") or state["base"]["ref"], cwd=state["repo"], create=True)
+    if plan["status"] == "reuse" and (state.get("base") or {}).get("commit") and plan["base"] == state["base"]["ref"]:
+        plan["commit"] = state["base"]["commit"]  # the intake made it: keep the commit it was made at
     pl.firstmate_http.write_json(rec / "criteria.json", crit)
     (rec / "pre-brief.md").write_text(pl.pre_brief(ctx, parents, key, crit, a["layers"], state["repo"]))
     state.update(worktree=plan["path"], base={"ref": plan["base"], "commit": plan["commit"]}, layers=a["layers"])

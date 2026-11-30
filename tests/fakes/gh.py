@@ -1,7 +1,7 @@
-"""A fake `gh` on PATH for the GitHub connector's script tests: a small simulated GitHub kept in a JSON file, so gh_release's
-writes are what gh_intake reads back.
+"""A fake `gh` on PATH for the GitHub connectors' script tests: a small simulated GitHub kept in a JSON file, so gh_release's
+writes are what gh_intake reads back, and a pickup's pull request is what its next command reads.
 
-It answers only the commands gh_release and gh_intake run, records every call,
+It answers only the commands gh_release, gh_intake, gh_pickup_start, and gh_pickup_pr run, records every call,
 and fails (exit 99) on anything else, so a script that starts running a new
 command fails its test until the fake learns it on purpose.
 
@@ -11,6 +11,7 @@ command fails its test until the fake learns it on purpose.
     subprocess.run([...], env=fake.env)
     fake.calls      # every argv, in order
     fake.issue("lead/recipes", 41)
+    fake.add_pr("lead/recipes", 57, head="issue-12")      # a pull request; .pr(repo, n) reads it back
 """
 
 import json
@@ -50,7 +51,7 @@ class FakeGh:
         def change(s):
             s["repos"][name] = {"owner": owner or name.split("/")[0], "permission": permission,
                                 "native_blocking": native_blocking, "labels": list(labels),
-                                "milestones": [], "issues": {}, "next": 1}
+                                "milestones": [], "issues": {}, "prs": {}, "next": 1}
         self.update(change)
         return self
 
@@ -75,6 +76,23 @@ class FakeGh:
                 r["milestones"].append({"number": len(r["milestones"]) + 1, "title": milestone, "state": "open"})
         self.update(change)
         return self
+
+    def add_pr(self, repo, number, head, base="main", title="", draft=False, state="OPEN", checks=None, threads=()):
+        """checks: None (no checks reported) or [{"name", "state": pass|fail|pending, "url"}].
+        threads: [{"id", "path", "line", "isResolved", "comments": [{"author", "body"}]}]."""
+        def change(s):
+            r = s["repos"][repo]
+            r["prs"][str(number)] = {"number": number, "head": head, "base": base, "title": title, "body": "",
+                                     "draft": draft, "state": state, "checks": checks, "threads": list(threads)}
+            r["next"] = max(r["next"], number + 1)
+        self.update(change)
+        return self
+
+    def pr(self, repo, number):
+        return self._load()["repos"][repo]["prs"].get(str(number))
+
+    def update_pr(self, repo, number, **fields):
+        self.update(lambda s: s["repos"][repo]["prs"][str(number)].update(fields))
 
     # -- reading back
 
@@ -102,7 +120,8 @@ def _opts(args, multi=("--label", "--add-label", "--remove-label", "-F", "-f")):
     pos, opts, i = [], {}, 0
     while i < len(args):
         a = args[i]
-        if a.startswith("-") and i + 1 < len(args) and a not in ("--paginate",):
+        if a.startswith("-") and i + 1 < len(args) and a not in ("--paginate", "--draft", "--squash", "--delete-branch",
+                                                                  "--watch"):
             if a in multi:
                 opts.setdefault(a, []).append(args[i + 1])
             else:
@@ -209,9 +228,58 @@ def run(state, args):
             if label in issue["labels"]:
                 issue["labels"].remove(label)
         return f"https://github.com/{opts['--repo']}/issues/{pos[0]}\n"
+    if args[:2] == ["issue", "develop"]:
+        pos, opts = _opts(args[2:])
+        issue = repo_of(opts["--repo"])["issues"].get(pos[0])
+        if issue is None:
+            raise Fail(f"GraphQL: Could not resolve to an issue with the number of {pos[0]}.")
+        if opts["--name"] not in issue["branches"]:
+            issue["branches"].append(opts["--name"])
+        return f"github.com/{opts['--repo']}/tree/{opts['--name']}\n"
+    if args[:2] == ["issue", "close"]:
+        pos, opts = _opts(args[2:])
+        issue = repo_of(opts["--repo"])["issues"][pos[0]]
+        issue.update(state="CLOSED", stateReason=opts.get("--reason", "completed").upper(),
+                     comments=issue.get("comments", []) + [opts.get("--comment", "")])
+        return ""
+    if args[:1] == ["pr"]:
+        return pr_command(state, args[1:], repo_of)
     if args[:1] == ["api"]:
         return api(state, args[1:], repo_of)
     raise Fail(f"fake gh: unexpected command: gh {' '.join(args)}", 99)
+
+
+def pr_command(state, args, repo_of):
+    pos, opts = _opts(args[1:])
+    r = repo_of(opts["--repo"])
+    if args[0] == "create":
+        number = r["next"]
+        r["next"] += 1
+        r["prs"][str(number)] = {"number": number, "head": opts["--head"], "base": opts["--base"], "title": opts["--title"],
+                                 "body": pathlib.Path(opts["--body-file"]).read_text(), "draft": "--draft" in args,
+                                 "state": "OPEN", "checks": None, "threads": []}
+        return f"https://github.com/{opts['--repo']}/pull/{number}\n"
+    pr = r["prs"].get(pos[0]) if pos else None
+    if pr is None:
+        raise Fail(f"no pull requests found for {pos[:1]}")
+    if args[0] == "edit":
+        pr["body"] = pathlib.Path(opts["--body-file"]).read_text()
+        return f"https://github.com/{opts['--repo']}/pull/{pos[0]}\n"
+    if args[0] == "ready":
+        pr["draft"] = False
+        return ""
+    if args[0] == "checks":
+        if pr["checks"] is None:
+            raise Fail(f"no checks reported on the '{pr['head']}' branch")
+        out = "".join(f"{c['name']}\t{c['state']}\t1m\t{c.get('url', '')}\n" for c in pr["checks"])
+        states = {c["state"] for c in pr["checks"]}
+        return (out, 1) if "fail" in states else (out, 8) if "pending" in states else out
+    if args[0] == "merge":
+        if "--squash" not in args:
+            raise Fail("fake gh: pickups squash-merge", 99)
+        pr.update(state="MERGED", merged_with=[a for a in args if a.startswith("--")])
+        return ""
+    raise Fail(f"fake gh: unexpected command: gh pr {' '.join(args)}", 99)
 
 
 def api(state, args, repo_of):
@@ -257,7 +325,25 @@ def api(state, args, repo_of):
 
 def graphql(state, opts, repo_of):
     fields = dict(f.split("=", 1) for f in opts.get("-F", []))
-    query = dict(f.split("=", 1) for f in opts.get("-f", []))["query"]
+    strings = dict(f.split("=", 1) for f in opts.get("-f", []))
+    query = strings["query"]
+    if query.lstrip().startswith("mutation"):
+        for r in state["repos"].values():
+            for pr in r["prs"].values():
+                for t in pr["threads"]:
+                    if t["id"] == fields["thread"]:
+                        if "addPullRequestReviewThreadReply" in query:
+                            t["comments"].append({"author": state["user"], "body": strings["body"]})
+                        else:
+                            t["isResolved"] = True
+                        return json.dumps({"data": {}})
+        raise Fail(f"Could not resolve to a node with the global id of '{fields['thread']}'")
+    if "pullRequest(number:" in query:
+        pr = repo_of(f"{fields['owner']}/{fields['name']}")["prs"][fields["number"]]
+        nodes = [{"id": t["id"], "isResolved": t["isResolved"], "path": t.get("path"), "line": t.get("line"),
+                  "comments": {"nodes": [{"author": {"login": c["author"]}, "body": c["body"]} for c in t["comments"]]}}
+                 for t in pr["threads"]]
+        return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}})
     name = f"{fields['owner']}/{fields['name']}"
     if name not in state["repos"]:
         return json.dumps({"data": {"repository": None},

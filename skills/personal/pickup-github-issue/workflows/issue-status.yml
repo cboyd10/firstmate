@@ -1,0 +1,41 @@
+# issue-status: mirrors a pickup's progress onto its issue as labels, for
+# people reading the issue list (006 D26.6, 007 D9). A pickup never sets
+# labels; its status lives in GitHub's own links. Installed by
+# pickup-github-issue's install_issue_status; commit it yourself.
+#   branch issue-N created  -> in-progress
+#   its pull request ready  -> in-review (in-progress removed)
+#   its pull request merged -> both removed
+name: issue-status
+on:
+  create:
+  pull_request:
+    types: [ready_for_review, closed]
+permissions:
+  issues: write
+  pull-requests: read
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          MERGED: ${{ github.event.pull_request.merged }}
+          REF_TYPE: ${{ github.event.ref_type }}
+          REF: ${{ github.event_name == 'create' && github.event.ref || github.event.pull_request.head.ref }}
+        run: |
+          case "$REF" in issue-[0-9]*) ;; *) exit 0 ;; esac
+          n="${REF#issue-}"; n="${n%%[!0-9]*}"
+          gh label create in-progress --color 1d76db --description "A pickup is working on it" --force
+          gh label create in-review --color 5319e7 --description "Its pull request is ready for review" --force
+          if [ "$EVENT" = create ]; then
+            [ "$REF_TYPE" = branch ] || exit 0
+            gh issue edit "$n" --add-label in-progress
+          elif [ "$ACTION" = ready_for_review ]; then
+            gh issue edit "$n" --remove-label in-progress --add-label in-review
+          elif [ "$MERGED" = true ]; then
+            gh issue edit "$n" --remove-label in-progress --remove-label in-review
+          fi

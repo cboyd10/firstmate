@@ -23,6 +23,9 @@ says. Scripts check every file below and refuse to go on until it's valid.
 | `round-N/findings.json` | reviewer | the round's findings |
 | `round-N/routing.json` | main session | routing, causes, and the user's answers |
 
+A connector may keep files of its own in the record; its SKILL.md names
+them.
+
 `LOC` below is `{"file": "path", "line": 12, "end": 20, "label": "…"}`;
 `end` and `label` are optional. Paths are relative to the worktree.
 
@@ -54,7 +57,10 @@ its folder by name from the skills root. `stage` is one of `approach`,
 the stage is waiting, else null. `cycle_start` is the round at the last
 claimed-done (0 before one); the round cap counts from it. `abandoned` is
 `{"reason", "cause", "round"}`; round 0 with cause `issue-gap` is an intake
-refusal.
+refusal. `base_red_accepted`, `stale_accepted`, and `blockers_accepted`
+turn true when the user answers that waiting with a `choice` to go on; the
+script that checks it then skips the check. `last_verify` holds the last
+passing `pickup_check`'s verify results (`name`, `ok`, `seconds`).
 
 ## waiting.json
 
@@ -66,10 +72,13 @@ Scripts write it with the questions; the main session writes only
      "resume_to": "approach|implementing|round-N|claimed-done",
      "questions": [{"id": "W1", "text": "…", "recommended": "…", "source": "F3|intake|implementer|cap",
                     "answer": null, "kind": "choice|revision|scope",
-                    "resolution": "fix|accepted|review-error (from a finding)", "resolution_note": "…"}],
+                    "resolution": "fix|accepted|review-error (from a finding)", "resolution_note": "…",
+                    "flag": "optional: this question's planning rule, as below"}],
      "flag": {"rule": "~/.agents/skills/<planning skill>/<FILE>.md#<section>", "why": "…"}}
 
-- `flag` is null unless the connector's `stops` slot writes flags.
+- `flag` is null unless the connector's `stops` slot writes flags. A
+  question from a flagged routing entry carries that entry's `flag`; the
+  waiting's own `flag` is the first of them, or the intake's.
 - `pickup_status --resume` refuses while any question lacks an answer and
   kind, while a `scope` answer stands, while a finding's question lacks its
   resolution, and while a `revision` answer has no linted REVISION.
@@ -180,13 +189,23 @@ The main session writes it; one entry per open finding, except one the user clos
     {"F1": {"route": "fix", "cause": "rule-miss", "cause_note": "…", "instruction": "optional"},
      "F2": {"route": "user", "rule": "1|2|3|4|5|6|stuck|cap", "cause": "issue-gap",
             "cause_note": "…", "question": "…", "recommended": "…", "answer": "…",
-            "resolution": "fix|accepted|review-error", "resolution_note": "…"}}
+            "resolution": "fix|accepted|review-error", "resolution_note": "…",
+            "flag": {"rule": "~/.agents/skills/<skill>/<FILE>.md#<heading>", "why": "…"}},
+     "F3": {"route": "choice", "rule": "1|2|3|4|5|6", "cause": "issue-gap", "cause_note": "…",
+            "choice": "…", "cite": "file:line, #41 · section, or an ADR",
+            "resolution": "fix|accepted|review-error", "resolution_note": "…", "instruction": "fix only"},
+     "F4": {"route": "proceed", "rule": "5", "cause": "deviation", "cause_note": "…",
+            "choice": "…", "cite": "…", "instruction": "…"}}
 
 - `cause`: `issue-gap`, `deviation`, `rule-miss`, or `regression`.
-  `review-error` only with the user's `answer`.
-- `route: fix` is refused for a finding that already had a fix attempt
-  (rule `stuck`) and for any finding in the third round since the last
-  claimed-done (rule `cap`).
+  `review-error` only with the user's `answer`, or a `choice` resolved
+  `review-error`.
+- Each `user`, `choice`, or `proceed` entry's rule does that in the
+  connector's `stops` slot. A `user` entry on rules 1-6 needs `flag` when
+  the slot writes flags; the rule is a real file and heading.
+- A fix (`fix`, `proceed`, or a `choice` resolved `fix`) is refused for a
+  finding that already had a fix attempt (rule `stuck`) and for any
+  finding in the third round since the last claimed-done (rule `cap`).
 - A `user` entry with no resolution sends the pickup to waiting: its
   `question` and `recommended` become a waiting.json question. Write the
   answer there; `pickup_round` copies it back here.

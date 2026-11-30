@@ -51,9 +51,8 @@ def main():
             gaps.append(f"{rec.name} · intake: {abandoned.get('reason', '')}")
             counts["issue-gap"] += 1
         waits = (pl.load(rec / "waited.json", []) or []) + [pl.load(rec / "waiting.json")]
-        for w in waits:
-            if w and w.get("flag"):
-                flags.append(f"{rec.name} · {w['reason']} · {w['flag']['rule']}: {w['flag']['why']}")
+        for w in filter(None, waits):
+            flags += [f"{rec.name} · {w['reason']} · {f['rule']}: {f['why']}" for f in pl.flags_of(w)]
         for n in range(1, state.get("round", 0) + 1):
             findings, routing = pl.round_files(rec, n)
             if not findings:

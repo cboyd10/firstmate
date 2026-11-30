@@ -15,8 +15,10 @@ Usage:
                                        resumes to the current stage
   pickup_status ID --revision FILE     lint a REVISION with the connector's
                                        revise lint and keep it in revision/
-  pickup_status ID --feedback TEXT...  at claimed-done: the user's feedback as
-                                       round-{N+1}/feedback.json items, routed fix
+  pickup_status ID --feedback [TEXT...]
+                                       at claimed-done: the user's feedback, plus
+                                       what the connector's feedback slot reads,
+                                       as round-{N+1}/feedback.json items, routed fix
   pickup_status ID --signoff           at claimed-done, on the user's explicit
                                        sign-off: stage signed-off
   pickup_status ID --abandon WHY       on the user's word, from any stage
@@ -62,7 +64,9 @@ def round_summary(n, findings, routing, closed):
 
 def commits_line(state):
     wt = pathlib.Path(state.get("worktree") or "")
-    if not state.get("worktree") or not wt.is_dir() or not state["base"].get("commit"):
+    if not state.get("worktree"):
+        return "no worktree"
+    if not wt.is_dir() or not state["base"].get("commit"):
         return "worktree missing"
     count = pl.git(wt, "rev-list", "--count", f"{state['base']['commit']}..HEAD").stdout.strip()
     return "nothing committed" if count == "0" else f"{count} commit(s) on the branch"
@@ -76,8 +80,9 @@ def report(rec, state):
         head += f" ({w['reason']}{', after round ' + str(state['round']) if w['reason'] == 'cap' else ''})"
     if state["stage"] == "abandoned" and state.get("abandoned"):
         head += f" ({state['abandoned']['reason']})"
-    lines = [f"{head} · worktree {state['worktree']} · branch {state['branch']} · base {base['ref']} "
-             f"{(base.get('commit') or '')[:12]}"]
+    where = (f"worktree {state['worktree']} · branch {state['branch']} · base {base['ref']} {(base.get('commit') or '')[:12]}"
+             if state.get("worktree") else "no worktree (assisted run)")
+    lines = [f"{head} · {where}"]
     trace = pl.load(rec / "trace.json", {}) or {}
     adr = sum(1 for c in trace.get("choices", []) if c.get("adr_candidate"))
     last_clean = None
@@ -90,8 +95,8 @@ def report(rec, state):
                              for f in pl.live_findings(findings, routing or {}, closed))
     if state["stage"] == "waiting":
         body = pl.load(rec / "waiting.json", {}) or {}
-        if body.get("flag"):
-            lines.append(f"planning rule: {body['flag']['rule']}: {body['flag']['why']}")
+        for flag in pl.flags_of(body):
+            lines.append(f"planning rule: {flag['rule']}: {flag['why']}")
         for q in body.get("questions", []):
             answer = f" · answered ({q['kind']})" if q.get("answer") else ""
             lines.append(f"{q['id']} ({q['source']}): {q['text']}{answer}")
@@ -107,7 +112,7 @@ def no_record(given):
     matches = []
     for path in pl.pickup_connector.every():
         c = pl.pickup_connector.Connector(path.parent)
-        if c.id_re.fullmatch(given) or c.id_re.fullmatch(given.upper()):
+        if c.canonical(given) or c.id_re.fullmatch(given.upper()):
             matches.append(c)
     for c in matches:
         print(f"next: intake, /{c.name} {given} ({c.file_line('intake')})")
@@ -145,8 +150,8 @@ def resume(rec, state):
     (rec / "waiting.json").unlink()
     pl.render_section(rec, "waiting", pl.waiting_section(body, resumed=True))
     to = body["resume_to"]
-    if body["reason"] == "base-red" and any(q["kind"] == "choice" for q in body["questions"]):
-        state["base_red_accepted"] = True
+    if body["reason"] in ("base-red", "stale", "blockers") and any(q["kind"] == "choice" for q in body["questions"]):
+        state[f"{body['reason'].replace('-', '_')}_accepted"] = True
     if body["reason"] == "cap":
         state["cycle_start"] = state["round"]
     if body["reason"] in ("findings", "cap"):
@@ -188,9 +193,7 @@ def revision(rec, state, given):
 
 def feedback(rec, state, texts):
     pl.need_stage(state, "claimed-done")
-    n = state["round"] + 1
-    items = [{"id": f"U{i}", "source": "user", "text": t, "thread_id": None, "path": None, "line": None}
-             for i, t in enumerate(texts, 1)]
+    items = [{"text": t, "source": "user"} for t in texts]
     ctx = pl.context(state)
     if "run" in ctx.connector.slots.get("feedback", {}):
         done = subprocess.run(ctx.connector.command(ctx.connector.slots["feedback"]["run"], id=state["key"], record=rec,
@@ -200,14 +203,11 @@ def feedback(rec, state, texts):
         for line in done.stdout.splitlines():
             if line.strip():
                 item = json.loads(line)
-                items.append({**item, "id": f"U{len(items) + 1}", "source": item.get("source", "thread")})
+                items.append({**item, "source": item.get("source", "thread")})
     if not items:
         raise pl.Stop("Give at least one feedback item.", 2)
-    pl.round_dir(rec, n).mkdir(exist_ok=True)
-    pl.firstmate_http.write_json(pl.round_dir(rec, n) / "feedback.json", {"items": items})
-    state["cycle_start"] = state["round"]
-    pl.advance(rec, state, "implementing", "pickup_status --feedback")
-    print(f"{state['key']} · {pl.plural(len(items), 'feedback item')} for round {n} · stage implementing")
+    items = pl.add_feedback(rec, state, items, "pickup_status --feedback")
+    print(f"{state['key']} · {pl.plural(len(items), 'feedback item')} for round {state['round'] + 1} · stage implementing")
     print(f"next: send the implementer the fix list: {', '.join(i['id'] for i in items)} (LOOP.md 7)")
 
 
@@ -252,13 +252,13 @@ def main():
     group.add_argument("--resume", action="store_true")
     group.add_argument("--wait", nargs="+")
     group.add_argument("--revision")
-    group.add_argument("--feedback", nargs="+")
+    group.add_argument("--feedback", nargs="*")
     group.add_argument("--signoff", action="store_true")
     group.add_argument("--abandon")
     a = ap.parse_args()
     key, rec = pl.find_record(a.id)
     if rec is None:
-        if any((a.resume, a.wait, a.revision, a.feedback, a.signoff, a.abandon)):
+        if any((a.resume, a.wait, a.revision, a.feedback is not None, a.signoff, a.abandon)):
             raise pl.Stop(f"No pickup record for {a.id}.", 2)
         no_record(a.id)
         return
@@ -269,7 +269,7 @@ def main():
         return wait_from_main(rec, state, a.wait)
     if a.revision:
         return revision(rec, state, a.revision)
-    if a.feedback:
+    if a.feedback is not None:
         return feedback(rec, state, a.feedback)
     if a.abandon:
         return abandon(rec, state, a.abandon)

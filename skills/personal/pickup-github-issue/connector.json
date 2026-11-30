@@ -1,0 +1,31 @@
+{
+  "contract": 1,
+  "loop": "pickup-loop",
+  "name": "pickup-github-issue",
+  "tracker": "GitHub",
+  "slots": {
+    "id":          {"value": {"pattern": "issue-[0-9]+", "example": "issue-41",
+                              "alias": {"pattern": "(?:[\\w.-]+/[\\w.-]+)?#?([0-9]+)", "id": "issue-\\1", "example": "owner/repo#41"},
+                              "record": "{repo}-{id}", "branch": "{id}"}},
+    "intake":      {"run": "gh_pickup_start {id}", "file": "SKILL.md#Intake"},
+    "scope":       {"file": "~/.agents/skills/github-formats/REVIEW-SCOPE.md",
+                    "value": {"module": "~/.agents/skills/github-formats/scripts/gh_review_scope.py",
+                              "rulesets": ["shared-ruleset", "personal-ruleset"]}},
+    "approach":    {"value": "script", "run": "gh_pickup_start {id}"},
+    "branch":      {"file": "SKILL.md#Branch"},
+    "stops":       {"file": "SKILL.md#Stops",
+                    "value": {"rules": {"1": "waiting", "2": "waiting", "3": "choice", "4": "choice",
+                                        "5": "proceed", "6": "choice", "stuck": "waiting", "cap": "waiting"},
+                              "flag": true}},
+    "finish":      {"file": "SKILL.md#Finish"},
+    "feedback":    {"run": "gh_pickup_pr {id} threads"},
+    "signoff":     {"file": "SKILL.md#Sign-off"},
+    "revise":      {"file": "SKILL.md#Revise",
+                    "value": {"format": "~/.agents/skills/github-formats/SKILL.md",
+                              "write": "~/.agents/skills/plan-github-issues/WRITE.md",
+                              "content": "~/.agents/skills/issue-content/CONTENT.md",
+                              "lint": "~/.agents/skills/plan-github-issues/scripts/gh_lint --file {file}"}},
+    "base_verify": {"value": "intake"},
+    "hitl":        {"file": "SKILL.md#Assisted run"}
+  }
+}

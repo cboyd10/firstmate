@@ -192,9 +192,14 @@ def validate_findings(f, errs, *, round_no, tree, criteria, previous_ids, corpus
         need(errs, file, p, c, "text", str)
 
 
+ROUTES = ("fix", "user", "choice", "proceed")
+
+
 def validate_routing(routing, errs, *, findings, round_no, fix_attempts, closed=(), file="routing.json"):
     """One round's routing.json against its findings: one entry per open finding, a cause on each,
-    the six-rule route, and the user's resolution. Refuses `fix` past a fix attempt or in round 3.
+    the six-rule route, and the user's resolution. Refuses a fix past a fix attempt or in round 3.
+    `choice` (the main session settled it by the connector's pick order) and `proceed` (rule 5: a fix by
+    the pick order) carry the choice and its citation; a `proceed`, or a `choice` resolved `fix`, is a fix.
     closed: IDs the user already resolved accepted or review-error in an earlier round; they need no entry."""
     if not isinstance(routing, dict):
         errs.add(file, "", "expected a JSON object keyed by finding ID")
@@ -208,15 +213,26 @@ def validate_routing(routing, errs, *, findings, round_no, fix_attempts, closed=
         if fid not in open_ids:
             errs.add(file, p, "not an open finding in findings.json")
             continue
-        route = need(errs, file, p, r, "route", str, choices=["fix", "user"])
+        route = need(errs, file, p, r, "route", str, choices=list(ROUTES))
         cause = need(errs, file, p, r, "cause", str, choices=list(CAUSES) + ["review-error"])
         need(errs, file, p, r, "cause_note", str)
-        if route == "fix":
+        resolution = None
+        if route in ("choice", "proceed"):
+            rule = need(errs, file, p, r, "rule", str, choices=[u for u in USER_RULES if u not in ("stuck", "cap")])
+            if route == "proceed" and rule not in (None, "5"):
+                errs.add(file, f"{p}.rule", "proceed is rule 5's route (several noticeable fixes)")
+            need(errs, file, p, r, "choice", str)
+            need(errs, file, p, r, "cite", str)
+        if route == "choice":
+            resolution = need(errs, file, p, r, "resolution", str, choices=list(RESOLUTIONS))
+            if resolution in ("accepted", "review-error"):
+                need(errs, file, p, r, "resolution_note", str)
+        if route in ("fix", "proceed") or resolution == "fix":
             if fix_attempts.get(fid, 0) >= 1:
                 errs.add(file, f"{p}.route", "already had its fix attempt; route it to the user with rule stuck")
             if round_no >= 3:
                 errs.add(file, f"{p}.route", "round 3 makes no more fixes; route it to the user with rule cap")
-            need(errs, file, p, r, "instruction", str, required=False)
+            need(errs, file, p, r, "instruction", str, required=route == "proceed")
         elif route == "user":
             need(errs, file, p, r, "rule", str, choices=list(USER_RULES))
             need(errs, file, p, r, "question", str, required=False)
@@ -226,10 +242,15 @@ def validate_routing(routing, errs, *, findings, round_no, fix_attempts, closed=
                 errs.add(file, p, "a resolution needs the user's answer")
             if resolution in ("accepted", "review-error"):
                 need(errs, file, p, r, "resolution_note", str)
-            if (cause == "review-error") != (resolution == "review-error"):
-                errs.add(file, f"{p}.cause", "review-error is the cause exactly when the user's resolution is review-error")
-        if cause == "review-error" and route != "user":
-            errs.add(file, f"{p}.cause", "only the user's answer sets review-error")
+        if route in ("user", "choice") and (cause == "review-error") != (resolution == "review-error"):
+            errs.add(file, f"{p}.cause", "review-error is the cause exactly when the resolution is review-error")
+        if cause == "review-error" and route not in ("user", "choice"):
+            errs.add(file, f"{p}.cause", "only the user's answer, or a cited choice, sets review-error")
+
+
+def is_fix(entry):
+    """A routing entry that sends its finding to the implementer."""
+    return entry["route"] in ("fix", "proceed") or entry.get("resolution") == "fix"
 
 
 def routing_outcome(routing, findings, round_no, closed=()):
@@ -239,7 +260,7 @@ def routing_outcome(routing, findings, round_no, closed=()):
     entries = [routing[fid] for fid in open_ids]
     if any(e["route"] == "user" and not e.get("resolution") for e in entries):
         return "needs-input"
-    fixes = [e for e in entries if e["route"] == "fix" or e.get("resolution") == "fix"]
+    fixes = [e for e in entries if is_fix(e)]
     if not fixes:
         return "done"
     return "stopped" if round_no >= 3 else "implementing"

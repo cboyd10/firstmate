@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""
+gh_pickup_pr: the GitHub pickup's branch, pull request, and issue writes.
+The pull request body is rebuilt from the record every time (D9).
+
+Usage:
+  gh_pickup_pr ID push        after each green pickup_check: commit the worktree
+                              (`issue-N: implementation`, `issue-N: round 1
+                              fixes`), push, open the draft pull request on the
+                              first push, rebuild its body
+  gh_pickup_pr ID body        rebuild the pull request body (after a waiting,
+                              or to see it: printed when there's no pull request)
+  gh_pickup_pr ID ready       at claimed-done: watch the checks; a failure becomes
+                              feedback (source ci) and the stage implementing;
+                              green marks the pull request ready for review
+  gh_pickup_pr ID threads     the pull request's unresolved review threads, one
+                              JSON feedback item per line (the feedback slot)
+  gh_pickup_pr ID reply       at claimed-done: reply on each review thread a
+                              feedback round fixed, with the pushed sha, and
+                              resolve it
+  gh_pickup_pr ID revise WHY  apply the linted REVISION (revision/issue.md) to
+                              the issue's title and body; listed under "Issue
+                              revised"
+  gh_pickup_pr ID merge       after sign-off: squash-merge once the checks pass,
+                              delete the branch, remove the worktree
+  gh_pickup_pr ID close       after an assisted run's sign-off: close the issue
+                              as completed with what was checked
+                              (checks/hitl.json)
+
+Exit codes: 0 done; 1 a gh or git failure, or failing checks; 2 refused.
+"""
+
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gh_pickup_lib as gl  # noqa: E402
+
+pl, scope, gh_tables = gl.pl, gl.scope, gl.gh_tables
+HITL_STATUSES = ("checked", "you confirm")
+
+
+def body_file(rec, state):
+    path = rec / "pr-body.md"
+    path.write_text(gl.body(rec, state))
+    return path
+
+
+def update_body(rec, state, info):
+    if info.get("number"):
+        gl.gh("pr", "edit", str(info["number"]), "--repo", state["github"], "--body-file", str(body_file(rec, state)),
+              cwd=rec)
+
+
+def message(rec, state):
+    n = state["round"]
+    if n <= 1:
+        return f"{state['key']}: implementation"
+    if (pl.round_dir(rec, n) / "feedback.json").exists():
+        return f"{state['key']}: feedback fixes"
+    return f"{state['key']}: round {n - 1} fixes"
+
+
+def push(rec, state):
+    pl.need_stage(state, "round-N")
+    wt = pathlib.Path(state["worktree"])
+    info = gl.pr_info(rec)
+    if not info.get("linked"):
+        raise pl.Stop(f"{state['key']}'s branch isn't linked to the issue; run gh_pickup_start {state['key']}.", 2)
+    pl.git(wt, "add", "-A", check=True)
+    if pl.git(wt, "diff", "--cached", "--quiet").returncode != 0:
+        pl.git(wt, "commit", "-q", "-m", message(rec, state), check=True)
+    sha = pl.git(wt, "rev-parse", "HEAD", check=True).stdout.strip()
+    pl.git(wt, "push", "-q", "-u", "origin", state["branch"], check=True)
+    info["pushed"] = sha
+    if not info.get("number"):
+        url = gl.gh("pr", "create", "--repo", state["github"], "--draft", "--title", pl.issue(rec)["title"],
+                    "--body-file", str(body_file(rec, state)), "--base", info["base"], "--head", state["branch"],
+                    cwd=rec).strip().splitlines()[-1]
+        info.update(url=url, number=int(url.rstrip("/").rsplit("/", 1)[-1]))
+        print(f"{state['key']}: pushed {sha[:12]} · draft pull request #{info['number']} opened: {url}")
+    else:
+        update_body(rec, state, info)
+        print(f"{state['key']}: pushed {sha[:12]} · pull request #{info['number']} body rebuilt")
+    gl.save_pr(rec, info)
+    print(f"next: review round {state['round']} (LOOP.md 4)")
+
+
+def body(rec, state):
+    info = gl.pr_info(rec)
+    if info.get("number"):
+        update_body(rec, state, info)
+        print(f"{state['key']}: pull request #{info['number']} body rebuilt")
+    else:
+        sys.stdout.write(gl.body(rec, state))
+
+
+def checks(rec, state, number, watch):
+    """(state, failing lines): state is pass, fail, pending, or none."""
+    args = ["gh", "pr", "checks", str(number), "--repo", state["github"]] + (["--watch"] if watch else [])
+    done = subprocess.run(args, capture_output=True, text=True, cwd=rec)
+    text = (done.stdout + done.stderr).strip()
+    if "no checks reported" in text:
+        return "none", []
+    rows = [line.split("\t") for line in done.stdout.splitlines() if "\t" in line]
+    failing = [r for r in rows if len(r) > 1 and r[1] == "fail"]
+    if failing:
+        return "fail", [f"{r[0]}: {r[3] if len(r) > 3 else ''}".strip() for r in failing]
+    if any(len(r) > 1 and r[1] == "pending" for r in rows):
+        return "pending", []
+    if done.returncode != 0 and not rows:
+        raise pl.Stop(f"gh pr checks failed: {text.splitlines()[-1] if text else done.returncode}", 1)
+    return "pass", []
+
+
+def ready(rec, state):
+    pl.need_stage(state, "claimed-done")
+    wt = pathlib.Path(state["worktree"])
+    info = gl.pr_info(rec)
+    if not info.get("number"):
+        raise pl.Stop(f"{state['key']} has no pull request yet; run gh_pickup_pr {state['key']} push.", 2)
+    if pl.git(wt, "status", "--porcelain").stdout.strip() or \
+            pl.git(wt, "rev-parse", "HEAD").stdout.strip() != info.get("pushed"):
+        raise pl.Stop(f"{state['key']}'s worktree has changes that aren't pushed; that's a pickup_check and push "
+                      "away, never a finish.", 2)
+    eye = gh_tables.issue_sections.bullets(gh_tables.parse(pl.issue(rec)["body"]).section("Review by eye"))
+    reached = {e.get("bullet") for e in (pl.load(rec / "review-by-eye.json", []) or []) if e.get("reach")}
+    missing = [b for b in eye if b not in reached]
+    if missing:
+        raise pl.Stop(f"Write {rec / 'review-by-eye.json'} first: how to reach each Review by eye bullet "
+                      f"([{{\"bullet\", \"reach\"}}]); missing: {'; '.join(missing)}", 2)
+    update_body(rec, state, info)
+    result, failing = checks(rec, state, info["number"], watch=True)
+    if result == "fail":
+        items = pl.add_feedback(rec, state, [{"text": f"CI check failed: {f}", "source": "ci"} for f in failing],
+                                "gh_pickup_pr ready")
+        print(f"{state['key']}: checks failed on #{info['number']}:")
+        for f in failing:
+            print(f"  {f}")
+        print(f"stage implementing · next: send the implementer the fix list: {', '.join(i['id'] for i in items)} "
+              f"(LOOP.md 7)")
+        sys.exit(1)
+    gl.gh("pr", "ready", str(info["number"]), "--repo", state["github"], cwd=rec)
+    print(f"{state['key']}: checks {'green' if result == 'pass' else result} · pull request #{info['number']} ready "
+          f"for review: {info['url']}")
+    print(f"next: pickup_status {state['key']} for the report (LOOP.md 8)")
+
+
+THREADS = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) { nodes { id isResolved path line
+        comments(first: 20) { nodes { author { login } body } } } }
+    }
+  }
+}"""
+
+
+def threads(rec, state):
+    info = gl.pr_info(rec)
+    if not info.get("number"):
+        return
+    owner, name = state["github"].split("/", 1)
+    data = gl.gh("api", "graphql", "-f", f"query={THREADS}", "-F", f"owner={owner}", "-F", f"name={name}",
+                 "-F", f"number={info['number']}", cwd=rec, json_out=True)
+    nodes = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    for t in nodes:
+        if t["isResolved"]:
+            continue
+        comments = t["comments"]["nodes"]
+        text = " / ".join(f"{(c.get('author') or {}).get('login', '')}: {c['body'].strip()}" for c in comments)
+        print(json.dumps({"source": "thread", "text": text, "thread_id": t["id"], "path": t.get("path"),
+                          "line": t.get("line")}))
+
+
+REPLY = "mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }"
+RESOLVE = "mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }"
+
+
+def reply(rec, state):
+    pl.need_stage(state, "claimed-done")
+    info = gl.pr_info(rec)
+    done = set(info.get("replied", []))
+    items = []
+    for n in range(1, state["round"] + 1):
+        items += [i for i in (pl.load(pl.round_dir(rec, n) / "feedback.json", {}) or {}).get("items", [])
+                  if i.get("thread_id") and i["thread_id"] not in done]
+    for i in items:
+        gl.gh("api", "graphql", "-f", f"query={REPLY}", "-F", f"thread={i['thread_id']}",
+              "-f", f"body=Fixed in {info['pushed']} ({i['id']}).", cwd=rec)
+        gl.gh("api", "graphql", "-f", f"query={RESOLVE}", "-F", f"thread={i['thread_id']}", cwd=rec)
+        done.add(i["thread_id"])
+    info["replied"] = sorted(done)
+    gl.save_pr(rec, info)
+    print(f"{state['key']}: replied to and resolved {pl.plural(len(items), 'review thread')}")
+
+
+def revise(rec, state, why):
+    lint = rec / "revision" / "lint.txt"
+    if "Issue OK" not in (lint.read_text() if lint.exists() else ""):
+        raise pl.Stop(f"No linted REVISION: pickup_status {state['key']} --revision FILE first.", 2)
+    parsed = gh_tables.parse((rec / "revision" / "issue.md").read_text())
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
+        fh.write(parsed.posted_body())
+    gl.gh("issue", "edit", str(state["number"]), "--repo", state["github"], "--title", parsed.title,
+          "--body-file", fh.name, cwd=rec)
+    pathlib.Path(fh.name).unlink()
+    issue = gl.read_issues(state["github"], [state["number"]], rec)[state["number"]]
+    pl.firstmate_http.write_json(rec / "issue.json", issue)
+    pl.firstmate_http.write_json(rec / "criteria.json", scope.extract_criteria(issue, state["key"]))
+    info = gl.pr_info(rec)
+    info.setdefault("revised", []).append({"at": pl.firstmate_http.now(), "why": why})
+    gl.save_pr(rec, info)
+    update_body(rec, state, info)
+    print(f"{state['key']}: issue #{state['number']} revised ({why})")
+
+
+def merge(rec, state):
+    pl.need_stage(state, "signed-off")
+    info = gl.pr_info(rec)
+    if not info.get("number"):
+        raise pl.Stop(f"{state['key']} has no pull request to merge.", 2)
+    result, failing = checks(rec, state, info["number"], watch=False)
+    if result in ("fail", "pending"):
+        raise pl.Stop(f"Not merged: checks {result}" + (f" ({'; '.join(failing)})" if failing else ""), 1)
+    # From the record folder, outside the repo, so gh deletes only the remote branch; the worktree goes next.
+    gl.gh("pr", "merge", str(info["number"]), "--repo", state["github"], "--squash", "--delete-branch", cwd=rec)
+    main_tree = state["repo"]
+    pl.git(main_tree, "worktree", "remove", "--force", state["worktree"])
+    pl.git(main_tree, "branch", "-D", state["branch"])
+    print(f"{state['key']}: pull request #{info['number']} squash-merged; branch deleted; worktree "
+          f"{state['worktree']} removed")
+
+
+def close(rec, state):
+    pl.need_stage(state, "signed-off")
+    if state.get("kind") != "hitl":
+        raise pl.Stop("close is for an assisted (hitl) run; an afk pickup merges.", 2)
+    checked = pl.load(rec / "checks" / "hitl.json", {}) or {}
+    errs = [f"{r['id']}: needs status ({' or '.join(HITL_STATUSES)}) and how" for r in pl.criteria(rec)["rows"]
+            if checked.get(r["id"], {}).get("status") not in HITL_STATUSES or not checked.get(r["id"], {}).get("how")]
+    if errs:
+        raise pl.Stop(f"Write {rec / 'checks' / 'hitl.json'} first:\n  " + "\n  ".join(errs), 2)
+    lines = ["Done with an assisted pickup. Checked:", ""]
+    lines += [f"- {cid} ({c['status']}): {c['how']}" for cid, c in checked.items()]
+    gl.gh("issue", "close", str(state["number"]), "--repo", state["github"], "--reason", "completed",
+          "--comment", "\n".join(lines), cwd=rec)
+    print(f"{state['key']}: issue #{state['number']} closed as completed")
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    args = sys.argv[1:]
+    if len(args) < 2 or args[1] not in ("push", "body", "ready", "threads", "reply", "revise", "merge", "close"):
+        sys.exit("Usage: gh_pickup_pr ID push|body|ready|threads|reply|revise WHY|merge|close")
+    key, rec = pl.need_record(args[0])
+    state = pl.load_state(rec)
+    if args[1] == "revise":
+        if len(args) < 3:
+            sys.exit("Usage: gh_pickup_pr ID revise WHY")
+        return revise(rec, state, " ".join(args[2:]))
+    {"push": push, "body": body, "ready": ready, "threads": threads, "reply": reply, "merge": merge,
+     "close": close}[args[1]](rec, state)
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""
+gh_pickup_start: intake for one GitHub pickup, and its APPROACH by script
+(D10). Run inside a checkout of the issue's repo.
+
+Usage:
+  gh_pickup_start ID      ID is 41, #41, issue-41, or owner/repo#41
+
+In order, stopping at the first that fails:
+  1. Fetch the issue (gh api graphql) and parse it (github-formats).
+  2. Refuse, with no record: closed; labeled on-hold; no Autonomy; or an afk
+     issue missing Files to change, Test seams, or Verify. A hitl issue gets
+     the assisted run instead: a record with no worktree, waiting (hitl).
+  3. The base from Blocked by: none or all closed as completed, the default
+     branch; exactly one open blocker in this repo with one open pull
+     request, that pull request's branch. Anything else waits (blockers),
+     flagging the breakdown rule.
+  4. A local worktree on local branch issue-N at the base.
+  5. Stale preflight: every Read first path and #symbol exists; every edit
+     and delete row's file exists and no add row's file does. Stale waits
+     (stale), proposing a REVISION. Files changed since Planned against are
+     noted in PICKUP.md.
+  6. Base verify: the Verify commands on the untouched base
+     (checks/base-1.log). Red waits (base-red).
+  7. approach.json from the issue's sections.
+  8. The linked branch: gh issue develop N --name issue-N --base BASE.
+A waiting before step 8 leaves the issue unstarted on GitHub. After the
+user's answers resume the pickup to stage approach, run this again: it
+fetches the issue afresh and goes on, skipping a check the user chose to go
+on past (stale, base-red, blockers: the default branch).
+
+The record is ~/firstmate/pickups/{repo}-issue-N/ ($FIRSTMATE_HOME moves the
+root). Exit codes: 0 record made or waiting; 1 GitHub unreachable; 2
+refused. Prints a few lines and the next step.
+"""
+
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gh_pickup_lib as gl  # noqa: E402
+
+pl, scope, gh_tables = gl.pl, gl.scope, gl.gh_tables
+NEEDED = ("Files to change", "Test seams", "Verify")
+PLAN_SKILL = "plan-github-issues"
+BREAKDOWN_RULE = "~/.agents/skills/plan-github-issues/BREAKDOWN-CASES.md#Check against the cases"
+
+
+def refusal(issue, parsed):
+    if issue["state"] != "OPEN":
+        return f"#{issue['number']} is closed"
+    if "on-hold" in issue["labels"]:
+        return f"#{issue['number']} is on hold (labeled on-hold) while planning rewrites it"
+    if not parsed.autonomy:
+        return f"#{issue['number']} has no Autonomy section (afk or hitl): plan it with {PLAN_SKILL}"
+    if parsed.autonomy == "afk":
+        missing = [s for s in NEEDED if not parsed.has(s)]
+        if missing:
+            return f"#{issue['number']} is missing {', '.join(missing)}: plan it with {PLAN_SKILL}"
+    return None
+
+
+def base_for(issue, parsed, repo, cwd, accepted):
+    """(base ref, notes, problems): the default branch, or one open blocker's pull request branch (D8)."""
+    default = pl.default_base(cwd)
+    refs, bad = parsed.blocked_by()
+    problems = [f"Blocked by line isn't `- #12: what it provides`: {line}" for line in bad]
+    by_repo = {}
+    for ref, _ in refs:
+        r, n = gl.split_ref(ref, repo)
+        by_repo.setdefault(r, []).append(n)
+    found = {}
+    for r, numbers in by_repo.items():
+        for n, b in gl.read_issues(r, numbers, cwd).items():
+            found[f"{r}#{n}"] = b
+    open_ = []
+    for key, b in found.items():
+        if b is None:
+            problems.append(f"blocker {key} doesn't exist")
+        elif b["state"] != "OPEN" and b["state_reason"] not in ("COMPLETED", ""):
+            problems.append(f"blocker {key} was closed as {b['state_reason'].lower().replace('_', ' ')}")
+        elif b["state"] == "OPEN":
+            open_.append((key, b))
+    notes = [f"Blocker {k}: closed as completed" for k, b in found.items()
+             if b and b["state"] != "OPEN" and b["state_reason"] in ("COMPLETED", "")]
+    if accepted:
+        return default, notes + ["Blockers: the user chose to go on from the default branch"], []
+    if len(open_) == 1:
+        key, b = open_[0]
+        prs = [p for p in b["prs"] if p["state"] == "OPEN"]
+        if not key.startswith(f"{repo}#"):
+            problems.append(f"blocker {key} is open in another repo; a pickup stacks only on this repo's work")
+        elif len(prs) != 1:
+            problems.append(f"blocker {key} is open with {pl.plural(len(prs), 'open pull request')}; it needs exactly one "
+                            "to stack on")
+        else:
+            notes.append(f"Stacked on blocker {key}'s pull request #{prs[0]['number']} ({prs[0]['headRefName']})")
+            return f"origin/{prs[0]['headRefName']}", notes, problems
+    elif len(open_) > 1:
+        problems.append(f"{len(open_)} blockers are open ({', '.join(k for k, _ in open_)}); a pickup stacks on one at most")
+    return default, notes, problems
+
+
+def word_in(path, symbol):
+    try:
+        return re.search(rf"\b{re.escape(symbol)}\b", path.read_text(errors="replace")) is not None
+    except OSError:
+        return False
+
+
+def stale_check(parsed, wt, base_commit):
+    """(problems, notes) from Read first, Files to change, and Planned against (006 D22)."""
+    problems, listed = [], []
+    for cell in parsed.column("Read first", "Path#symbol"):
+        path, _, symbol = cell.partition("#")
+        listed.append(path)
+        if not (wt / path).is_file():
+            problems.append(f"Read first `{path}` doesn't exist")
+        elif symbol and not word_in(wt / path, symbol):
+            problems.append(f"Read first `{path}` has no `{symbol}`")
+    for row in parsed.rows("Files to change"):
+        path, change = gh_tables.plain(row.get("Path", "")), gh_tables.plain(row.get("Change", ""))
+        listed.append(path)
+        exists = (wt / path).exists()
+        if change in ("edit", "delete") and not exists:
+            problems.append(f"Files to change `{path}` ({change}) doesn't exist")
+        if change == "add" and exists:
+            problems.append(f"Files to change `{path}` (add) already exists")
+    notes = []
+    sha = parsed.planned_against
+    if sha and pl.git(wt, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0:
+        changed = set(pl.git(wt, "diff", "--name-only", sha, base_commit).stdout.split())
+        moved = [p for p in dict.fromkeys(listed) if p in changed]
+        if moved:
+            notes.append(f"Changed since Planned against {sha}: " + ", ".join(f"`{p}`" for p in moved)
+                         + f" (read `git diff {sha} {base_commit[:12]}` for them while orienting)")
+    elif sha:
+        notes.append(f"Planned against {sha} isn't in this clone; the diff since planning wasn't checked")
+    return problems, notes
+
+
+def verify_rows(parsed):
+    out = []
+    for r in parsed.rows("Verify"):
+        t = gh_tables.plain(r.get("Timeout min", ""))
+        out.append({"name": re.sub(r"[^\w.-]+", "-", gh_tables.plain(r.get("Name", ""))).strip("-") or "verify",
+                    "cmd": gh_tables.plain(r.get("Command", "")), "timeout_min": int(t) if t.isdigit() else pl.DEFAULT_TIMEOUT})
+    return out
+
+
+def paths_for(parsed):
+    """Files to change's files, widened to their folders: a file beside a listed one is a recorded choice, not a
+    stop (github-formats, The unattended contract)."""
+    out = []
+    for p in parsed.column("Files to change", "Path"):
+        folder = p.rsplit("/", 1)[0] + "/" if "/" in p else p
+        out.append(folder)
+    return list(dict.fromkeys(out))
+
+
+def approach(issue, parsed, key, base):
+    seams = [{"seam": gh_tables.plain(r.get("Test seam", "")), "criteria": scope_ids(r.get("Criteria", "")),
+              "catches": r.get("Catches", "").strip(), "misses": r.get("Misses", "").strip()}
+             for r in parsed.rows("Test seams")]
+    no_tdd = [{"criteria": scope_ids(r.get("Criteria", "")), "reason": r.get("Reason", "").strip(),
+               "check": r.get("Check", "").strip()} for r in parsed.rows("No-TDD")]
+    docs = [{"path": gh_tables.plain(r.get("Path", "")), "for": r.get("Why", "").strip()}
+            for r in parsed.rows("Files to change") if gh_tables.plain(r.get("Kind", "")) == "doc"]
+    steps = parsed.steps
+    return {"key": key, "summary": steps[:6] or [issue["title"]], "paths": paths_for(parsed),
+            "layers": scope.guide_layers(issue, key), "test_seams": seams, "no_tdd": no_tdd,
+            "verify": verify_rows(parsed), "docs": docs,
+            "out_of_scope": gh_tables.issue_sections.bullets(parsed.section("Out of scope")),
+            "steps": steps, "base": base}
+
+
+def scope_ids(text):
+    return re.findall(r"\b(?:AC|TC|TR|SS)-\d+\b", text or "")
+
+
+def wait_and_report(rec, state, reason, questions, key, flag=None, resume_to="approach"):
+    pl.wait(rec, state, reason, resume_to, questions, "gh_pickup_start", flag=flag)
+    print(f"{key} waiting ({reason}) · {pl.plural(len(questions), 'question')}")
+    for q in questions:
+        print(f"  {q['text']}")
+    print(f"next: ask them one at a time (LOOP.md 6), then pickup_status {key} --resume; then run gh_pickup_start {key} again")
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    if len(sys.argv) != 2:
+        sys.exit("Usage: gh_pickup_start ID")
+    repo, number, key = gl.parse_given(sys.argv[1])
+    rec = pl.record_for(key, create=True)
+    state = pl.load_state(rec) if (rec / "state.json").exists() else None
+    if state and state["stage"] != "approach":
+        raise pl.Stop(f"A pickup record for {key} already exists ({rec}, stage {state['stage']}). Run pickup_status {key}.", 2)
+    if state and (rec / "approach.json").exists() and gl.pr_info(rec).get("linked"):
+        print(f"{key}: approach.json is written and the branch is linked · next: pickup_approve {key}")
+        return
+
+    ctx = pl.Context(pl.pickup_connector.Connector.named(gl.CONNECTOR))
+    issue = gl.read_issues(repo, [number])[number]
+    if issue is None:
+        raise pl.Stop(f"{repo}#{number} doesn't exist.", 2)
+    parsed = gh_tables.parse(issue["body"])
+    why = refusal(issue, parsed)
+    if why:
+        if state:
+            raise pl.Stop(f"Refused: {why}. The record stays; abandon it with pickup_status {key} --abandon.", 2)
+        raise pl.Stop(f"Refused: {why}. No record made.", 2)
+
+    _, main_tree = pl.repo_info()
+    crit = scope.extract_criteria(issue, key)
+    rec.mkdir(parents=True, exist_ok=True)
+    pl.firstmate_http.write_json(rec / "issue.json", issue)
+    pl.firstmate_http.write_json(rec / "criteria.json", crit)
+    kind = parsed.autonomy
+    if state is None:
+        state = pl.new_state(key, gl.CONNECTOR, kind=kind, repo=str(main_tree), github=repo, number=number,
+                             worktree=None, branch=key, base=None, layers=[])
+        (rec / "PICKUP.md").write_text(pl.skeleton(key, issue["title"]))
+
+    if kind == "hitl":
+        pl.render_section(rec, "issue", gl.issue_section(issue, crit, state, rec))
+        cannot = " ".join(parsed.section("Autonomy").split())
+        wait_and_report(rec, state, "hitl", [{"text": f"{cannot}. Tell me when you've done it; I'll help where I can "
+                                                       "but never do the step.",
+                                              "recommended": "done, once the step is complete", "source": "intake"}],
+                        key, resume_to="claimed-done")
+        return
+
+    base, notes, problems = base_for(issue, parsed, repo, main_tree, state.get("blockers_accepted"))
+    state["base"] = {"ref": base, "commit": None}
+    pl.render_section(rec, "issue", gl.issue_section(issue, crit, state, rec, notes))
+    if problems:
+        wait_and_report(rec, state, "blockers",
+                        [{"text": f"{p}. Wait for it, or go on from the default branch?",
+                          "recommended": "Wait until it's merged; going on means the change may not see its work.",
+                          "source": "intake"} for p in problems], key,
+                        flag={"rule": BREAKDOWN_RULE, "why": "the issue's blockers don't give one base to stack on"})
+        return
+
+    plan = pl.worktree_plan(key, base, cwd=main_tree, create=True)
+    wt = pathlib.Path(plan["path"])
+    state.update(worktree=plan["path"], base={"ref": plan["base"], "commit": plan["commit"]})
+    pl.save_state(rec, state)
+    print(f"record: {rec}")
+    print(f"{key} · {issue['title']} · {pl.plural(len(crit['rows']), 'criteria row')}")
+    print(pl.plan_line(plan, False))
+
+    problems, stale_notes = stale_check(parsed, wt, plan["commit"])
+    pl.render_section(rec, "issue", gl.issue_section(issue, crit, state, rec, notes + stale_notes))
+    if problems and not state.get("stale_accepted"):
+        wait_and_report(rec, state, "stale",
+                        [{"text": f"The issue is stale: {p}. Revise it (a REVISION), or go on?",
+                          "recommended": "Revise it: the plan no longer matches the code.", "source": "intake"}
+                         for p in problems], key)
+        return
+
+    verify = verify_rows(parsed)
+    if not state.get("base_red_accepted"):
+        ok, failed = pl.base_verify(rec, wt, verify)
+        if not ok:
+            wait_and_report(rec, state, "base-red",
+                            [{"text": f"Verify fails on the untouched base {plan['base']} {plan['commit'][:12]} "
+                                      f"({'; '.join(failed)}; log {rec / 'checks' / 'base-1.log'}). Fix the base "
+                                      "first, or go on knowing these fail before any change?",
+                              "recommended": "Fix the base first, unless the failure is known and unrelated.",
+                              "source": "intake"}], key)
+            return
+        print("base verify: green")
+
+    a = approach(issue, parsed, key, plan["base"])
+    pl.firstmate_http.write_json(rec / "approach.json", a)
+    (rec / "pre-brief.md").write_text(pl.pre_brief(ctx, issue, key, crit, a["layers"], main_tree))
+    state["layers"] = a["layers"]
+
+    info = gl.pr_info(rec)
+    if not info.get("linked"):
+        gl.gh("issue", "develop", str(number), "--repo", repo, "--name", key, "--base", plan["base"].removeprefix("origin/"),
+              cwd=main_tree)
+        info.update(linked=True, number=None, url=None, pushed=None, base=plan["base"].removeprefix("origin/"),
+                    revised=info.get("revised", []), replied=[])
+        gl.save_pr(rec, info)
+    if state["stage"] != "approach":
+        pl.advance(rec, state, "approach", "gh_pickup_start")
+    else:
+        pl.save_state(rec, state)
+    print(f"approach.json: {pl.plural(len(a['summary']), 'step')} · layers {', '.join(a['layers']) or 'none'} · "
+          f"{pl.plural(len(a['verify']), 'verify command')} · branch {key} linked to #{number}")
+    print(f"next: pickup_approve {key} (LOOP.md 2)")
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

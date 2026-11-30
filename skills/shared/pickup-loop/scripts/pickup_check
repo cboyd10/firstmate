@@ -212,6 +212,7 @@ def main():
     pl.render_section(rec, "implementation", implementation_section(trace, crit))
     pl.render_section(rec, "checks", checks_section(state, results, []))
     state["round"] = n
+    state["last_verify"] = [{"name": name, "ok": ok, "seconds": secs} for name, ok, secs, _, _ in results]
     pl.advance(rec, state, f"round-{n}", "pickup_check")
     print(f"pickup_check passed · round {n} brief: {brief}")
     print(f"next: review round {n} (LOOP.md 4)")

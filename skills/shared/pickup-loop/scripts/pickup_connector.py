@@ -87,6 +87,16 @@ class Connector:
     def id_re(self):
         return re.compile((self.value("id") or {}).get("pattern", r"(?!)"))
 
+    def canonical(self, given):
+        """The id as the record names it: given when it matches the pattern, else the id slot's alias applied
+        (CONTRACT.md's example: `12` becomes `EX-12`), else None."""
+        if self.id_re.fullmatch(given):
+            return given
+        alias = (self.value("id") or {}).get("alias")
+        if alias and re.fullmatch(alias["pattern"], given):
+            return re.sub(alias["pattern"], alias["id"], given)
+        return None
+
     def scope_module(self):
         return self.resolve(self.value("scope")["module"])
 
@@ -214,6 +224,17 @@ class Connector:
                 return [f"example {v.get('example')!r} doesn't match pattern"]
         except re.error as error:
             return [f"pattern doesn't compile: {error}"]
+        alias = v.get("alias")
+        if alias is None:
+            return []
+        if not isinstance(alias, dict) or not all(isinstance(alias.get(k), str) for k in ("pattern", "id", "example")):
+            return ["alias needs pattern, id, and example"]
+        try:
+            made = re.sub(alias["pattern"], alias["id"], alias["example"]) if re.fullmatch(alias["pattern"], alias["example"]) else None
+        except re.error as error:
+            return [f"alias doesn't compile: {error}"]
+        if made is None or not re.fullmatch(v["pattern"], made):
+            return [f"alias example {alias['example']!r} doesn't become an id the pattern matches"]
         return []
 
     def _value_intake(self, v, entry):

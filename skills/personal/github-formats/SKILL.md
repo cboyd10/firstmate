@@ -293,3 +293,11 @@ Cold read: {pass, failed, or not cold, questions, assumptions, model; written by
 "Written in the main session." appears only when no writer agent ran. When
 the repo names no layers, Backed details says so: "Layers: data, back end,
 front end, infra (the repo names none)".
+
+## Reviewing against an issue
+
+`REVIEW-SCOPE.md` says what an issue holds a change to when it is
+reviewed: the whole issue, its binding sections, and how a departure from
+the planned approach is judged. pickup-github-issue hands review-checks
+`scripts/gh_review_scope.py`, which reads the issue into the brief's Issue
+section and its criteria rows. Not needed when writing an issue.

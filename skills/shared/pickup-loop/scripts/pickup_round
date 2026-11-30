@@ -10,9 +10,12 @@ Usage:
 findings.json is checked against criteria.json, the issue text, the ruleset's
 rule and category IDs, earlier rounds' finding IDs, and the round's snapshot
 tree. routing.json needs one entry per open finding, each with a cause; it
-refuses `fix` for a finding that already had its fix attempt (rule stuck)
-and any `fix` from the third round since the last claimed-done on (rule
-cap). Answers from a resumed waiting (pickup_status --resume) are copied
+refuses a fix for a finding that already had its fix attempt (rule stuck)
+and any fix from the third round since the last claimed-done on (rule
+cap). Each `user`, `choice`, or `proceed` entry's rule must do that in the
+connector's stops slot; a `user` entry on rules 1-6 names its planning rule
+(`flag`) when the connector writes flags, and the flag goes into
+waiting.json. Answers from a resumed waiting (pickup_status --resume) are copied
 into routing.json first.
 
 The stage after a valid round:
@@ -56,8 +59,8 @@ def round_lines(n, findings, routing, closed):
     for f in shown:
         r = routing.get(f["id"], {})
         route = r.get("route", "")
-        if route == "user":
-            route = f"user (rule {r.get('rule', '')})"
+        if route in ("user", "choice", "proceed"):
+            route = f"{route} (rule {r.get('rule', '')})"
         cause = r.get("cause", "")
         if r.get("cause_note"):
             cause += f": {r['cause_note']}"
@@ -65,6 +68,11 @@ def round_lines(n, findings, routing, closed):
             what, status = f.get("fixed_reason", ""), "fixed"
         elif f["id"] in closed and f["id"] not in routing:
             what, status = "", f"{closed[f['id']][1]} in round {closed[f['id']][0]}"
+        elif route.startswith(("choice", "proceed")):
+            what = f"{r.get('choice', '')} ({r.get('cite', '')})" + (f"; {r['instruction']}" if r.get("instruction") else "")
+            status = "to fix" if rv.is_fix(r) else (r.get("resolution") or "")
+            if r.get("resolution_note"):
+                status += f" ({r['resolution_note']})"
         elif route.startswith("user"):
             what = f"Q: {r.get('question', '')} A: {r.get('answer', '(waiting)')}"
             status = r.get("resolution") or "waiting"
@@ -98,6 +106,31 @@ def gaps_section(rec, state):
         if not ch.get("pass"):
             lines.append(f"- {key}: {ch.get('gap', '')}")
     return "\n".join(lines if len(lines) > 2 else lines + ["None."])
+
+
+ACTION = {"user": "waiting", "choice": "choice", "proceed": "proceed"}
+ROUTE_FOR = {"waiting": "user", "choice": "choice", "proceed": "proceed"}
+
+
+def connector_problems(connector, routing, errs):
+    """Each rule's route is what the connector's stops slot says it does; a waiting on rules 1-6 names its
+    planning rule when the connector writes flags."""
+    for fid, r in routing.items():
+        if r["route"] == "fix" or r.get("answer"):
+            continue
+        wanted = connector.stop(r["rule"])
+        if ACTION[r["route"]] != wanted:
+            errs.add("routing.json", f"{fid}.route", f"rule {r['rule']} is {wanted} for {connector.name}: route it "
+                                                     f"{ROUTE_FOR[wanted]}")
+        if r["route"] == "user" and connector.flags() and r["rule"] not in ("stuck", "cap"):
+            flag = r.get("flag")
+            if not isinstance(flag, dict) or not all(isinstance(flag.get(k), str) and flag[k] for k in ("rule", "why")):
+                errs.add("routing.json", f"{fid}.flag", "name the planning rule that let it through: {\"rule\": "
+                                                        "\"~/.agents/skills/<skill>/<FILE>.md#<heading>\", \"why\"} "
+                                                        f"({connector.file_line('stops')})")
+            elif not flag["rule"].startswith(pl.pickup_connector.LINK_ROOT) or connector._file_problems(flag["rule"], "flag.rule"):
+                errs.add("routing.json", f"{fid}.flag.rule", f"{flag['rule']!r} must be "
+                                                             "~/.agents/skills/<skill>/<FILE>.md#<heading>, and exist")
 
 
 def copy_answers(rec, state, n):
@@ -149,6 +182,8 @@ def main():
     cycle_n = pl.cycle_round(state, n)
     rv.validate_routing(routing, errs, findings=findings, round_no=cycle_n, fix_attempts=state["fix_attempts"],
                         closed=closed)
+    if not errs:
+        connector_problems(ctx.connector, routing, errs)
     if errs:
         fail(errs)
 
@@ -160,7 +195,7 @@ def main():
     outcome = rv.routing_outcome(routing, findings, cycle_n, closed)
     open_ = pl.live_findings(findings, routing, closed)
     by_id = {f["id"]: f for f in open_}
-    fixes = [f["id"] for f in open_ if routing[f["id"]]["route"] == "fix" or routing[f["id"]].get("resolution") == "fix"]
+    fixes = [f["id"] for f in open_ if rv.is_fix(routing[f["id"]])]
     if outcome == "implementing":
         for fid in fixes:
             state["fix_attempts"][fid] = state["fix_attempts"].get(fid, 0) + 1
@@ -168,12 +203,15 @@ def main():
     pl.render_section(rec, "gaps", gaps_section(rec, state))
     to_user = [fid for fid in (f["id"] for f in open_) if routing[fid]["route"] == "user"]
     asking = [fid for fid in to_user if not routing[fid].get("resolution")]
+    chosen = [fid for fid in (f["id"] for f in open_) if routing[fid]["route"] in ("choice", "proceed")]
     print(f"{key} round {n}: {pl.plural(len(open_), 'open finding')} · {len(fixes)} to fix · {len(to_user)} to the user"
+          + (f" · {len(chosen)} settled by choice" if chosen else "")
           + (f" · {pl.plural(merged, 'candidate')} merged" if merged else ""), end="")
     if outcome == "needs-input":
         body = pl.wait(rec, state, "findings", f"round-{n}",
                        [{"text": routing[fid].get("question") or f"{fid}: {by_id[fid]['title']}",
-                         "recommended": routing[fid].get("recommended", ""), "source": fid} for fid in asking],
+                         "recommended": routing[fid].get("recommended", ""), "source": fid,
+                         "flag": routing[fid].get("flag")} for fid in asking],
                        "pickup_round")
         print(" → waiting")
         print(f"next: ask {', '.join(q['id'] for q in body['questions'])} one at a time (LOOP.md 6), write each "

@@ -11,6 +11,7 @@ import support
 pc = support.load_script("shared/pickup-loop/scripts/pickup_connector.py")
 planning = support.load_script("shared/planning-loop/scripts/connector.py")
 JIRA = support.SKILLS / "work" / "pickup-jira-issue"
+GITHUB = support.SKILLS / "personal" / "pickup-github-issue"
 
 
 def problems_of(change):
@@ -25,6 +26,7 @@ class EveryConnector(unittest.TestCase):
     def test_every_pickup_connector_follows_the_contract(self):
         found = pc.every()
         self.assertIn(JIRA / "connector.json", found)
+        self.assertIn(GITHUB / "connector.json", found)
         for path in found:
             with self.subTest(connector=path.parent.name):
                 self.assertEqual(pc.Connector(path.parent).problems(), [])
@@ -81,6 +83,13 @@ class Rules(unittest.TestCase):
                            "must take {file}")
         self.assertProblem(lambda d: d["slots"]["base_verify"].update(value="later"), "approve or intake")
 
+    def test_id_alias(self):
+        alias = {"pattern": "#?([0-9]+)", "id": "FAC-\\1", "example": "413"}
+        self.assertEqual(problems_of(lambda d: d["slots"]["id"]["value"].update(alias=alias)), [])
+        self.assertProblem(lambda d: d["slots"]["id"]["value"].update(alias={**alias, "id": "fac-\\1"}),
+                           "doesn't become an id the pattern matches")
+        self.assertProblem(lambda d: d["slots"]["id"]["value"].update(alias={"pattern": "("}), "needs pattern, id, and example")
+
 
 class JiraValues(unittest.TestCase):
     def test_jira_connector_reads(self):
@@ -95,6 +104,24 @@ class JiraValues(unittest.TestCase):
         argv = c.command(c.value("revise")["lint"], file="/r/issue.md")
         self.assertTrue(argv[0].endswith("plan-jira-issues/scripts/jira_lint"))
         self.assertEqual(argv[1:], ["--file", "/r/issue.md"])
+
+
+class GitHubValues(unittest.TestCase):
+    def test_github_connector_reads(self):
+        c = pc.Connector.named("pickup-github-issue")
+        self.assertEqual([c.canonical(g) for g in ("issue-41", "41", "#41", "lead/recipes#41", "FAC-41")],
+                         ["issue-41", "issue-41", "issue-41", "issue-41", None])
+        self.assertEqual(c.rulesets(), ("shared-ruleset", "personal-ruleset"))
+        self.assertEqual(c.scope_module().name, "gh_review_scope.py")
+        self.assertEqual(c.scope_file(), "~/.agents/skills/github-formats/REVIEW-SCOPE.md")
+        self.assertEqual({r: c.stop(r) for r in pc.RULES},
+                         {"1": "waiting", "2": "waiting", "3": "choice", "4": "choice", "5": "proceed", "6": "choice",
+                          "stuck": "waiting", "cap": "waiting"})
+        self.assertTrue(c.flags())
+        self.assertEqual((c.value("approach"), c.value("base_verify")), ("script", "intake"))
+        argv = c.command(c.slots["feedback"]["run"], id="issue-41")
+        self.assertTrue(argv[0].endswith("pickup-github-issue/scripts/gh_pickup_pr"))
+        self.assertEqual(argv[1:], ["issue-41", "threads"])
 
 
 if __name__ == "__main__":

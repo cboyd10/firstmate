@@ -19,8 +19,9 @@ is everything else.
   sections, `approach.json` (when the connector's approach is `grill`),
   `round-N/routing.json`, and the answers in `waiting.json`.
 - **Commits are the connector's.** The implementer never commits, pushes,
-  stashes, or switches branches. Only the connector's finish commits, if
-  its SKILL.md says so.
+  stashes, or switches branches. Only the connector's scripts commit,
+  where its SKILL.md says (after each green `pickup_check`, or at its
+  finish).
 - **A lean main session.** Implementation and review run in their own
   agents (Routes, below). Here you set the APPROACH, route, ask, and relay
   one-line replies, so you can still answer "why" and "how" from the
@@ -71,7 +72,8 @@ user must decide first sends the pickup to waiting.
 
 The connector's `approach` slot sets the APPROACH: its SKILL.md either
 orients, grills, and asks for "go" (`grill`), or builds approach.json from
-the issue by script (`script`). Either way the step ends in
+the issue by script (`script`: the approach slot's command, run again
+first on a pickup resumed to stage approach). Either way the step ends in
 `scripts/pickup_approve {id}`. It validates the APPROACH, creates the
 worktree (or reuses the one intake made), rebuilds the PRE-REVIEW BRIEF,
 and, where the connector's `base_verify` slot says `approve`, runs the
@@ -145,13 +147,22 @@ otherwise route it `fix`:
 Two more are set for you: a finding that already had its one fix attempt is
 rule `stuck`, and every open finding in the third round since the last
 claimed-done is rule `cap`. The connector's `stops` slot says what each
-rule does; a `waiting` rule is a `user` entry with its `question` and your
-`recommended` answer.
+rule does, and its SKILL.md's Stops section how to judge it:
+- `waiting`: a `user` entry with its `question` and your `recommended`
+  answer. When the slot writes flags, a rule 1-6 entry also names the
+  planning rule that let the issue through, as `flag`.
+- `choice`: you settle it by the connector's pick order. A `choice` entry
+  with the `choice`, its `cite`, and a `resolution`: `fix` (with an
+  `instruction`), `accepted`, or `review-error`, each closing one with a
+  `resolution_note`.
+- `proceed`: a fix you pick by that order. A `proceed` entry with the
+  `choice`, its `cite`, and the `instruction`.
 
 Every entry has a `cause` and a `cause_note`: `issue-gap` (the issue didn't
 say), `deviation` (the code departs from the issue or the APPROACH),
 `rule-miss` (a ruleset rule the code broke), or `regression` (a fix broke
-something). Only the user's answer sets `review-error`.
+something). Only the user's answer, or a cited `choice`, sets
+`review-error`.
 
 Run `scripts/pickup_round {id}`. It validates findings and routing together,
 renders the review section of PICKUP.md, and sets the stage. Fix every

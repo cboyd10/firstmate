@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""
+install_issue_status: copy this skill's issue-status workflow into a repo.
+
+Usage:
+  install_issue_status REPO_CHECKOUT
+
+Writes REPO_CHECKOUT/.github/workflows/issue-status.yml from
+workflows/issue-status.yml beside this folder: GitHub then labels an issue
+in-progress when its issue-N branch is created, in-review when its pull
+request is marked ready, and removes both on merge (007 D9). An existing
+copy is replaced only when it differs, and says so. Never commits: commit
+and push it yourself. Exit 2 when REPO_CHECKOUT isn't a git checkout.
+"""
+
+import pathlib
+import subprocess
+import sys
+
+SOURCE = pathlib.Path(__file__).resolve().parents[1] / "workflows" / "issue-status.yml"
+
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]) or len(argv) != 2:
+        print(__doc__.strip())
+        return 0 if len(argv) == 2 else 2
+    repo = pathlib.Path(argv[1]).resolve()
+    top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode != 0:
+        print(f"{repo} isn't a git checkout.", file=sys.stderr)
+        return 2
+    dest = pathlib.Path(top.stdout.strip()) / ".github" / "workflows" / "issue-status.yml"
+    text = SOURCE.read_text()
+    if dest.exists() and dest.read_text() == text:
+        print(f"{dest}: already current")
+        return 0
+    verb = "replaced" if dest.exists() else "written"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text)
+    print(f"{dest}: {verb}")
+    print("next: commit and push it to the default branch yourself")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
