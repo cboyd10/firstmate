@@ -16,8 +16,7 @@ what an adopted rule means in its repos.
 ## Files
 
 One file per stack layer, created when its first rule exists. Consumers
-load the layers a ticket touches, plus `all-layers.md` always. No rule
-files exist here yet.
+load the layers a ticket or change touches, plus `all-layers.md` always.
 
 A layer's file name and ID prefix are the same in every ruleset, so a rule
 keeps its ID when it moves between rulesets. A new layer takes a prefix no
@@ -30,6 +29,17 @@ ruleset uses. In use:
 | `angular.md` | NG | front-end code |
 | `testing.md` | TEST | automated tests |
 | `all-layers.md` | ALL | naming, security, logging, error handling, process rules spanning layers |
+
+Other files in this folder are not rules. Any ruleset may keep its own
+`ignored.md`, `lint-candidates.md`, or `generated-files.txt`; a review uses
+every loaded ruleset's.
+
+| File | Holds |
+|---|---|
+| `categories.md` | The review categories (blocking and non-blocking) and review lenses, in the rule format. A finding citing a category needs concrete evidence. |
+| `ignored.md` | Rule and lint candidates the lead decided not to pursue, for rules that would have joined this ruleset. Reviews never offer them again. |
+| `lint-candidates.md` | Candidates the lead decided belong in a linter, not this ruleset. |
+| `generated-files.txt` | Globs for generated and lock files; reviews show them collapsed and skip them in the model's diff. To add one, add a line; no code changes. |
 
 ## Rule format
 

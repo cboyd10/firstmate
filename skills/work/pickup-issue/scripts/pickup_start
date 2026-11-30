@@ -53,11 +53,11 @@ def refusal(parent, kind, sub):
     if kind == "other":
         return f"{sub['key']} is a {sub['type']} sub-task; pick up its parent {parent['key']} or one of its technical tasks"
     acs = [s["summary"] for s in parent["subtasks"].get("acceptance_criteria", [])]
-    acs += rb.bullets(rb.section(parent, "Acceptance Criteria"))
+    acs += pl.scope.bullets(pl.scope.section(parent, "Acceptance Criteria"))
     if any(a.strip().lower().startswith("should have the answer written on this issue") for a in acs):
         return f"{parent['key']} is an Investigation: its answer is research, not code"
     if (kind == "parent" and parent.get("type") == "Technical Story" and not parent["subtasks"].get("technical_tasks")
-            and not rb.section(parent, "Implementation guide") and not rb.section(parent, "Test criteria")):
+            and not pl.scope.section(parent, "Implementation guide") and not pl.scope.section(parent, "Test criteria")):
         return f"{parent['key']} looks like a Setup slice (no Implementation guide, no Test criteria): infrastructure, not code"
     return None
 
@@ -67,10 +67,10 @@ def blockers(parents, parent, kind, sub, cached=False):
     known = {parent["key"]: parent["status"]}
     for group in parent["subtasks"].values():
         known.update({s["key"]: s["status"] for s in group})
-    found = [(k, None) for k in KEY_RE.findall(rb.section(parent, "Blocked by"))]
+    found = [(k, None) for k in KEY_RE.findall(pl.scope.section(parent, "Blocked by"))]
     if kind == "task":
         tasks = parent["subtasks"]["technical_tasks"]
-        line = rb.task_part(sub.get("description"), "Blocked by") or ""
+        line = pl.scope.task_part(sub.get("description"), "Blocked by") or ""
         for n in re.findall(r"\b(\d+)\b", KEY_RE.sub("", line)):
             if 1 <= int(n) <= len(tasks):
                 found.append((tasks[int(n) - 1]["key"], None))
@@ -129,7 +129,7 @@ def main():
                       f"Run pickup_status {key}.", 2)
 
     parents = fetch(key, a.csv)
-    parent, kind, sub = rb.locate(parents, key)
+    parent, kind, sub = pl.scope.locate(parents, key)
     if parent is None:
         raise pl.Stop(f"{key} came back from Jira without a parent record.", 2)
     why = refusal(parent, kind, sub)
@@ -143,15 +143,15 @@ def main():
         print(f"Then run pickup_start with that task's key. No record made.")
         return
 
-    crit = rb.extract_criteria(parents, key)
-    layers = rb.guide_layers(parents, key)
+    crit = pl.scope.extract_criteria(parents, key)
+    layers = pl.scope.guide_layers(parents, key)
     blocked = blockers(parents, parent, kind, sub, cached=bool(a.csv))
     _, main_tree = pl.repo_info()
     plan = pl.worktree_plan(key)
     rec.mkdir(parents=True, exist_ok=True)
     pl.firstmate_http.write_json(rec / "issue.json", parents)
     pl.firstmate_http.write_json(rec / "criteria.json", crit)
-    (rec / "pre-brief.md").write_text(rb.pre_brief(parents, key, crit, layers, main_tree))
+    (rec / "pre-brief.md").write_text(rb.pre_brief(pl.scope, pl.rules(), parents, key, crit, layers, main_tree, pl.candidates_file()))
     state = {"key": key, "stage": "none", "round": 0, "kind": kind, "parent": parent["key"],
              "repo": str(main_tree), "worktree": plan["path"], "branch": key,
              "base": {"ref": plan["base"], "commit": None}, "layers": layers,

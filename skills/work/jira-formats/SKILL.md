@@ -298,3 +298,12 @@ Cold read: {pass, failed, or not cold, questions, assumptions, model; written by
 "Written in the main session." appears only when no writer agent ran. The
 cold read's check writes its line and its flags; the writer never does.
 
+
+## Reviewing against an issue
+
+`REVIEW-SCOPE.md` says what a Jira issue holds a change to when it is
+reviewed: the key's scope, the planned criteria sections, the planned
+approach. review-pr and pickup-issue hand review-checks
+`scripts/jira_review_scope.py`, which reads the issue record into the
+brief's Issue section and its criteria rows. Not needed when writing an
+issue.

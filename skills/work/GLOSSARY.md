@@ -4,7 +4,8 @@
 The vocabulary of the work planning, implementation, and review skills: the
 team's Jira structure and statuses, the Jira connector's own planning
 terms, the team ruleset, and pickups. Effort, ticket, planning loop,
-breakdown, and ruleset terms are shared: `skills/shared/GLOSSARY.md`.
+breakdown, ruleset, and review brief terms are shared:
+`skills/shared/GLOSSARY.md`.
 
 ## Terms
 
@@ -157,13 +158,3 @@ The plan for one pickup the lead approves with a single "go": what changes,
 the files and layers, the **TEST SEAM**s, the checks that replace TDD where
 it doesn't apply, the verify commands, the docs, and the worktree base.
 _Avoid_: implementation brief, plan, gate brief
-
-**REVIEW BRIEF**:
-The one file a review reads: the issue, the criteria rows, the rules for the
-layers touched, the categories, repo docs, earlier reviews, and the diff.
-Built by script, for a pull request or a pickup round.
-_Avoid_: brief (alone), when the kind matters
-
-**PRE-REVIEW BRIEF**:
-A **REVIEW BRIEF** with no diff, built before any code exists, so the
-implementer reads the criteria and rules the review will hold the code to.

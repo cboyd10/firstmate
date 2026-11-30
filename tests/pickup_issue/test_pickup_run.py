@@ -239,7 +239,7 @@ class GateTest(PickupBase):
                       criteria_scope={"XX-1": {"scope": "na"}})
         code, _, err = self.call("pickup_approve", "FAC-413")
         self.assertEqual(code, 2)
-        for msg in ("layers: 'cobol' is not a team-ruleset layer", "test_seams[0].catches: missing",
+        for msg in ("layers: 'cobol' is not a layer in shared-ruleset, team-ruleset", "test_seams[0].catches: missing",
                     "verify: at least one command", "oc_rows: only for an issue with no planned criteria",
                     "criteria_scope['XX-1']: not a criteria row"):
             self.assertIn(msg, err)
@@ -255,7 +255,7 @@ class GateTest(PickupBase):
         self.assertEqual(state["base"]["commit"], self.git(self.app, "rev-parse", "origin/main"))
         rows = {r["id"]: r for r in json.loads((self.rec / "criteria.json").read_text())["rows"]}
         self.assertEqual((rows["SS-1"]["scope"], rows["SS-1"]["reason"]), ("na", "bookings code untouched"))
-        self.assertIn("### File: testing.md", (self.rec / "pre-brief.md").read_text())
+        self.assertIn("### File: shared-ruleset/testing.md", (self.rec / "pre-brief.md").read_text())
         self.assertIn("- **Test seams:**\n  - POST /holds: catches status and body; misses the UI", (self.rec / "PICKUP.md").read_text())
         self.assertEqual(self.call("pickup_approve", "FAC-413")[0], 1)
 

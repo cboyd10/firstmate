@@ -1,8 +1,8 @@
-<!-- Audience: human + agent. The team PR expectations' review categories and lenses, in the rule format. Not rules. -->
+<!-- Audience: human + agent. The review categories and lenses every review uses, in the rule format, from the team PR expectations. Not rules. -->
 # Review categories
 
 These come from the team PR expectations. They are not rules: they name the
-kind of problem a judgment finding is. review-pr cites them by ID.
+kind of problem a judgment finding is. Reviews cite them by ID.
 
 - A **blocking category** blocks a PR only with concrete evidence: a failing
   input or scenario, a query in a loop with rough counts, or the caller that
@@ -28,7 +28,7 @@ Introduces a vulnerability that exposes personal or sensitive data or compromise
 
 blocking category · from: team PR expectations
 
-Deviates majorly from established team, project, or style conventions.
+Deviates majorly from established project or style conventions.
 
 ### code-smell · Code smell
 
@@ -124,7 +124,7 @@ Is error handling consistent across the codebase, and are edge cases handled? A 
 
 review lens · from: team PR expectations
 
-The team prefers longer, more specific names. Raise a naming concern as a comment that starts a team discussion about how to rename.
+Longer, more specific names are preferred (ALL-6). Raise a naming concern as a comment that starts a discussion about how to rename.
 
 ### scalability · Scalability
 

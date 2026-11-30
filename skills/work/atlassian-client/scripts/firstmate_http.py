@@ -54,9 +54,6 @@ def skill_dir(name):
     return found[0].parent
 
 
-RULESET_DIR = skill_dir("team-ruleset")
-
-
 def server_url(kind):
     """The server URL for 'bitbucket' or 'jira' from FIRSTMATE_{KIND}_BASE_URL;
     stops with a clear message when it is not set (no built-in host)."""
@@ -164,20 +161,6 @@ def bitbucket(base_url=None):
 
 def jira(base_url=None):
     return Client("jira", base_url)
-
-
-def ruleset_file(name):
-    """A file in the team-ruleset library."""
-    return RULESET_DIR / name
-
-
-def read_list(name):
-    """A one-entry-per-line ruleset file, without blank lines and # comments."""
-    path = ruleset_file(name)
-    if not path.exists():
-        return []
-    return [line.strip() for line in path.read_text().splitlines()
-            if line.strip() and not line.strip().startswith("#")]
 
 
 def load_script(path):

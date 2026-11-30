@@ -10,13 +10,14 @@ import unittest
 
 import support
 
-sys.path.insert(0, str(support.SKILLS / "work" / "review-checks" / "scripts"))
-import review_brief  # noqa: E402
+sys.path.insert(0, str(support.SKILLS / "shared" / "review-checks" / "scripts"))
+sys.path.insert(0, str(support.SKILLS / "work" / "jira-formats" / "scripts"))
+import jira_review_scope as scope  # noqa: E402
 import review_validate as rv  # noqa: E402
 
 ISSUE = support.sample_issue()
-CRITERIA = review_brief.extract_criteria(ISSUE, "FAC-413")
-CORPUS = rv.issue_corpus(ISSUE)
+CRITERIA = scope.extract_criteria(ISSUE, "FAC-413")
+CORPUS = scope.issue_corpus(ISSUE)
 ENTRIES = {"ALL-7": {}, "cat:correctness": {}}
 
 

@@ -1,6 +1,6 @@
 ---
 name: team-ruleset
-description: Reference files only, never a task. The team's code and test rules by stack layer, read by plan-jira-issues when writing issues and by review-pr when reviewing. Not for direct use.
+description: Reference files only, never a task. The team's code and test rules by stack layer, for work repos only, read with shared-ruleset by plan-jira-issues when writing issues and by review-pr and pickup-issue when reviewing. Not for direct use.
 disable-model-invocation: true
 user-invocable: false
 ---
@@ -9,9 +9,8 @@ user-invocable: false
 
 A library skill: the team ruleset, no workflow. `README.md` is the index (the
 rule format is shared-ruleset's); one file per stack layer, plus the
-review-pr lists (`bot-authors.txt`, `generated-files.txt`, `ignored.md`,
-`lint-candidates.md`, `categories.md`).
+candidate lists (`ignored.md`, `lint-candidates.md`).
 
 Used by: plan-jira-issues (WRITE loads rules; corrections
-add draft rules), review-pr (rules and lists, through atlassian-client's
-`skill_dir`).
+add draft rules), review-pr and pickup-issue (rules and lists, loaded after
+shared-ruleset by review-checks' `review_rules`).

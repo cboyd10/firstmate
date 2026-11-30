@@ -2,9 +2,10 @@
 pickup_lib: what the pickup-issue scripts share. A module, not a command.
 
 The record folder, state.json and its stages, PICKUP.md's script sections,
-the libraries (atlassian-client, review-checks, worktree-conventions) found
-by name from this file's real location, and the worktree plan that
-pickup_start (dry run) and pickup_approve both use. Formats: RECORD.md.
+the libraries (atlassian-client, review-checks, jira-formats' review scope,
+worktree-conventions) found by name from this file's real location, the
+rulesets a pickup review loads, and the worktree plan that pickup_start
+(dry run) and pickup_approve both use. Formats: RECORD.md.
 """
 
 import json
@@ -17,18 +18,36 @@ sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
 HERE = pathlib.Path(__file__).resolve().parent
 SKILLS_ROOT = HERE.parents[2]
 # Libraries by name from this file's real location.
-for _lib in ("atlassian-client", "review-checks"):
+for _lib in ("atlassian-client", "review-checks", "jira-formats"):
     _path = str(next(SKILLS_ROOT.glob(f"*/{_lib}/scripts")))
     if _path not in sys.path:
         sys.path.insert(0, _path)
 import firstmate_http  # noqa: E402
+import jira_review_scope as scope  # noqa: E402  (the Jira scope module review-checks is handed)
 import review_brief  # noqa: E402
+import review_rules  # noqa: E402
 import review_validate  # noqa: E402
 
 worktree_path = firstmate_http.load_script(next(SKILLS_ROOT.glob("*/worktree-conventions/scripts/worktree_path")))
 
 SECTIONS = ["issue", "approach", "implementation", "checks", "review", "gaps"]
 MAX_ROUNDS = 3
+# The rulesets a pickup review loads, in order (review-checks review_rules).
+RULESETS = ("shared-ruleset", "team-ruleset")
+_rules = None
+
+
+def rules():
+    """The loaded rulesets, read once per run."""
+    global _rules
+    if _rules is None:
+        _rules = review_rules.Rules(RULESETS)
+    return _rules
+
+
+def candidates_file():
+    """The running candidates list review-pr and pickups share."""
+    return firstmate_http.reviews_dir() / "candidates.json"
 
 
 class Stop(Exception):

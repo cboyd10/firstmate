@@ -218,13 +218,6 @@ class HelpersTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FIRSTMATE_HOME": ""}):
             self.assertEqual(firstmate_http.reviews_dir(), pathlib.Path.home() / "firstmate" / "pr-reviews")
 
-    def test_read_list_skips_blanks_and_comments_and_missing_file_is_empty(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            (pathlib.Path(tmp) / "list.txt").write_text("# head\n\n a \n#x\nb\n")
-            with mock.patch.object(firstmate_http, "RULESET_DIR", pathlib.Path(tmp)):
-                self.assertEqual(firstmate_http.read_list("list.txt"), ["a", "b"])
-                self.assertEqual(firstmate_http.read_list("none.txt"), [])
-
     def test_now_is_iso_minutes(self):
         self.assertRegex(firstmate_http.now(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d$")
 

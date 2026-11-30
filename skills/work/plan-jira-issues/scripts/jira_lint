@@ -22,6 +22,7 @@ lines, field lines) still come from atlassian-client's firstmate_issue.
 
 import importlib.machinery
 import importlib.util
+import json
 import pathlib
 import re
 import sys
@@ -31,7 +32,7 @@ SKILLS_ROOT = pathlib.Path(__file__).resolve().parents[3]
 # Find the atlassian-client library and the planning loop's effort_map by name from this
 # file's real location.
 sys.path.insert(0, str(next(SKILLS_ROOT.glob("*/atlassian-client/scripts"))))
-import firstmate_http  # noqa: E402  (finds jira-formats, issue-content, and the ruleset)
+import firstmate_http  # noqa: E402  (finds jira-formats and issue-content)
 import firstmate_issue  # noqa: E402
 # issue-content's section parser, by name from this file's real location (Paths rule 3).
 sys.path.insert(0, str(next(SKILLS_ROOT.glob("*/issue-content/scripts"))))
@@ -57,7 +58,7 @@ JIRA_FORMATS = firstmate_http.skill_dir("jira-formats") / "SKILL.md"
 WRITE_MD = pathlib.Path(__file__).resolve().parents[1] / "WRITE.md"
 JUDGMENT_FILES = (firstmate_http.skill_dir("issue-content") / "CONTENT.md",
                   firstmate_http.skill_dir("issue-content") / "UI-SPEC.md", WRITE_MD)
-RULESET = firstmate_http.RULESET_DIR
+CONNECTOR = pathlib.Path(__file__).resolve().parents[1] / "connector.json"
 CODE_LANGS = {"java", "sql", "yaml", "javascript", "js", "json", "xml", "bash", "sh", "groovy",
               "html", "css", "python"}
 INVESTIGATION_CRITERION = ("Should have the answer written on this issue, with the evidence "
@@ -98,9 +99,13 @@ def judgment_numbers():
 
 
 def ruleset_ids():
+    """Every rule ID in the rulesets connector.json lists (a ruleset with no folder adds none)."""
     out = set()
-    for path in RULESET.glob("*.md"):
-        out |= set(re.findall(r"(?m)^### ([A-Z]+-\d+) ·", path.read_text(encoding="utf-8")))
+    rulesets = json.loads(CONNECTOR.read_text(encoding="utf-8"))["slots"].get("rulesets", {}).get("value", [])
+    for entry in rulesets:
+        for folder in SKILLS_ROOT.glob(f"*/{entry['skill']}"):
+            for path in folder.glob("*.md"):
+                out |= set(re.findall(r"(?m)^### ([A-Z]+-\d+) ·", path.read_text(encoding="utf-8")))
     return out
 
 

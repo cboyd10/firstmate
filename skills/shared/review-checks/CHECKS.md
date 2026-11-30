@@ -1,50 +1,36 @@
-<!-- Audience: agent. The checks every review applies, read first by review-pr's REVIEWING.md and by pickup-issue's reviewer. -->
+<!-- Audience: agent. The checks every review applies, read first by each reviewing skill, then the scope file that skill names. -->
 # Review checks
 
-One review of one change, read from a brief. The change is a pull request
-(review-pr) or a pickup's worktree (pickup-issue, "local mode"). Each
-skill's own file says what to write and where; this file says how to
-judge. Scripts check every ID and quote you write and refuse the output
-until they resolve.
+One review of one change, read from a brief. The change is a pull request,
+or a local worktree ("local mode"). The reviewing skill's own file says
+what to write and where, and names the **scope file**: the tracker's rules
+for what an issue's key and sections hold the change to. This file says
+how to judge. Scripts check every ID and quote you write and refuse the
+output until they resolve.
 
-**The description** below means the PR description, or in local mode
-the trace's choices the brief lists. Either is where the author explains a
-departure.
+**The description** below means the pull request's description, or in
+local mode the trace's choices the brief lists. Either is where the author
+explains a departure.
 
 ## 1. Scope: what the change is held to
 
-The Jira key (the PR title's, or the pickup's) picks the scope; the brief's
-Issue section says which kind it found.
+The scope file says which parts of the issue the change's key holds it to,
+and which of the issue's sections are **planned criteria sections**. The
+brief's Issue section says which kind of key it found.
 
-- **A technical task key:** that task's Criteria met and Merge check, the
-  parent's Technical requirements, and the "Should still" bullets this
-  change's code touches. Another task's criteria get status `elsewhere`
-  ("delivered by {task}"), never `not_met`.
-- **A parent key with no technical tasks:** the whole parent.
-- **A Defect sub-task key:** the acceptance criterion the defect says
-  is untrue, or the behavior it says broke, plus the parent's Technical
-  requirements.
-- **A key that matches no task** (the brief says so): the whole parent, plus
-  an Issue gaps entry saying the key couldn't be matched. Don't ask.
-- **No issue:** a no-issue review. Leave `purpose` and `criteria` empty and
-  set every issue check to a gap saying there's no issue.
-
-**Which statements become criteria rows:**
-- When the issue has any planned criteria section (Criteria met, Merge
-  check, Technical requirements, Should still, or acceptance-criteria
-  sub-tasks), rows come only from those, scoped as above. Types: `AC`
-  acceptance, `TC` test, `TR` technical requirement, `SS` should still.
+**Criteria rows:**
+- When the issue has any planned criteria section, rows come only from
+  those, scoped as the scope file says. Types: `AC` acceptance, `TC` test,
+  `TR` technical requirement, `SS` should still.
 - Otherwise, rows are the issue's checkable statements (someone could say
   pass or fail), type `OC` (other stated criteria).
-- Each row has exactly one of `quote` (the issue's exact words) or `jira` (a
-  sub-task key). Keep issue order.
-- When the brief gives criteria rows with IDs (a pickup's
-  criteria.json), use them as given: never add, drop, merge, or renumber a
-  row. A row the brief marks `elsewhere` or `na` keeps that status and its
-  reason.
+- Keep issue order.
+- When the brief gives criteria rows with IDs (a criteria.json), use them
+  as given: never add, drop, merge, or renumber a row. A row the brief
+  marks `elsewhere` or `na` keeps that status and its reason.
 
 A quote must be the issue's own words. The checker matches it after
-collapsing whitespace and stripping Jira markup, case-sensitive. Copy it;
+collapsing whitespace and stripping markup, case-sensitive. Copy it;
 never paraphrase inside a quote.
 
 ## 2. Issue checks
@@ -69,7 +55,7 @@ For each criteria row, set `status`:
 | `met` | The code does it; `code` points at where. |
 | `not_met` | In scope and the code doesn't do it, or a test criterion has no test. |
 | `cant_tell` | It depends on data, config, or code outside the diff and the clone. |
-| `elsewhere` | Another technical task delivers it. |
+| `elsewhere` | Another part of the issue delivers it (the scope file says which). |
 | `na` | It doesn't apply to this change's kind of change. Say why in `status_label`. |
 
 `tests` points at the test that proves it, or `{"ref": "F5", "label": "no
@@ -84,13 +70,13 @@ trigger; never pick it by feel.
 | Trigger | Severity |
 |---|---|
 | In-scope criterion not met, including a test criterion with no test | `block` |
-| Parent Technical requirement broken | `block` |
+| A technical requirement (`TR` row) broken | `block` |
 | Adopted `always` rule broken | `block` |
 | Adopted `justify` rule broken, with no reason in the description or a code comment | `block` |
 | Adopted `justify` rule broken with a reason | `nonblock`; quote the reason |
 | Draft rule broken | `nonblock`; the output labels it "draft rule" |
 | Can't tell from the code whether a criterion holds | `question` |
-| Departs from the Implementation guide | `question`, unless the description explains it (ALL-1); then nothing |
+| Departs from the issue's planned approach (the section the scope file names) | `question`, unless the description explains it; then nothing |
 | A blocking category from `categories.md`, with concrete evidence | `block` |
 | A non-blocking category, or a lens with no category | `nonblock` |
 | Any concern without concrete evidence | `question` |
@@ -117,10 +103,10 @@ go looking.
 - Slug: `{rule|lint}:{layer}:{kebab-words}`, e.g.
   `rule:spring-boot:no-field-injection`.
 - Reuse an existing slug from the brief's list for the same thing. Never
-  offer a slug listed in `ignored.md` or `lint-candidates.md`.
+  offer a slug the brief lists as ignored or sent to lint.
 - A `rule` candidate includes `draft`: the rule in the ruleset format
-  (`~/.agents/skills/team-ruleset/README.md`). Every candidate gives one
-  `example` location.
+  (`~/.agents/skills/shared-ruleset/README.md`, Rule format). Every
+  candidate gives one `example` location.
 
 ## 6. Re-reviews
 
@@ -135,7 +121,7 @@ before.
 - Don't raise a dismissed finding again unless the brief marks it "code
   changed since". Then reopen it under its own ID with `reopened` saying
   what changed.
-- With a since diff ("Since your last review" in review-pr, "Since
+- With a since diff (the brief's "Since your last review", or "Since
   last round" in local mode): judge the new changes, and carry forward what
   the new changes don't touch. Without one (no clone, a force-push, the
   target merged in, or a snapshot git no longer has): do a full review that

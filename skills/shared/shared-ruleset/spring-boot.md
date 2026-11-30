@@ -1,4 +1,4 @@
-<!-- Audience: human + agent. Team ruleset: Spring Boot back ends. -->
+<!-- Audience: human + agent. Shared ruleset: Spring Boot back ends. -->
 # Spring Boot
 
 ### SB-1 · Every endpoint parameter is validated: route, query, and body, on GET and POST alike

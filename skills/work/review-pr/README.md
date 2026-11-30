@@ -99,10 +99,12 @@ bottom:
 Severity isn't a judgment call. A finding blocks only when it breaks an
 in-scope criterion, a technical requirement, or an adopted team rule, or
 when there's concrete evidence of a problem like a regression or a security
-hole. Draft rules never block. The rules live in the `team-ruleset`
-skill (`skills/work/team-ruleset/`), and the checks themselves in
-`review-checks` (`skills/work/review-checks/`), which pickup-issue's own
-review shares.
+hole. Draft rules never block. The rules live in `shared-ruleset`
+(`skills/shared/shared-ruleset/`, rules for every repo) and `team-ruleset`
+(`skills/work/team-ruleset/`, rules for work repos only), and the checks
+themselves in `review-checks` (`skills/shared/review-checks/`), which
+pickup-issue's own review shares. What a Jira issue holds a PR to is
+jira-formats' `REVIEW-SCOPE.md`.
 
 Every section and card collapses; clicking a link opens what it points at.
 
@@ -139,5 +141,6 @@ skipped, with the reason.
 | File | For |
 |---|---|
 | `SKILL.md` | How Claude runs a review (single PR, batch, dismiss). |
-| `REVIEWING.md` | How Claude reviews one PR, on top of review-checks' `CHECKS.md`. |
+| `REVIEWING.md` | How Claude reviews one PR, on top of review-checks' `CHECKS.md` and jira-formats' `REVIEW-SCOPE.md`. |
+| `bot-authors.txt` | Bitbucket usernames whose PRs batch reviews skip (Renovate). To add one, add a line; no code changes. |
 | `scripts/` | The fetch, render, and bookkeeping scripts. |

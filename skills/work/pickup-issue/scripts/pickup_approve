@@ -41,10 +41,10 @@ def validate(a, state, crit, corpus):
     paths = rv.need(errs, f, "", a, "paths", list) or []
     if not paths or not all(isinstance(p, str) and p and not p.startswith("/") for p in paths):
         errs.add(f, "paths", "at least one repo-relative file, or folder ending in /")
-    known = rb.known_layers()
+    known = pl.rules().layers()
     for layer in rv.need(errs, f, "", a, "layers", list) or []:
         if layer not in known:
-            errs.add(f, "layers", f"{layer!r} is not a team-ruleset layer ({', '.join(known)})")
+            errs.add(f, "layers", f"{layer!r} is not a layer in {', '.join(pl.RULESETS)} ({', '.join(known)})")
     ids = {r["id"] for r in crit["rows"]}
     for i, t in enumerate(rv.need(errs, f, "", a, "test_seams", list) or []):
         for k in ("seam", "catches", "misses"):
@@ -145,8 +145,8 @@ def main():
     if a is None:
         raise pl.Stop(f"Write {rec / 'approach.json'} first (RECORD.md).", 2)
     parents = pl.issue(rec)
-    fresh = rb.extract_criteria(parents, key)
-    errs = validate(a, state, fresh, rv.issue_corpus(parents))
+    fresh = pl.scope.extract_criteria(parents, key)
+    errs = validate(a, state, fresh, pl.scope.issue_corpus(parents))
     if errs:
         print("APPROACH not approved. Fix these and rerun:", file=sys.stderr)
         for e in errs:
@@ -155,7 +155,7 @@ def main():
     crit = applied(fresh, a)
     plan = pl.worktree_plan(key, a.get("base") or state["base"]["ref"], cwd=state["repo"], create=True)
     pl.firstmate_http.write_json(rec / "criteria.json", crit)
-    (rec / "pre-brief.md").write_text(rb.pre_brief(parents, key, crit, a["layers"], state["repo"]))
+    (rec / "pre-brief.md").write_text(rb.pre_brief(pl.scope, pl.rules(), parents, key, crit, a["layers"], state["repo"], pl.candidates_file()))
     state.update(worktree=plan["path"], base={"ref": plan["base"], "commit": plan["commit"]}, layers=a["layers"])
     pl.render_section(rec, "approach", approach_section(a, plan))
     pl.advance(rec, state, "implementing", "pickup_approve")

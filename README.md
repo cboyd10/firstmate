@@ -47,9 +47,9 @@ tokens.
 
 | Folder | What |
 |---|---|
-| `skills/work/` | Team skills: plan-jira-issues, jira-formats, pickup-issue, review-pr, review-pr-comments, and libraries atlassian-client, review-checks, and team-ruleset |
+| `skills/work/` | Team skills: plan-jira-issues, jira-formats, pickup-issue, review-pr, review-pr-comments, and libraries atlassian-client and team-ruleset |
 | `skills/personal/` | The lead's own: plan-github-issues, github-formats, and library personal-ruleset (`--all` links it) |
-| `skills/shared/` | Skills any bucket uses: grilling, domain-modeling, grill-with-docs, tdd, and libraries planning-loop, issue-content, code-breakdown, shared-ruleset, and worktree-conventions |
+| `skills/shared/` | Skills any bucket uses: grilling, domain-modeling, grill-with-docs, tdd, and libraries planning-loop, issue-content, code-breakdown, review-checks, shared-ruleset, and worktree-conventions |
 | `scripts/` | `link-skills.sh` and maintainer tools |
 | `tests/` | `python3 -m unittest discover -s tests` |
 

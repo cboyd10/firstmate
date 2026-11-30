@@ -1,4 +1,4 @@
-<!-- Audience: human + agent. Team ruleset: automated tests. -->
+<!-- Audience: human + agent. Shared ruleset: automated tests. -->
 # Testing
 
 ### TEST-1 · A change with testable behavior has meaningful tests

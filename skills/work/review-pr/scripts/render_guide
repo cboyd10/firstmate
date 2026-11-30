@@ -35,10 +35,17 @@ sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
 # Find the atlassian-client library by name from this file's real location.
 sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
 import firstmate_http  # noqa: E402
-# Validation helpers live in the review-checks library, found the same way.
-sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/review-checks/scripts"))))
-from review_validate import (  # noqa: E402,F401  (re-exported: review_finish and tests use these names here)
-    PLANNED_SECTIONS, Errors, check_loc, has_planned_criteria, issue_corpus, load_entries, need, normalize)
+# Validation helpers live in the review-checks library; the issue's text comes through
+# jira-formats' scope module and the rules through pr_brief's rulesets.
+sys.path.insert(0, str(HERE))
+import pr_brief  # noqa: E402
+from review_validate import Errors, check_loc, need, normalize  # noqa: E402,F401  (re-exported: review_finish and tests use these names here)
+from jira_review_scope import PLANNED_SECTIONS, has_planned_criteria, issue_corpus  # noqa: E402,F401  (re-exported likewise)
+
+
+def load_entries():
+    """{id: entry} for every rule and category in the rulesets a PR review loads."""
+    return pr_brief.rules().entries()
 
 SEVERITY = {"block": "Blocking", "nonblock": "Non-blocking", "question": "Question"}
 GROUPS = [("block", "g-block", "Blocking"), ("nonblock", "g-nonblock", "Non-blocking"), ("question", "g-question", "Questions")]

@@ -1,4 +1,4 @@
-<!-- Audience: agent. The review of one PR: read CHECKS.md and brief.md, write review.json and threads.json. Read by a batch subagent, or inline in a single-PR run. -->
+<!-- Audience: agent. The review of one PR: read CHECKS.md, REVIEW-SCOPE.md, and brief.md, write review.json and threads.json. Read by a batch subagent, or inline in a single-PR run. -->
 # Reviewing one PR
 
 You review one PR from its folder's `brief.md` and write `review.json`. The
@@ -10,8 +10,10 @@ and refuse to render until they resolve.
 
 1. Read `~/.agents/skills/review-checks/CHECKS.md` in full. It says
    how to judge: scope, issue checks, coverage, findings, candidates,
-   re-reviews, and repo docs. This file adds what only a review guide
-   needs.
+   re-reviews, and repo docs. Then read
+   `~/.agents/skills/jira-formats/REVIEW-SCOPE.md`, the scope file: what
+   a Jira key and issue hold the PR to. This file adds what only a review
+   guide needs.
 2. Read `{folder}/brief.md` in full. It holds the PR, its issue, the rules
    for the layers it touches, the categories, repo docs, any previous review,
    the existing threads, and the diff.

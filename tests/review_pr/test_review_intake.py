@@ -56,7 +56,7 @@ class DiffTextTest(unittest.TestCase):
         hunk = {"lines": [ctx(9, 10, "a"), {"type": "REMOVED", "old": 10, "new": None, "text": "b"}, add(11, "c")],
                 "truncated": True}
         self.assertEqual(intake.diff_text([hunk]).splitlines(), [
-            "@@ near line 10 @@", "   10   a", "   10 - b", "   11 + c", "      … hunk truncated by Bitbucket"])
+            "@@ near line 10 @@", "   10   a", "   10 - b", "   11 + c", "      … hunk truncated by the server"])
 
 
 class RouteTest(unittest.TestCase):

@@ -11,7 +11,8 @@ You review one round of a pickup ("Review {KEY} round {N}. Record:
 {record}."). You judge; you never change code.
 
 1. Read `~/.agents/skills/review-checks/CHECKS.md` in full. Local mode
-   applies.
+   applies. Then read `~/.agents/skills/jira-formats/REVIEW-SCOPE.md`,
+   the scope file: what a Jira key and issue hold the change to.
 2. Read `{record}/round-{N}/brief.md` in full, then `{record}/criteria.json`.
    The brief holds the issue, the rules, the APPROACH with its test seams
    and no-TDD lines, the implementer's choices (the description, for

@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 """
-review_brief: build the brief a review reads. Shared by review-pr and
-pickup-issue (review-checks library).
+review_brief: build the brief a review reads (review-checks library).
 
-Usage:
-  review_brief.py --pre --issue ISSUE.json --layers L,... --repo PATH --out DIR
+Usage (every mode also takes --scope FILE --rulesets NAME,... [--candidates FILE]):
+  review_brief.py --pre --issue ISSUE.json --key KEY [--layers L,...] [--criteria FILE]
+                  [--repo PATH] --out DIR
       PRE-REVIEW BRIEF: writes DIR/pre-brief.md and DIR/criteria.json
       (criteria rows with IDs; no diff).
-  review_brief.py --local --worktree PATH --base COMMIT --tree SHA
-                  --criteria criteria.json --approach approach.json
+  review_brief.py --local --issue ISSUE.json --key KEY --worktree PATH --base COMMIT
+                  --tree SHA --criteria criteria.json --approach approach.json
                   --trace trace.json [--previous DIR ...] [--since SHA] --out FILE
       REVIEW BRIEF for a local change: the diff from COMMIT to the snapshot
       tree SHA, plus the APPROACH, the choices, and earlier rounds.
 
-As a module: review-pr's review_intake calls brief() with a fetched PR; the
-pre and local modes above call it the same way. Read-only toward git.
+  --scope       the tracker's scope module (a .py file): it reads the issue
+  --rulesets    the rulesets to load, in order (review_rules)
+  --candidates  the running candidates list, for the slugs already on it
+
+As a module: a pull request skill builds its own brief from the parts here
+(rules_section, diff_lines, repo_docs_lines, since_diff); pre_brief() and
+local_brief() take the scope module and a review_rules.Rules. The shared
+core never parses an issue: the scope module does (CHECKS.md §1).
+Read-only toward git.
 """
 
 import argparse
@@ -26,11 +33,8 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
-# Find the atlassian-client library by name from this file's real location.
-sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
-import firstmate_http  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from review_validate import has_planned_criteria, normalize  # noqa: E402
+import review_rules  # noqa: E402
 
 GLOSSARY_LIMIT = 20_000
 GLOSSARY_PATHS = [".claude/context/GLOSSARY.md", ".claude/context/CONTEXT.md"]
@@ -150,23 +154,8 @@ def diff_text(hunks):
             number = line["old"] if line["type"] == "REMOVED" else line["new"]
             out.append(f"{number if number is not None else '':>5} {sign} {line['text']}")
         if h.get("truncated"):
-            out.append("      … hunk truncated by Bitbucket")
+            out.append("      … hunk truncated by the server")
     return "\n".join(out)
-
-
-def thread_lines(message, depth=0):
-    indent = "  " * depth
-    text = (message.get("text") or "").strip().replace("\n", f"\n{indent}  ")
-    lines = [f"{indent}- **{message['author']}** ({message.get('created') or ''}, id {message['id']}): {text}"]
-    for reply in message.get("replies", []):
-        lines.extend(thread_lines(reply, depth + 1))
-    return lines
-
-
-def thread_header(n, t):
-    where = f"{t['file']}:{t['line']}" if t.get("file") else "PR-level"
-    orphaned = " (orphaned: the line changed since)" if t.get("orphaned") else ""
-    return f"### C{n} · Bitbucket id {t['id']} · {t['state']} {t['kind']} · {where}{orphaned}"
 
 
 def layer_files(files):
@@ -187,119 +176,19 @@ def layer_files(files):
     return list(dict.fromkeys(names))
 
 
-def slugs_in(name):
-    path = firstmate_http.ruleset_file(name)
-    return re.findall(r"`?((?:rule|lint):[a-z0-9-]+:[a-z0-9-]+)`?", path.read_text()) if path.exists() else []
-
-
-def rules_section(files, reviews_root, names=None):
-    """Layer rules (picked from the changed files, or the given file names), categories, and candidate slugs."""
-    out = ["## Rules", "", "The team ruleset for the layers this change touches, then the review categories. "
-           "Severity follows CHECKS.md §4's table.", ""]
-    for name in (names or layer_files(files)) + ["categories.md"]:
-        path = firstmate_http.ruleset_file(name)
-        if path.exists():
-            body = re.sub(r"^<!--.*?-->\n", "", path.read_text(), flags=re.S)
-            out += [f"### File: {name}", "", body.strip(), ""]
-    ignored = slugs_in("ignored.md") + slugs_in("lint-candidates.md")
-    existing = sorted((load(reviews_root / "candidates.json", {}) or {}).keys())
+def rules_section(rules, files, candidates=None, names=None):
+    """Layer rules from every named ruleset (layers picked from the changed files, or the given file names),
+    categories, and candidate slugs. candidates: the running list's path, or None."""
+    out = ["## Rules", "", f"The rulesets ({', '.join(rules.names)}) for the layers this change touches, then the "
+           "review categories. Severity follows CHECKS.md §4's table.", ""]
+    for label, body in rules.sections((names or layer_files(files)) + ["categories.md"]):
+        out += [f"### File: {label}", "", body, ""]
+    ignored = rules.slugs("ignored.md") + rules.slugs("lint-candidates.md")
+    existing = sorted((load(candidates, {}) or {}).keys()) if candidates else []
     out += ["### Candidate slugs", "",
             "Never offer these (ignored or sent to lint): " + (", ".join(f"`{s}`" for s in ignored) or "none yet."),
             "", "Already on the running list; reuse the slug for the same thing: " + (", ".join(f"`{s}`" for s in existing) or "none yet."), ""]
     return out
-
-
-def header_lines(pr, role, clone_note, run_no):
-    author = pr["author"]["display"] if isinstance(pr["author"], dict) else pr["author"]
-    return [f"# {pr['title']}", "",
-            f"- PR: {pr['url']}",
-            f"- Author: {author}",
-            f"- Your role: {'author (your own PR)' if role == 'author' else 'reviewer'}",
-            f"- Branches: `{pr['from_branch']}` → `{pr['to_branch']}`",
-            f"- Head commit: `{pr['head_commit']}`",
-            f"- Code context: {clone_note}",
-            f"- Run: {run_no}", ""]
-
-
-def issue_lines(pr, parents, this="this PR"):
-    if not parents:
-        return ["## Issue", "", "No Jira issue: Purpose and Coverage are omitted. Write a no-issue review (CHECKS.md §1).", ""]
-    out = []
-    for parent in parents:
-        out += [f"## Issue {parent['key']} ({parent['type']}, {parent['status']}): {parent['summary']}", ""]
-        if parent.get("epic"):
-            out += [f"Epic: {parent['epic']}", ""]
-        for heading, text in parent["sections"].items():
-            out += [f"### {'Description' if heading == '_intro' else heading}", "", text, ""]
-        subs = parent["subtasks"]
-        if subs["acceptance_criteria"]:
-            out += ["### Acceptance criteria (sub-tasks)", ""]
-            for c in subs["acceptance_criteria"]:
-                out.append(f"- {c['key']} ({c['status']}): {c['summary']}")
-                if c["description"].strip():
-                    out.append("  " + c["description"].strip().replace("\n", "\n  "))
-            out.append("")
-        task_keys = [t["key"] for t in subs["technical_tasks"]]
-        if subs["technical_tasks"]:
-            out += [f"### Technical tasks (only {this}'s task in full; criteria of the others are `elsewhere`)", ""]
-            for t in subs["technical_tasks"]:
-                mine = t["key"] in pr["jira_keys"]
-                out.append(f"- {t['key']} ({t['status']}): {t['summary']}{f'  ← {this}' if mine else ''}")
-                if mine and t["description"].strip():
-                    out.append("  " + t["description"].strip().replace("\n", "\n  "))
-            out.append("")
-        for group in ("defects", "other"):
-            for s in subs[group]:
-                out.append(f"- {s['type']} {s['key']} ({s['status']}): {s['summary']}")
-        unmatched = [k for k in pr["jira_keys"] if k in parent["via"] and k != parent["key"] and k not in task_keys]
-        if parent["key"] not in pr["jira_keys"] and not any(k in task_keys for k in pr["jira_keys"]):
-            unmatched = unmatched or [k for k in pr["jira_keys"] if k in parent["via"]]
-        if unmatched:
-            out += ["", f"The PR title's key {', '.join(unmatched)} couldn't be matched to a technical task: review against the "
-                        "whole parent and add an Issue gaps entry saying so (CHECKS.md §1)."]
-        out.append("")
-    return out
-
-
-def previous_review_lines(previous, dismissed, since):
-    if not previous:
-        return []
-    out = ["## Previous review", "", f"Reviewed at commit `{previous.get('commit', '')[:12]}`. Keep every ID; re-check each open finding.", ""]
-    top = 0
-    for f in previous.get("findings", []):
-        top = max(top, int(f["id"][1:]))
-        loc = ", ".join(f"{l['file']}:{l.get('line', '')}" for l in f.get("locations", []))
-        state = "dismissed" if f["id"] in dismissed else f["status"]
-        out.append(f"- {f['id']} · {f['severity']} · {state} · {loc} · {f['title']}")
-    changed_files = (since or {}).get("files") or {}
-    if dismissed:
-        out += ["", "Dismissed by the reader (don't raise again unless marked “code changed since”):"]
-        for fid, d in dismissed.items():
-            touched = any(set(changed_files.get(l["file"], [])) & set(range(l.get("line") or 0, (l.get("end") or l.get("line") or 0) + 1))
-                          for l in d.get("locations", []))
-            out.append(f"- {fid}: {d['reason']}" + ("  ← code changed since" if touched else ""))
-    out += ["", f"Highest finding ID so far: F{top}. New findings start at F{top + 1}.", ""]
-    return out
-
-
-def brief(pr, parents, role, clone, clone_note, run_no, previous, dismissed, since, since_text, reviews_root):
-    lines = header_lines(pr, role, clone_note, run_no)
-    lines += ["## PR description", "", pr["description"].strip() or "_No description._", ""]
-    lines += issue_lines(pr, parents)
-    lines += rules_section(pr["files"], reviews_root)
-    if clone:
-        lines += repo_docs_lines(clone, pr["head_commit"])
-    lines += previous_review_lines(previous, dismissed, since)
-    if since_text is not None:
-        lines += ["## Since your last review", "", f"`git diff {since['from_commit'][:12]} {pr['head_commit'][:12]}` (3 context lines):", "",
-                  "```diff", since_text.strip() or "(no changes)", "```", ""]
-    elif since:
-        lines += ["## Since your last review", "", f"No since-diff ({since['fallback']}): do a full review that keeps the IDs.", ""]
-    lines += [f"## Existing threads ({len(pr['threads'])})", ""]
-    for n, t in enumerate(pr["threads"], 1):
-        lines += [thread_header(n, t), ""] + thread_lines(t) + [""]
-    lines += diff_lines(pr["files"], 3 if clone else 10)
-    return "\n".join(lines)
 
 
 def repo_docs_lines(clone, commit):
@@ -331,122 +220,6 @@ def diff_lines(files, context):
 
 # ---------- criteria rows (pre mode) ----------
 
-BULLET = re.compile(r"^\s*(?:[*#-]+|\d+\.)\s+(.*\S)\s*$")
-CODE_PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)+[\w.-]+\.(?:java|kt|ts|html|scss|css|sql|xml|ya?ml|properties|json))\b")
-NOT_LAYERS = {"README", "all-layers", "categories", "ignored", "lint-candidates"}
-
-
-def bullets(text):
-    return [m.group(1).strip() for line in (text or "").splitlines() if (m := BULLET.match(line))]
-
-
-def lines_or_bullets(text):
-    """Bullets when the text has any; otherwise its non-empty lines (a short Technical requirements part)."""
-    found = bullets(text)
-    return found or [l.strip() for l in (text or "").splitlines() if l.strip()]
-
-
-def task_part(body, name):
-    """The text of one `*{name}:*` (or `h3. {name}`) part of a technical task, or None."""
-    m = re.search(rf"(?msi)^(?:\*{re.escape(name)}:\*|h3\.\s*{re.escape(name)}:?\s*$)(.*?)(?=^\*[A-Z][^*\n]*:\*|^h3\.|\Z)", body or "")
-    return m.group(1) if m else None
-
-
-def section(parent, name):
-    for heading, text in parent.get("sections", {}).items():
-        if heading.strip().lower().rstrip(":") == name.lower():
-            return text
-    return ""
-
-
-def locate(parents, key):
-    """(parent, kind, sub-task) for a key: kind is parent, bug, task, defect, or other."""
-    for parent in parents:
-        if parent["key"] == key:
-            return parent, ("bug" if parent.get("type") == "Bug" else "parent"), None
-        for group, kind in (("technical_tasks", "task"), ("defects", "defect"), ("acceptance_criteria", "other"), ("other", "other")):
-            for sub in parent.get("subtasks", {}).get(group, []):
-                if sub["key"] == key:
-                    return parent, kind, sub
-    return None, None, None
-
-
-def strip_test(text):
-    return re.sub(r"^Test:\s*", "", text.strip(), flags=re.I)
-
-
-def parent_rows(parent):
-    """[(type, quote, source)] from the parent's planned sections, in issue order."""
-    k = parent["key"]
-    rows = [("TR", t, f"{k} · Technical requirements") for t in lines_or_bullets(section(parent, "Technical requirements"))]
-    rows += [("TC", t, f"{k} · Test criteria") for t in bullets(section(parent, "Test criteria"))]
-    acs = [(s["summary"].strip(), f"{k} · Acceptance criterion {s['key']}") for s in parent.get("subtasks", {}).get("acceptance_criteria", [])]
-    acs = acs or [(t, f"{k} · Acceptance Criteria") for t in bullets(section(parent, "Acceptance Criteria"))]
-    rows += [("SS" if t.lower().startswith("should still") else "AC", t, src) for t, src in acs]
-    return rows
-
-
-def extract_criteria(parents, key):
-    """criteria.json for the key: rows with IDs and scope, numbered per type in issue order (CHECKS.md §1)."""
-    parent, kind, sub = locate(parents, key)
-    if parent is None:
-        raise ValueError(f"{key} isn't in the issue record")
-    of = f" of {parent['key']}" if sub else ""
-    scope_text = f"{kind} {key}{of}"
-    planned = has_planned_criteria([parent])
-    if not planned:
-        return {"scope": scope_text, "kind": kind, "planned": False, "rows": []}
-    rows = [{"type": t, "quote": q, "source": s, "scope": "in"} for t, q, s in parent_rows(parent)]
-    if kind == "task":
-        tasks = parent.get("subtasks", {}).get("technical_tasks", [])
-        met = {t["key"]: [strip_test(b) for b in bullets(task_part(t.get("description"), "Criteria met"))] for t in tasks}
-        mine = {normalize(b) for b in met.get(key, [])}
-        for r in rows:
-            if r["type"] not in ("AC", "TC"):
-                continue
-            n = normalize(r["quote"])
-            if n in mine:
-                mine.discard(n)
-                continue
-            owner = next((t for t, bs in met.items() if t != key and n in {normalize(b) for b in bs}), None)
-            r["scope"], r["reason"] = "elsewhere", (f"delivered by {owner}" if owner else "in no task's Criteria met")
-        for b in bullets(task_part(sub.get("description"), "Criteria met")):
-            if normalize(strip_test(b)) in mine:
-                rows.append({"type": "TC" if re.match(r"Test:", b.strip(), re.I) else "AC", "quote": strip_test(b),
-                             "source": f"{key} · Criteria met", "scope": "in"})
-        merge = (task_part(sub.get("description"), "Merge check") or "").strip()
-        if merge:
-            rows.append({"type": "TC", "quote": " ".join(merge.split()), "source": f"{key} · Merge check", "scope": "in"})
-    elif kind == "defect":
-        told = normalize(f"{sub.get('summary', '')} {sub.get('description', '')}")
-        named = [r for r in rows if r["type"] in ("AC", "TC") and normalize(r["quote"]) in told]
-        for r in rows:
-            if r["type"] == "SS" or (r["type"] in ("AC", "TC") and r not in named):
-                r["scope"], r["reason"] = "na", f"not the behavior {key} says broke"
-        if not named:
-            rows.append({"type": "AC", "quote": sub["summary"].strip(), "source": f"{key} · Defect", "scope": "in"})
-    counts = {}
-    for r in rows:
-        counts[r["type"]] = counts.get(r["type"], 0) + 1
-        r["id"] = f"{r['type']}-{counts[r['type']]}"
-    rows = [{"id": r["id"], **{k: v for k, v in r.items() if k != "id"}} for r in rows]
-    return {"scope": scope_text, "kind": kind, "planned": True, "rows": rows}
-
-
-def guide_layers(parents, key):
-    """Layer names picked from the paths the Implementation guide names."""
-    parent, _, sub = locate(parents, key)
-    text = section(parent, "Implementation guide") if parent else ""
-    if sub:
-        text += "\n" + (task_part(sub.get("description"), "Implementation guide") or "")
-    paths = [{"path": p} for p in CODE_PATH.findall(text)]
-    return [n.removesuffix(".md") for n in layer_files(paths) if n != "all-layers.md"]
-
-
-def known_layers():
-    return sorted(p.stem for p in firstmate_http.RULESET_DIR.glob("*.md") if p.stem not in NOT_LAYERS)
-
-
 def layer_names(layers):
     return ["all-layers.md"] + [f"{l}.md" for l in layers if l != "all-layers"]
 
@@ -463,15 +236,14 @@ def criteria_lines(criteria):
     return out + [""]
 
 
-def pre_brief(parents, key, criteria, layers, repo):
+def pre_brief(scope, rules, issue, key, criteria, layers, repo, candidates=None):
     """The PRE-REVIEW BRIEF: issue, criteria rows, the layers' rules, repo docs; no diff."""
-    parent, _, _ = locate(parents, key)
-    lines = [f"# PRE-REVIEW BRIEF · {key}: {parent['summary'] if parent else ''}", "",
+    lines = [f"# PRE-REVIEW BRIEF · {key}: {scope.summary(issue, key)}", "",
              "What the review will hold this change to, read before any code. Layers: "
              + (", ".join(layers) or "none named yet") + ".", ""]
     lines += criteria_lines(criteria)
-    lines += issue_lines({"jira_keys": [key]}, parents, this="this pickup")
-    lines += rules_section([], firstmate_http.reviews_dir(), layer_names(layers))
+    lines += scope.issue_lines(issue, [key], this="this pickup")
+    lines += rules_section(rules, [], candidates, layer_names(layers))
     if repo:
         lines += repo_docs_lines(repo, "HEAD")
     return "\n".join(lines)
@@ -531,9 +303,9 @@ def parse_diff(text, patterns=()):
     return files
 
 
-def local_files(worktree, old, new):
+def local_files(rules, worktree, old, new):
     text = git(worktree, "diff", "-U3", "--no-color", "-M", old, new).stdout
-    return parse_diff(text, firstmate_http.read_list("generated-files.txt"))
+    return parse_diff(text, rules.read_list("generated-files.txt"))
 
 
 def approach_lines(approach):
@@ -582,17 +354,17 @@ def previous_rounds_lines(previous):
     return out + [f"Highest finding ID so far: F{top}. New findings start at F{top + 1}.", ""]
 
 
-def local_brief(worktree, base, tree, parents, key, criteria, approach, trace, round_no, previous=(), since=None):
+def local_brief(scope, rules, worktree, base, tree, issue, key, criteria, approach, trace, round_no, previous=(), since=None,
+                candidates=None):
     """The REVIEW BRIEF for one pickup round: the diff base → snapshot tree, plus the local sections."""
-    parent, _, _ = locate(parents, key)
-    lines = [f"# REVIEW BRIEF · {key} round {round_no}: {parent['summary'] if parent else ''}", "",
+    lines = [f"# REVIEW BRIEF · {key} round {round_no}: {scope.summary(issue, key)}", "",
              f"- Worktree: {worktree}", f"- Base commit: `{base}`", f"- Snapshot tree: `{tree}` (copy it into findings.json `tree`)",
              f"- Mode: {'full' if round_no == 1 else 'rereview'}", "- Code context: local mode; read files in the worktree directly, read-only (CHECKS.md §7).", ""]
     lines += approach_lines(approach)
     lines += choices_lines(trace)
     lines += criteria_lines(criteria)
-    lines += issue_lines({"jira_keys": [key]}, parents, this="this pickup")
-    lines += rules_section([], firstmate_http.reviews_dir(), layer_names(approach.get("layers", [])))
+    lines += scope.issue_lines(issue, [key], this="this pickup")
+    lines += rules_section(rules, [], candidates, layer_names(approach.get("layers", [])))
     lines += repo_docs_lines(worktree, tree)
     lines += previous_rounds_lines(previous)
     if since:
@@ -602,7 +374,7 @@ def local_brief(worktree, base, tree, parents, key, criteria, approach, trace, r
                       "```diff", text.strip() or "(no changes)", "```", ""]
         else:
             lines += ["## Since last round", "", "No since-diff (the last round's snapshot is gone): do a full re-review that keeps the IDs.", ""]
-    lines += diff_lines(local_files(worktree, base, tree), 3)
+    lines += diff_lines(local_files(rules, worktree, base, tree), 3)
     return "\n".join(lines)
 
 
@@ -615,6 +387,23 @@ def previous_from(dirs):
     return sorted(out, key=lambda x: x[0])
 
 
+def load_scope(path):
+    """The tracker's scope module from its file (CHECKS.md §1)."""
+    import importlib.util
+    path = pathlib.Path(path).resolve()
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_json(path, data):
+    path = pathlib.Path(path)
+    tmp = path.with_name(path.name + ".tmp")  # atomic: an interrupted run never leaves half a file
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
 def main():
     if sys.argv[1:] in (["-h"], ["--help"]):
         print(__doc__.strip())
@@ -624,28 +413,30 @@ def main():
     mode.add_argument("--pre", action="store_true")
     mode.add_argument("--local", action="store_true")
     for name in ("--issue", "--key", "--layers", "--repo", "--out", "--worktree", "--base", "--tree", "--criteria",
-                 "--approach", "--trace", "--since", "--round"):
+                 "--approach", "--trace", "--since", "--round", "--scope", "--rulesets", "--candidates"):
         ap.add_argument(name)
     ap.add_argument("--previous", nargs="*", default=[])
     a = ap.parse_args()
-    parents = load(a.issue) if a.issue else None
-    if parents is None or not a.key or not a.out:
-        sys.exit("review_brief.py: --issue, --key, and --out are required (see --help)")
+    issue = load(a.issue) if a.issue else None
+    if issue is None or not a.key or not a.out or not a.scope or not a.rulesets:
+        sys.exit("review_brief.py: --issue, --key, --out, --scope, and --rulesets are required (see --help)")
+    scope = load_scope(a.scope)
+    rules = review_rules.Rules(a.rulesets.split(","))
     if a.pre:
         out = pathlib.Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
-        criteria = load(a.criteria) if a.criteria else extract_criteria(parents, a.key)
-        layers = a.layers.split(",") if a.layers else guide_layers(parents, a.key)
+        criteria = load(a.criteria) if a.criteria else scope.extract_criteria(issue, a.key)
+        layers = a.layers.split(",") if a.layers else scope.guide_layers(issue, a.key)
         if not a.criteria:
-            firstmate_http.write_json(out / "criteria.json", criteria)
-        (out / "pre-brief.md").write_text(pre_brief(parents, a.key, criteria, layers, a.repo))
+            write_json(out / "criteria.json", criteria)
+        (out / "pre-brief.md").write_text(pre_brief(scope, rules, issue, a.key, criteria, layers, a.repo, a.candidates))
         print(f"{out / 'pre-brief.md'} · {len(criteria['rows'])} criteria rows · layers: {', '.join(layers) or 'none'}")
         return
     need = [a.worktree, a.base, a.tree, a.criteria, a.approach, a.trace]
     if not all(need):
         sys.exit("review_brief.py --local needs --worktree, --base, --tree, --criteria, --approach, and --trace")
-    text = local_brief(a.worktree, a.base, a.tree, parents, a.key, load(a.criteria), load(a.approach), load(a.trace, {}),
-                       int(a.round or 1), previous_from(a.previous), a.since)
+    text = local_brief(scope, rules, a.worktree, a.base, a.tree, issue, a.key, load(a.criteria), load(a.approach),
+                       load(a.trace, {}), int(a.round or 1), previous_from(a.previous), a.since, a.candidates)
     pathlib.Path(a.out).write_text(text)
     print(a.out)
 

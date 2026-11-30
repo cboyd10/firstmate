@@ -104,7 +104,7 @@ Write `{record}/approach.json` (RECORD.md). In it:
   task's Merge check (its own `TC` row) becomes a test seam, or a no-TDD line
   whose check is a verify step. Each test seam
   says what it catches and what it misses.
-- **No-TDD lines:** TDD applies wherever team-ruleset TEST-1 says behavior
+- **No-TDD lines:** TDD applies wherever shared-ruleset TEST-1 says behavior
   is testable. Anything else (client styling, configuration, a pure
   migration script) gets a line with its reason and the check that replaces
   TDD.

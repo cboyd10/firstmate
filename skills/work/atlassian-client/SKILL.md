@@ -1,6 +1,6 @@
 ---
 name: atlassian-client
-description: Reference files only, never a task. Read-only Jira and Bitbucket client scripts (jira_fetch, firstmate_http, firstmate_issue) that plan-jira-issues, review-pr, review-checks, and pickup-issue scripts import. Not for direct use.
+description: Reference files only, never a task. Read-only Jira and Bitbucket client scripts (jira_fetch, firstmate_http, firstmate_issue) that plan-jira-issues, review-pr, and pickup-issue scripts import. Not for direct use.
 disable-model-invocation: true
 user-invocable: false
 ---
@@ -20,5 +20,5 @@ name from their own real location; nothing loads this file as a task.
   Jira status names.
 
 Used by: plan-jira-issues (jira_intake, jira_lint),
-review-pr (every script), review-checks (review_brief), pickup-issue
+review-pr (every script), pickup-issue
 (pickup_start and the scripts that read its record).

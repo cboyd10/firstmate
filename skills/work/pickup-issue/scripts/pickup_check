@@ -187,7 +187,7 @@ def main():
     approach, crit = pl.load(rec / "approach.json"), pl.criteria(rec)
     trace = pl.load(rec / "trace.json")
     state["check_runs"] += 1
-    problems = static_problems(wt, state["base"]["commit"], crit, approach, trace, rv.load_entries())
+    problems = static_problems(wt, state["base"]["commit"], crit, approach, trace, pl.rules().entries())
     results = [] if problems else run_verify(wt, rec, state["check_runs"], approach["verify"])
     failed = problems + [f"verify {name}: {note} · {log}" for name, ok, _, log, note in results if not ok]
     if failed:
@@ -209,7 +209,8 @@ def main():
     since = state["snapshots"].get(str(n - 1)) if n > 1 else None
     pl.round_dir(rec, n).mkdir(exist_ok=True)
     brief = pl.round_dir(rec, n) / "brief.md"
-    brief.write_text(rb.local_brief(wt, state["base"]["commit"], tree, pl.issue(rec), key, crit, approach, trace, n, previous, since))
+    brief.write_text(rb.local_brief(pl.scope, pl.rules(), wt, state["base"]["commit"], tree, pl.issue(rec), key, crit, approach, trace,
+                                    n, previous, since, pl.candidates_file()))
     pl.render_section(rec, "implementation", implementation_section(trace, crit))
     pl.render_section(rec, "checks", checks_section(state, results, []))
     state["round"] = n

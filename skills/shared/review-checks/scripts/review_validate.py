@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
 """
-review_validate: format checks, issue-quote checks, and the candidates merge
-shared by review-pr and pickup-issue (review-checks library).
+review_validate: format checks, quote matching, the local-round validators,
+and the candidates merge (review-checks library).
 
-As a module only. review-pr's render_guide validates review.json with these
-helpers; pickup-issue's pickup_round calls validate_findings() and
-validate_routing(). Every error names the file and the path inside it.
+As a module only. A pull request review validates its own output with these
+helpers; a local review round calls validate_findings() and
+validate_routing(). Issue text reaches them already flattened by the
+tracker's scope module (its issue_corpus); rule and category IDs come from
+review_rules. Every error names the file and the path inside it.
 """
 
+import datetime
 import json
 import pathlib
 import re
 import sys
 
 sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
-# Find the atlassian-client library by name from this file's real location.
-sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
-import firstmate_http  # noqa: E402
-
-PLANNED_SECTIONS = ("criteria met", "merge check", "technical requirements", "should still")
 
 
 class Errors(list):
@@ -64,82 +62,14 @@ def normalize(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def issue_corpus(jira):
-    parts = []
-    for parent in jira:
-        parts.append(parent.get("summary", ""))
-        parts.extend(parent.get("sections", {}).values())
-        for group in parent.get("subtasks", {}).values():
-            for sub in group:
-                parts += [sub.get("summary", ""), sub.get("description", "")]
-    return " \u0000 ".join(normalize(p) for p in parts)
-
-
-def has_planned_criteria(jira):
-    for parent in jira:
-        names = [n.lower() for n in parent.get("sections", {})]
-        subs = parent.get("subtasks", {})
-        if subs.get("acceptance_criteria"):
-            return True
-        texts = [s.get("description", "") for s in subs.get("technical_tasks", [])]
-        if any(any(n.startswith(p) for p in PLANNED_SECTIONS) for n in names):
-            return True
-        # A task part is `*Criteria met:*` (jira-formats) or, in older issues, `h3. Criteria met`.
-        if any(re.search(r"^\s*(?:h3\.\s*|\*)(" + "|".join(PLANNED_SECTIONS) + ")", t, re.I | re.M) for t in texts):
-            return True
-    return False
-
-
-def load_entries():
-    """{id: entry} from the ruleset's layer files and categories.md."""
-    entries = {}
-    folder = firstmate_http.RULESET_DIR
-    files = [p for p in sorted(folder.glob("*.md")) if p.name not in ("README.md", "categories.md", "ignored.md", "lint-candidates.md")]
-    files.append(folder / "categories.md")
-    for path in files:
-        if not path.exists():
-            continue
-        current, key = None, None
-        for line in path.read_text().splitlines():
-            m = re.match(r"^### (\S+) · (.+)$", line)
-            if m:
-                current = {"id": m.group(1), "text": m.group(2), "meta": "", "why": "", "instead": "", "body": "", "file": path.stem}
-                entries[current["id"]] = current
-                key = None
-                continue
-            if not current or not line.strip():
-                continue
-            if not current["meta"]:
-                current["meta"] = line.strip()
-            elif line.startswith("Why:"):
-                current["why"], key = line[4:].strip(), "why"
-            elif line.startswith("Instead:"):
-                current["instead"], key = line[8:].strip(), "instead"
-            elif key:
-                current[key] += " " + line.strip()
-            else:
-                current["body"] += (" " if current["body"] else "") + line.strip()
-    for e in entries.values():
-        meta = [m.strip() for m in e["meta"].split("·")]
-        e["kind"] = "category" if ("category" in meta[0] or "lens" in meta[0]) else "rule"
-        src = next((m[5:].strip() for m in meta if m.startswith("from:")), "")
-        if e["kind"] == "rule":
-            e["status"], e["mode"] = meta[0], (meta[1] if len(meta) > 1 else "")
-            e["source"], e["name"] = f"{e['file']} · {src}", e["id"]
-        else:
-            e["status"], e["mode"], e["source"] = meta[0], "", src
-            e["name"], e["text"] = e["text"], e["body"]
-    return entries
-
-
 def merge_candidates(path, cands, source):
-    """Add candidates to the running list at path; source names the PR folder or pickup. Returns the count."""
+    """Add candidates to the running list at path; source names the review (a PR folder, a pickup). Returns the count."""
     if not cands:
         return 0
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(path.read_text()) if path.exists() else {}
-    today = firstmate_http.now()[:10]
+    today = datetime.date.today().isoformat()
     for c in cands:
         entry = data.setdefault(c["id"], {"kind": c["kind"], "text": c["text"], "draft": c.get("draft"),
                                           "prs": [], "examples": [], "first_seen": today, "decision": None})
@@ -149,11 +79,13 @@ def merge_candidates(path, cands, source):
                 entry["examples"].append({"pr": source, **c["example"]})
         entry["hits"] = len(entry["prs"])
         entry["last_seen"] = today
-    firstmate_http.write_json(path, data)
+    tmp = path.with_name(path.name + ".tmp")  # atomic: an interrupted run never leaves half a file
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
     return len(cands)
 
 
-# ---------- pickup-issue round files ----------
+# ---------- pickup rounds (local mode) ----------
 
 SEVERITIES = ("block", "nonblock", "question")
 STATUSES = ("met", "not_met", "cant_tell", "elsewhere", "na")
@@ -165,7 +97,7 @@ RESOLUTIONS = ("fix", "accepted", "review-error")
 
 def validate_findings(f, errs, *, round_no, tree, criteria, previous_ids, corpus, entries, file="findings.json"):
     """One pickup round's findings.json, checked against the round, criteria.json rows, earlier rounds'
-    finding IDs, the issue text, and the ruleset's rule and category IDs."""
+    finding IDs, the issue text (corpus), and the rulesets' rule and category IDs (entries)."""
     if not isinstance(f, dict):
         errs.add(file, "", "expected a JSON object")
         return

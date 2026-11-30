@@ -118,7 +118,7 @@ def main():
     errs = rv.Errors()
     rv.validate_findings(findings, errs, round_no=n, tree=state["snapshots"].get(str(n)), criteria=crit,
                          previous_ids=[f["id"] for f in (previous or {}).get("findings", [])],
-                         corpus=rv.issue_corpus(parents), entries=rv.load_entries())
+                         corpus=pl.scope.issue_corpus(parents), entries=pl.rules().entries())
     if errs:
         fail(errs)
     if check:
@@ -133,7 +133,7 @@ def main():
         fail(errs)
 
     if n not in state["candidates_merged"]:
-        merged = rv.merge_candidates(pl.firstmate_http.reviews_dir() / "candidates.json",
+        merged = rv.merge_candidates(pl.candidates_file(),
                                      findings.get("candidates", []), f"pickup {key}")
         state["candidates_merged"].append(n)
     else:

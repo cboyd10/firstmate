@@ -16,28 +16,21 @@ Issue-writing rules live in `jira-formats`, not here.
 ## Files
 
 One file per stack layer, created when its first rule exists. Consumers load
-the layers they touch, plus `all-layers.md` always. File names and ID prefixes
-follow shared-ruleset's list, so a rule keeps its ID when it moves.
-
-| File | Prefix | Covers |
-|---|---|---|
-| `oracle-sql.md` | SQL | schema, migrations, queries, DB access |
-| `spring-boot.md` | SB | back-end code |
-| `angular.md` | NG | front-end code |
-| `testing.md` | TEST | automated tests |
-| `all-layers.md` | ALL | naming, security, logging, error handling, process rules spanning layers |
+the layers they touch, plus `all-layers.md` always, from shared-ruleset and
+from here. File names and ID prefixes follow shared-ruleset's list, so a
+rule keeps its ID when it moves. Here today: `all-layers.md` (ALL),
+`oracle-sql.md` (SQL), `angular.md` (NG).
 
 Other files in this folder are not rules:
 
 | File | Holds | Used by |
 |---|---|---|
-| `categories.md` | The team PR expectations' review categories (blocking and non-blocking) and review lenses, in the rule format. A finding citing a category needs concrete evidence. | review-pr |
-| `ignored.md` | Rule and lint candidates the lead decided not to pursue, one slug and reason per line. Reviews never offer them again. | review-pr (ruleset-candidates, planned) |
-| `lint-candidates.md` | Candidates the lead decided belong in a linter, not the ruleset. | review-pr (ruleset-candidates, planned) |
-| `generated-files.txt` | Globs for generated and lock files; reviews show them collapsed and skip them in the model's diff. | review-pr scripts |
-| `bot-authors.txt` | Bitbucket usernames whose PRs batch reviews skip. | review-pr scripts |
+| `ignored.md` | Rule and lint candidates the lead decided not to pursue, for rules that would have joined this ruleset, one slug and reason per line. Reviews never offer them again. | review-checks, for review-pr and pickup-issue |
+| `lint-candidates.md` | Candidates the lead decided belong in a linter, not this ruleset. | review-checks, for review-pr and pickup-issue |
 
-To add a generated-file pattern or a bot account, add a line; no code changes.
+The review categories and the generated-files list are shared-ruleset's;
+the Bitbucket bot accounts batch reviews skip are review-pr's
+`bot-authors.txt`.
 
 ## Rule format
 

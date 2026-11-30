@@ -16,4 +16,6 @@ and the repo, and the lead can check every technical detail at review.
   and want Claude to hold it to the team format.
 
 No setup. Everything is in `SKILL.md`, which is also readable as a plain
-reference.
+reference. `REVIEW-SCOPE.md` and `scripts/jira_review_scope.py` are for
+reviews: they tell review-pr and pickup-issue what a Jira issue holds a
+change to.

@@ -3,7 +3,7 @@
 
 Terms the shared skills define for every bucket: grilling, domain-modeling,
 and tdd; the planning loop and its libraries (planning-loop, code-breakdown,
-issue-content); and the rulesets.
+issue-content); the rulesets; and review-checks.
 
 ## Terms
 
@@ -268,7 +268,8 @@ A library of code and test rules by stack layer, one file per layer, in one
 rule format with one ID space across every ruleset, so a rule keeps its ID
 when it moves between them. `shared-ruleset` holds the rules for every
 repo; a bucket may add its own for its repos. A planning **CONNECTOR**
-loads the rulesets it lists when a **TICKET** is written.
+loads the rulesets it lists when a **TICKET** is written; a review loads
+the rulesets its skill names, `shared-ruleset` first.
 _Avoid_: standards doc, style guide
 
 **RULE STATUS**:
@@ -280,3 +281,23 @@ wherever its **RULESET** applies). Only the lead adopts.
 How a rule may be broken: `always` (never; breaking it is an
 **ARCHITECTURAL DECISION**) or `justify` (allowed when the reason is
 written down and reviewed).
+
+### Review
+
+**REVIEW BRIEF**:
+The one file a review reads: the issue, the criteria rows, the rules for the
+layers touched, the categories, repo docs, earlier reviews, and the diff.
+Built by script, for a pull request or a local change.
+_Avoid_: brief (alone), when the kind matters
+
+**PRE-REVIEW BRIEF**:
+A **REVIEW BRIEF** with no diff, built before any code exists, so the
+implementer reads the criteria and rules the review will hold the code to.
+
+**SCOPE FILE**:
+A tracker's rules for what an issue holds a reviewed change to: which parts
+a key selects, which sections are planned criteria, and the planned
+approach. It lives in the tracker's format skill, with the scope module
+that reads the issue for the **REVIEW BRIEF**; the reviewing skill names
+both.
+_Avoid_: scope (alone), review scope

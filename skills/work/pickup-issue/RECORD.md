@@ -69,7 +69,8 @@ requirements, `SS` should still. `OC` rows come from approach.json's
 
 - `paths`: exact files, or folders ending in `/`. Every changed file must
   fall under one.
-- `layers`: team-ruleset layer names; they pick the rules both briefs carry.
+- `layers`: layer names from shared-ruleset and team-ruleset; they pick the
+  rules both briefs carry.
 - Every test seam has `catches` and `misses`. Every `no_tdd` line has a
   `reason` and a `check`.
 - At least one `verify` command. `timeout_min` defaults to 15; it's a

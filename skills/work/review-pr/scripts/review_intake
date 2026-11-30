@@ -7,7 +7,7 @@ Usage:
   review_intake PR-URL [PR-URL ...] these PRs, no filters, always a full review
   review_intake --comments PR-URL   this PR's comments only (review-pr-comments)
 
-Batch mode skips drafts, PRs by an author in the ruleset's bot-authors.txt,
+Batch mode skips drafts, PRs by an author in this skill's bot-authors.txt,
 and PRs with no Jira key in the title, then routes each remaining PR against
 its folder's state.json:
   full      no folder yet, or a new head commit
@@ -45,9 +45,10 @@ sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
 # Find the atlassian-client library by name from this file's real location.
 sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
 import firstmate_http  # noqa: E402
-# The brief builder lives in the review-checks library, found the same way.
-sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/review-checks/scripts"))))
-from review_brief import (  # noqa: E402,F401  (re-exported: tests and other scripts use these names here)
+# The PR brief, with review-checks' shared parts and this skill's rulesets.
+sys.path.insert(0, str(HERE))
+import pr_brief  # noqa: E402
+from pr_brief import (  # noqa: E402,F401  (re-exported: tests and other scripts use these names here)
     brief, diff_text, git, has_commit, header_lines, is_generated, layer_files, load, since_diff,
     thread_header, thread_lines, trim_hunks)
 
@@ -103,11 +104,9 @@ def comments_brief(pr, role, clone_note, run_no, previous_threads):
     lines += [f"- {tid}: {v['verdict']} · {v.get('label', '')} · {v.get('landed', '')}" for tid, v in verdicts.items()] or ["None yet."]
     lines.append("")
     rule_text = []
-    for name in ["all-layers.md", "spring-boot.md", "angular.md", "oracle-sql.md", "testing.md", "categories.md"]:
-        path = firstmate_http.ruleset_file(name)
-        if not path.exists():
-            continue
-        for block in re.split(r"(?=^### )", path.read_text(), flags=re.M):
+    rules = pr_brief.rules()
+    for _, body in rules.sections([f"{layer}.md" for layer in rules.layers()] + ["categories.md"]):
+        for block in re.split(r"(?=^### )", body, flags=re.M):
             m = re.match(r"### (\S+) ·", block)
             if m and m.group(1) in cited:
                 rule_text.append(block.strip())
@@ -224,8 +223,8 @@ def main():
     first_url = args.urls[0] if args.urls else ""
     host = pr_fetch.PR_URL.match(first_url).group(1) if first_url and pr_fetch.PR_URL.match(first_url) else None
     bitbucket = firstmate_http.Client("bitbucket", host)
-    bots = set(firstmate_http.read_list("bot-authors.txt"))
-    patterns = firstmate_http.read_list("generated-files.txt")
+    bots = set(pr_brief.bot_authors())
+    patterns = pr_brief.rules().read_list("generated-files.txt")
     now = firstmate_http.now()
 
     plan = []          # (item, route, reason)
