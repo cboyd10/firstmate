@@ -7,8 +7,13 @@ through.
 
 Usage:
   gh_lint <effort folder> <n>
+  gh_lint --file <path>
 
-Reads issues/<n>-*.md of the effort and its map row. The section and Review
+Reads issues/<n>-*.md of the effort and its map row. With --file it reads
+only the given file (a pickup's REVISION), refuses one with a `## Review`
+section, and skips the checks that need the map or the effort folder: G3's
+match against the map's blockers, G14, and G15's attachment files; it
+prints `Issue OK (standalone) · size ...` when clean. The section and Review
 orders and the required sections come from github-formats SKILL.md, the limits
 from this skill's PARAMETERS.md (Breakdown), and the judgment check IDs from
 issue-content CONTENT.md, issue-content UI-SPEC.md, and this skill's WRITE.md,
@@ -118,13 +123,19 @@ NUMBERED = re.compile(r"^\d+[.)] ")
 
 # ---------------------------------------------------------------- the checks
 
-def lint_problems(m, c, num):
-    row = m.row(num)
-    path, issue = gh_common.ticket(m, num)
+def lint_problems(m, c, num, path=None):
+    """(problems, size) for map ticket num, or with m None for the file at path alone."""
+    if m is None:
+        row, issue = None, gh_tables.parse(path.read_text(encoding="utf-8"))
+        if issue.has("Review"):
+            raise Refused(f"{path.name} has a ## Review section; a standalone file is a REVISION, which has none.")
+    else:
+        row = m.row(num)
+        path, issue = gh_common.ticket(m, num)
     text = issue.text
     order, required, review_order = formats()
     lim = limits()
-    home = gh_common.home_repo(m.dir)
+    home = gh_common.home_repo(m.dir) if m else ""
     review = issue.section("Review")
     without_review = text[:re.search(r"(?m)^## Review\s*$", text).start()] if issue.has("Review") else text
     hitl = issue.autonomy == "hitl"
@@ -164,7 +175,7 @@ def lint_problems(m, c, num):
         file_refs = []
         p.append(f"G3 {refusal}")
     map_refs = []
-    for b in row.blockers(m.by_key):
+    for b in (row.blockers(m.by_key) if row else []):
         blocker = m.by_num.get(b)
         if blocker is None:
             continue
@@ -174,7 +185,7 @@ def lint_problems(m, c, num):
             map_refs.append(gh_common.full_ref(blocker.key, home))
         else:
             p.append(f"G3 The home repo's origin isn't on GitHub, so #{b}'s id {blocker.key} can't be placed.")
-    if file_refs != sorted(map_refs) and not bad:
+    if row and file_refs != sorted(map_refs) and not bad:
         p.append(f"G3 Blocked by names {', '.join(file_refs) or 'nothing'}; the map's blockers are "
                  f"{', '.join(sorted(map_refs)) or 'none'}.")
 
@@ -303,7 +314,7 @@ def lint_problems(m, c, num):
             p.append(f"G15 {name} has no {stem}.png listed.")
         if ext == "png" and f"{stem}.html" not in listed:
             p.append(f"G15 {name} has no {stem}.html listed.")
-        if not (m.dir / "attachments" / name).exists():
+        if m and not (m.dir / "attachments" / name).exists():
             p.append(f"G15 attachments/{name} is listed but doesn't exist.")
         if name in posted:
             p.append(f"G15 The posted sections name {name}; attachments never reach GitHub.")
@@ -328,9 +339,9 @@ def line_around(text, index):
     return text[start:end if end != -1 else len(text)].strip()
 
 
-def cmd_lint(m, c, num):
-    problems, size = lint_problems(m, c, num)
-    head = problems or [f"Issue OK · size {size}"]
+def cmd_lint(m, c, num, path=None):
+    problems, size = lint_problems(m, c, num, path)
+    head = problems or [f"Issue OK{' (standalone)' if m is None else ''} · size {size}"]
     return head + [JUDGMENT_FOOTER], 1 if problems else 0
 
 
@@ -340,12 +351,19 @@ def main(argv):
     if argv[1:] in (["-h"], ["--help"]):
         print(__doc__.strip())
         return 0
-    if len(argv) != 3 or not argv[2].lstrip("#").isdigit():
+    standalone = len(argv) == 3 and argv[1] == "--file"
+    if len(argv) != 3 or not (standalone or argv[2].lstrip("#").isdigit()):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     try:
-        m, c = gh_common.load(argv[1])
-        out, code = cmd_lint(m, c, int(argv[2].lstrip("#")))
+        if standalone:
+            path = pathlib.Path(argv[2])
+            if not path.is_file():
+                raise Refused(f"{path} isn't a file.")
+            out, code = cmd_lint(None, None, None, path)
+        else:
+            m, c = gh_common.load(argv[1])
+            out, code = cmd_lint(m, c, int(argv[2].lstrip("#")))
     except Refused as refusal:
         print(f"Refused: {refusal}")
         return 1

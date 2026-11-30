@@ -91,7 +91,7 @@ SEVERITIES = ("block", "nonblock", "question")
 STATUSES = ("met", "not_met", "cant_tell", "elsewhere", "na")
 COMMENT_FIELDS = ("suggested_comment", "post_as", "talk", "talking_points", "pr_note")
 CAUSES = ("issue-gap", "deviation", "rule-miss", "regression")
-LEAD_RULES = ("1", "2", "3", "4", "5", "6", "stuck", "cap")
+USER_RULES = ("1", "2", "3", "4", "5", "6", "stuck", "cap")
 RESOLUTIONS = ("fix", "accepted", "review-error")
 
 
@@ -192,8 +192,8 @@ def validate_findings(f, errs, *, round_no, tree, criteria, previous_ids, corpus
 
 def validate_routing(routing, errs, *, findings, round_no, fix_attempts, closed=(), file="routing.json"):
     """One round's routing.json against its findings: one entry per open finding, a cause on each,
-    the six-rule route, and the lead's resolution. Refuses `fix` past a fix attempt or in round 3.
-    closed: IDs the lead already resolved accepted or review-error in an earlier round; they need no entry."""
+    the six-rule route, and the user's resolution. Refuses `fix` past a fix attempt or in round 3.
+    closed: IDs the user already resolved accepted or review-error in an earlier round; they need no entry."""
     if not isinstance(routing, dict):
         errs.add(file, "", "expected a JSON object keyed by finding ID")
         return
@@ -206,28 +206,28 @@ def validate_routing(routing, errs, *, findings, round_no, fix_attempts, closed=
         if fid not in open_ids:
             errs.add(file, p, "not an open finding in findings.json")
             continue
-        route = need(errs, file, p, r, "route", str, choices=["fix", "lead"])
+        route = need(errs, file, p, r, "route", str, choices=["fix", "user"])
         cause = need(errs, file, p, r, "cause", str, choices=list(CAUSES) + ["review-error"])
         need(errs, file, p, r, "cause_note", str)
         if route == "fix":
             if fix_attempts.get(fid, 0) >= 1:
-                errs.add(file, f"{p}.route", "already had its fix attempt; route it to the lead with rule stuck")
+                errs.add(file, f"{p}.route", "already had its fix attempt; route it to the user with rule stuck")
             if round_no >= 3:
-                errs.add(file, f"{p}.route", "round 3 makes no more fixes; route it to the lead with rule cap")
+                errs.add(file, f"{p}.route", "round 3 makes no more fixes; route it to the user with rule cap")
             need(errs, file, p, r, "instruction", str, required=False)
-        elif route == "lead":
-            need(errs, file, p, r, "rule", str, choices=list(LEAD_RULES))
+        elif route == "user":
+            need(errs, file, p, r, "rule", str, choices=list(USER_RULES))
             need(errs, file, p, r, "question", str, required=False)
             answer = need(errs, file, p, r, "answer", str, required=False)
             resolution = need(errs, file, p, r, "resolution", str, required=False, choices=list(RESOLUTIONS))
             if resolution and not answer:
-                errs.add(file, p, "a resolution needs the lead's answer")
+                errs.add(file, p, "a resolution needs the user's answer")
             if resolution in ("accepted", "review-error"):
                 need(errs, file, p, r, "resolution_note", str)
             if (cause == "review-error") != (resolution == "review-error"):
-                errs.add(file, f"{p}.cause", "review-error is the cause exactly when the lead's resolution is review-error")
-        if cause == "review-error" and route != "lead":
-            errs.add(file, f"{p}.cause", "only the lead's answer sets review-error")
+                errs.add(file, f"{p}.cause", "review-error is the cause exactly when the user's resolution is review-error")
+        if cause == "review-error" and route != "user":
+            errs.add(file, f"{p}.cause", "only the user's answer sets review-error")
 
 
 def routing_outcome(routing, findings, round_no, closed=()):
@@ -235,7 +235,7 @@ def routing_outcome(routing, findings, round_no, closed=()):
     open_ids = [x["id"] for x in findings.get("findings", [])
                 if x.get("status") == "open" and (x["id"] in routing or x["id"] not in closed)]
     entries = [routing[fid] for fid in open_ids]
-    if any(e["route"] == "lead" and not e.get("resolution") for e in entries):
+    if any(e["route"] == "user" and not e.get("resolution") for e in entries):
         return "needs-input"
     fixes = [e for e in entries if e["route"] == "fix" or e.get("resolution") == "fix"]
     if not fixes:

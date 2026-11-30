@@ -10,7 +10,7 @@ The formats the team's issues are written in. Read
 section says, the criteria rules, and the shared judgment checks. This file
 adds the team's and Jira's parts. Every issue is written at junior
 depth: a junior developer can implement it from the issue text plus the repo,
-and the lead can verify every technical detail at review. Nothing records an
+and the user can verify every technical detail at review. Nothing records an
 assignee tier.
 
 ## Issue types

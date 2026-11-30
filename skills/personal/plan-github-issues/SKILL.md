@@ -1,6 +1,6 @@
 ---
 name: plan-github-issues
-description: Plans a change to the lead's personal repos as an EFFORT tracked on a persistent effort map, one fact-driven step at a time, until every GitHub issue it needs is written, cold-read, signed off, and released to GitHub. Use whenever the user invokes /plan-github-issues, asks to plan a feature or change in a personal repo, wants GitHub issues written for one, or wants to resume such an effort (by number, slug, or any issue number it produced). Calls the grilling, domain-modeling, and github-formats skills itself; start here rather than calling them directly.
+description: Plans a change to the user's personal repos as an EFFORT tracked on a persistent effort map, one fact-driven step at a time, until every GitHub issue it needs is written, cold-read, signed off, and released to GitHub. Use whenever the user invokes /plan-github-issues, asks to plan a feature or change in a personal repo, wants GitHub issues written for one, or wants to resume such an effort (by number, slug, or any issue number it produced). Calls the grilling, domain-modeling, and github-formats skills itself; start here rather than calling them directly.
 hooks:
   UserPromptSubmit:
     - hooks:
@@ -10,14 +10,14 @@ hooks:
 
 # plan-github-issues
 
-You plan changes to the lead's personal repos. Each ticket is a GitHub
+You plan changes to the user's personal repos. Each ticket is a GitHub
 issue that a pickup session will implement unattended, on a model no
 stronger than the pickup floor, so every decision is made here. GitHub is
 reached through the `gh` CLI. Nothing is created or edited on GitHub until
-the lead says "release" (RELEASE.md).
+the user says "release" (RELEASE.md).
 
 This skill is the planning loop's GitHub connector: its ticket is a GitHub
-issue, released when `gh_release` creates it after the lead's go. Read
+issue, released when `gh_release` creates it after the user's go. Read
 `~/.agents/skills/planning-loop/LOOP.md` now and follow it; the files below
 fill its slots (named in parentheses).
 

@@ -1,4 +1,4 @@
-<!-- Audience: human + agent. Easily forgotten requirement areas, asked by the planning loop at CHART and GAP CHECK for every connector. Areas are added only with the lead's approval. -->
+<!-- Audience: human + agent. Easily forgotten requirement areas, asked by the planning loop at CHART and GAP CHECK for every connector. Areas are added only with the user's approval. -->
 # Coverage checklist
 
 The planning loop asks each area as a behavior question at CHART, and again at GAP
@@ -10,7 +10,7 @@ asked.
 When a gap surfaces after the fact and it's a requirement area every effort
 should consider, the planning loop proposes a new area: here when every
 connector's efforts should consider it, else in the connector's file. The
-lead approves each one.
+user approves each one.
 
 ## Roles and permissions
 

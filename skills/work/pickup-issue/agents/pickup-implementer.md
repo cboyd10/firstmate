@@ -31,9 +31,9 @@ brief: what isn't in it wasn't agreed. Record formats are in
 
 ## Fix mode ("Fix {KEY}: {IDs}" or a fix list)
 
-Fix only the findings named, each as its instruction or the lead's answer
+Fix only the findings named, each as its instruction or the user's answer
 says, test-first where it changes behavior. Read each one's detail in
-`{record}/round-N/findings.json` and its instruction or the lead's answer
+`{record}/round-N/findings.json` and its instruction or the user's answer
 in `{record}/round-N/routing.json`. Update trace.json,
 run pickup_check until it passes, and reply as in Implement mode.
 

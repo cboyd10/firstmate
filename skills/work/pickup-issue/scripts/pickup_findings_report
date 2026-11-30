@@ -8,7 +8,7 @@ Usage:
 
 Reads ~/firstmate/pickups/*/ ($FIRSTMATE_HOME moves the root): each round's
 findings.json and routing.json, plus state.json. Prints counts by cause
-(issue-gap, deviation, rule-miss, regression, review-error; the lead's
+(issue-gap, deviation, rule-miss, regression, review-error; the user's
 review-error resolution overrides the router's cause), each routed finding
 (record, finding, cause, note, route), issue gaps (failed round-1 issue
 checks and intake refusals), and the first-round-clean rate. --since keeps

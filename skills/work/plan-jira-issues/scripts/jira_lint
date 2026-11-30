@@ -7,13 +7,19 @@ exit code through.
 
 Usage:
   jira_lint <effort folder> <n>
+  jira_lint --file <path>
 
 Reads issues/<n>-*.md of the effort and its map row. Section orders come
 from jira-formats SKILL.md (`## The issue file` and `## Review (DRAFT only)`
 blocks, read each run); the judgment check IDs from the judgment
 tables of issue-content CONTENT.md, issue-content UI-SPEC.md, and this
 skill's WRITE.md. Prints each problem, or `Issue OK`, then the
-judgment footer. Exit 0 when OK, 1 on problems or a refusal, 2 on bad usage.
+judgment footer. With --file it reads only the given file (a pickup's
+REVISION), refuses one with a `## Review` section, and skips the checks
+that need the map row or the effort folder: M4's match against the map's
+blockers, the kind checks (M9's Merge check, M17), M13, and M14's
+attachment files. M10, M16, and judgment evidence read Review, so they
+don't apply. It prints `Issue OK (standalone)` when clean. Exit 0 when OK, 1 on problems or a refusal, 2 on bad usage.
 
 Sections come from issue-content's issue_sections: the file by its `##` headings, the description by its `h3.` headings,
 and the criteria from both. Jira's own parts (technical tasks, estimate
@@ -147,18 +153,24 @@ def sentences(text):
     return [s for s in re.split(r"(?<=[.!?])[\"')]*\s+(?=[A-Z0-9\"'(])", text) if s.strip()] if text else []
 
 
-def lint_problems(m, num):
-    row = m.row(num)
-    files = m.issue_files(num)
-    if len(files) != 1:
-        raise Refused(f"#{num} needs exactly one file at issues/{num}-*.md; found {len(files)}.")
-    path = files[0]
+def lint_problems(m, num, path=None):
+    """Problems for map ticket num, or with m None for the file at path alone."""
+    if m is None:
+        row = None
+    else:
+        row = m.row(num)
+        files = m.issue_files(num)
+        if len(files) != 1:
+            raise Refused(f"#{num} needs exactly one file at issues/{num}-*.md; found {len(files)}.")
+        path = files[0]
     text = path.read_text(encoding="utf-8")
     top, pairs = issue_sections.sections(text, "##")
     sections = {"_top": top, **dict(pairs)}  # the file: Jira's own helpers read it by name
     description = sections.get("Description", "")
     opening, described = issue_sections.sections(description, "h3.")
     review = sections.get("Review", "")
+    if row is None and "Review" in sections:
+        raise Refused(f"{path.name} has a ## Review section; a standalone file is a REVISION, which has none.")
     without_review = text[:re.search(r"(?m)^## Review\s*$", text).start()] if review or "## Review" in text else text
     task_list = firstmate_issue.tasks(sections.get("Sub-tasks", ""))
     acceptance = issue_sections.bullets(sections.get("Acceptance Criteria", ""))
@@ -166,7 +178,7 @@ def lint_problems(m, num):
 
     def part(name):
         return issue_sections.section(described, name)
-    kind = row.kind
+    kind = row.kind if row else None  # standalone: unknown, so the kind checks are skipped
     variant = kind if kind in ("setup", "investigation") else ""
     section_order, part_order, review_order = jira_formats_orders()
     p = []
@@ -205,9 +217,9 @@ def lint_problems(m, num):
             file_keys.append(match.group(1))
         else:
             p.append(f"M4 Blocked by line isn't `KEY: what it provides`: {line}")
-    by_num, by_key = m.by_num, m.by_key
+    by_num, by_key = (m.by_num, m.by_key) if m else ({}, {})
     map_keys = []
-    for b in row.blockers(by_key):
+    for b in (row.blockers(by_key) if row else []):
         blocker = by_num.get(b)
         if blocker is None:
             continue
@@ -215,7 +227,7 @@ def lint_problems(m, num):
             p.append(f"M4 Blocker #{b} isn't RELEASED, so it has no key to name.")
         else:
             map_keys.append(blocker.key)
-    if sorted(file_keys) != sorted(map_keys):
+    if row and sorted(file_keys) != sorted(map_keys):
         p.append(f"M4 Blocked by names {', '.join(file_keys) or 'nothing'}; the map's blockers are "
                  f"{', '.join(map_keys) or 'none'}.")
     for key in file_keys:
@@ -270,13 +282,16 @@ def lint_problems(m, num):
         if estimate not in (3, 6):
             p.append(f"M9 Task \"{title}\" is {estimate if estimate is not None else 'unestimated'}h, not 3h or 6h.")
         merge = task_part(tbody, "Merge check")
+        if kind is None:
+            continue
         if variant and merge is not None:
             p.append(f"M9 Task \"{title}\" has a Merge check; a {variant} has none.")
         if not variant and not (merge or "").strip():
             p.append(f"M9 Task \"{title}\" has no Merge check.")
 
     # M10: estimate arithmetic.
-    p += estimate_problems(sections, task_list, variant)
+    if row:
+        p += estimate_problems(sections, task_list, variant)
 
     # M11: TypeScript in {code:javascript}.
     for lang, _, _ in code_blocks(text):
@@ -295,11 +310,11 @@ def lint_problems(m, num):
             p.append(f"M12 {name} has no {stem}.png listed.")
         if ext == "png" and stem.endswith("-mockup") and f"{stem}.html" not in listed:
             p.append(f"M12 {name} has no {stem}.html listed.")
-        if not (m.dir / "attachments" / name).exists():
+        if m and not (m.dir / "attachments" / name).exists():
             p.append(f"M14 attachments/{name} is listed but doesn't exist.")
         if name not in description:
             p.append(f"M14 The description never names {name}.")
-        if ext == "html" and (m.dir / "attachments" / name).exists():
+        if ext == "html" and m and (m.dir / "attachments" / name).exists():
             html = (m.dir / "attachments" / name).read_text(encoding="utf-8", errors="replace")
             setup = part("Manual testing setup")
             where = setup + "\n" + "\n".join(test)
@@ -381,7 +396,8 @@ def lint_problems(m, num):
     p += [f"M20 {path} has {n} code blocks; one per file." for path, n in seen.items() if n > 1]
 
     # Judgment evidence.
-    p += evidence_problems(m, review, without_review)
+    if row:
+        p += evidence_problems(m, review, without_review)
     return p
 
 
@@ -494,9 +510,9 @@ def evidence_problems(m, review, without_review):
         tables="a judgment table (CONTENT.md, UI-SPEC.md, WRITE.md)")
 
 
-def cmd_lint(m, num):
-    problems = lint_problems(m, num)
-    return (problems or ["Issue OK"]) + [JUDGMENT_FOOTER], 1 if problems else 0
+def cmd_lint(m, num, path=None):
+    problems = lint_problems(m, num, path)
+    return (problems or ["Issue OK" if m else "Issue OK (standalone)"]) + [JUDGMENT_FOOTER], 1 if problems else 0
 
 
 # ---------------------------------------------------------------- CLI
@@ -505,11 +521,18 @@ def main(argv):
     if argv[1:] in (["-h"], ["--help"]):
         print(__doc__.strip())
         return 0
-    if len(argv) != 3 or not argv[2].lstrip("#").isdigit():
+    standalone = len(argv) == 3 and argv[1] == "--file"
+    if len(argv) != 3 or not (standalone or argv[2].lstrip("#").isdigit()):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     try:
-        out, code = cmd_lint(effort_map.Map(argv[1]), int(argv[2].lstrip("#")))
+        if standalone:
+            path = pathlib.Path(argv[2])
+            if not path.is_file():
+                raise Refused(f"{path} isn't a file.")
+            out, code = cmd_lint(None, None, path)
+        else:
+            out, code = cmd_lint(effort_map.Map(argv[1]), int(argv[2].lstrip("#")))
     except Refused as refusal:
         print(f"Refused: {refusal}")
         return 1

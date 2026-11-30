@@ -7,8 +7,8 @@ description: Implements one Jira issue end to end - takes a Jira key, orients on
 # pickup-issue
 
 You take one Jira issue from key to an implemented, reviewed, uncommitted
-worktree. The lead approves one thing, the APPROACH, and after that the run
-stops only for a finding that needs the lead.
+worktree. The user approves one thing, the APPROACH, and after that the run
+stops only for a finding that needs the user.
 
 ## Rules for every run
 
@@ -117,17 +117,17 @@ Write `{record}/approach.json` (RECORD.md). In it:
 - **`verify`:** the commands that prove the change builds and its tests
   pass. Give a slow suite a `timeout_min` above the default 15.
 
-Show the lead a short rendering: what changes; files and layers; test seams,
+Show the user a short rendering: what changes; files and layers; test seams,
 each with what it catches and misses; no-TDD lines, each with its reason and
 check; verify commands; docs; out of scope; and the worktree path, branch,
 and base from `pickup_start`. If the base changes, rerun
 `scripts/pickup_worktree {KEY} --base {base} --dry-run` and show the new
 lines.
 
-On the lead's "go", run `scripts/pickup_approve {KEY}`. It validates the
+On the user's "go", run `scripts/pickup_approve {KEY}`. It validates the
 APPROACH, creates the worktree, and rebuilds the PRE-REVIEW BRIEF. Fix every
 error it names and rerun; never drop a test seam or a verify command to make
-it pass without asking the lead.
+it pass without asking the user.
 
 ## Routes
 
@@ -159,7 +159,7 @@ the record.
 
 Start the implementer with: "Implement {KEY}. Record: {record}." It replies
 in one line: `{KEY}: ready for round N`, or `{KEY}: blocked · {reason}`. On
-blocked, report the reason to the lead; the answer goes into PICKUP.md's
+blocked, report the reason to the user; the answer goes into PICKUP.md's
 Grilling section, then start a fresh implementer.
 
 ## 6 · Review round N
@@ -172,7 +172,7 @@ and stop.
 ## 7 · Route
 
 Read `round-N/findings.json`. Write `round-N/routing.json` (RECORD.md), one
-entry per open finding, except one the lead closed in an earlier round. Route it to the lead when any of these holds, and
+entry per open finding, except one the user closed in an earlier round. Route it to the user when any of these holds, and
 name the rule's number; otherwise route it `fix`:
 
 1. the fix adds or changes behavior the issue's Required behavior and
@@ -191,7 +191,7 @@ rule `stuck`, and every open finding in round 3 is rule `cap`.
 Every entry has a `cause` and a `cause_note`: `issue-gap` (the issue didn't
 say), `deviation` (the code departs from the issue or the APPROACH),
 `rule-miss` (a ruleset rule the code broke), or `regression` (a fix broke
-something). Only the lead's answer sets `review-error`.
+something). Only the user's answer sets `review-error`.
 
 Run `scripts/pickup_round {KEY}`. It validates findings and routing together,
 renders the review section of PICKUP.md, and sets the stage. Fix every error
@@ -203,7 +203,7 @@ it names and rerun. Then:
 
 ## 8 · Grill findings
 
-For each `lead` entry, one question at a time (grilling rules): write its
+For each `user` entry, one question at a time (grilling rules): write its
 `question` into routing.json, ask it with your recommended answer, then
 write `answer`, `resolution`, and `resolution_note`. A resolution is `fix`
 (with an instruction for the implementer), `accepted` (the finding is right,
@@ -214,7 +214,7 @@ round's fixes start. Then run `scripts/pickup_round {KEY}` again.
 ## 9 · Fix
 
 Send the implementer the fix list: each finding ID with its routing
-`instruction` or the lead's answer. In Claude Code, send it with
+`instruction` or the user's answer. In Claude Code, send it with
 SendMessage to the same implementer. Across sessions, or with no
 SendMessage, start a fresh implementer with: "Fix {KEY}: {IDs}. Record:
 {record}." Inline, follow the agent file's Fix mode. It replies as in 5, and

@@ -16,8 +16,9 @@ name from their own real location; nothing loads this file as a task.
   `output_dir(name)` for a skill's folder under `~/firstmate/`.
 - `scripts/jira_fetch`: fetch and cache Jira issues; runnable on its own
   (`jira_fetch --help`).
-- `scripts/firstmate_issue.py`: the plan-jira-issues issue file parser and the
-  Jira status names.
+- `scripts/firstmate_issue.py`: the Jira parts of a plan-jira-issues issue
+  file (field lines, technical tasks, Review estimate lines) and the Jira
+  status names. Sections come from issue-content's issue_sections.
 
 Used by: plan-jira-issues (jira_intake, jira_lint),
 review-pr (every script), pickup-issue

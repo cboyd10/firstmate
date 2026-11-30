@@ -1,5 +1,5 @@
-"""gh_release: creates READY issues on GitHub after the lead's go, only in the
-lead's own repos, with labels, milestone, and native blocking, edits a reserved
+"""gh_release: creates READY issues on GitHub after the user's go, only in the
+user's own repos, with labels, milestone, and native blocking, edits a reserved
 issue in place, and holds one (plan-github-issues RELEASE.md). Runs against the fake gh."""
 
 import shutil
@@ -64,7 +64,7 @@ class Release(GhReleaseTest):
         effort = support.github_effort(self.tmp, state="READY", ticket=text)
         result = self.run_script("gh_release", effort, 2)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("isn't the lead's own repo", result.stdout)
+        self.assertIn("isn't the user's own repo", result.stdout)
         self.assertNotIn("label create", self.commands())
         self.assertNotIn("issue create", self.commands())
 

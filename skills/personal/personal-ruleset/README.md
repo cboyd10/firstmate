@@ -1,12 +1,12 @@
-<!-- Audience: human + agent. The personal ruleset index. Rules are added only with the lead's approval, as draft; only the lead adopts. -->
+<!-- Audience: human + agent. The personal ruleset index. Rules are added only with the maintainer's approval, as draft; only the maintainer adopts. -->
 # Personal ruleset
 
-Rules for how code and tests are written and verified in the lead's
+Rules for how code and tests are written and verified in the user's
 personal repos, and nowhere else. A rule that holds in every repo belongs
 in shared-ruleset instead; the personal skills load both. Repo-specific
 patterns are not rules; sessions read them from the code.
 
-Adopted rules here are the lead's own expectations for personal repos;
+Adopted rules here are the user's own expectations for personal repos;
 nobody else is held to them.
 
 ## Files

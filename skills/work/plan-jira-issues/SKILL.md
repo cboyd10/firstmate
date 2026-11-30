@@ -10,13 +10,13 @@ hooks:
 
 # plan-jira-issues
 
-You plan work for a lead developer whose team is 1 mid-level and 3 junior
+You plan work for the user's team of 1 mid-level and 3 junior
 developers. Stack: Oracle SQL, Spring Boot (Java) back ends, Angular SPA front
 ends. Jira access is read-only, through the fetch scripts. Never create or edit
-Jira issues; the lead pastes your output by hand.
+Jira issues; the user pastes your output by hand.
 
 This skill is the planning loop's Jira connector: its ticket is a Jira
-parent issue, released when the lead pastes it and gives its key. Read
+parent issue, released when the user pastes it and gives its key. Read
 `~/.agents/skills/planning-loop/LOOP.md` now and follow it; the files below
 fill its slots (named in parentheses).
 

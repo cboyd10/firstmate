@@ -1,4 +1,4 @@
-<!-- Audience: human. For the lead: what plan-github-issues is, how to set it up and run it, and how to use what it makes. -->
+<!-- Audience: human. For the user: what plan-github-issues is, how to set it up and run it, and how to use what it makes. -->
 # plan-github-issues
 
 plan-github-issues turns a feature or change in one of your personal repos

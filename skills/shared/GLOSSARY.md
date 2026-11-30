@@ -1,11 +1,24 @@
 <!-- Audience: agent + human. Terms skills in more than one bucket share. -->
 # Glossary: shared skills
 
-Terms the shared skills define for every bucket: grilling, domain-modeling,
-and tdd; the planning loop and its libraries (planning-loop, code-breakdown,
+Terms the shared skills define for every bucket: the people a skill
+serves; grilling, domain-modeling, and tdd; the planning loop and its libraries (planning-loop, code-breakdown,
 issue-content); the rulesets; and review-checks.
 
 ## Terms
+
+### People
+
+**USER**:
+The person running a skill: who answers its questions, approves its gates,
+and signs off its work. Skill text says "the user" or "you".
+_Avoid_: lead, developer, owner
+
+**MAINTAINER**:
+The person who adopts rules into a **RULESET**: approves draft rules,
+adopts them one by one, and decides which candidates are dropped or belong
+in a linter.
+_Avoid_: lead, owner
 
 ### Decisions
 
@@ -53,7 +66,7 @@ loop's contract lists. Required or optional.
 **INVARIANT**:
 A part of the **PLANNING LOOP** no **CONNECTOR** may bend: rule order and
 pick, map facts only, state changes through `effort_map`, RECONCILE first,
-SIGN OFF by the lead before release, save and check at every checkpoint,
+SIGN OFF by the user before release, save and check at every checkpoint,
 one question at a time, append-only decisions, and the writer and the
 **COLD READ**'s reader reading no effort file beyond the ones they're given.
 
@@ -273,9 +286,9 @@ the rulesets its skill names, `shared-ruleset` first.
 _Avoid_: standards doc, style guide
 
 **RULE STATUS**:
-Whether a ruleset rule is in force: `draft` (being refined by the lead;
+Whether a ruleset rule is in force: `draft` (being refined by the **MAINTAINER**;
 planning follows it, but nobody is held to it) or `adopted` (expected
-wherever its **RULESET** applies). Only the lead adopts.
+wherever its **RULESET** applies). Only the **MAINTAINER** adopts.
 
 **RULE STRENGTH**:
 How a rule may be broken: `always` (never; breaking it is an

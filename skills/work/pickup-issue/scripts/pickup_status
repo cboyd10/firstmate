@@ -24,7 +24,7 @@ import pickup_lib as pl  # noqa: E402
 NEXT = {
     "approach-pending": "orient, grill, and write approach.json, then the gate (SKILL.md 2-4)",
     "implementing": "implement, or fix the last round's fix list (SKILL.md 5 or 9)",
-    "needs-input": "grill the findings routed to the lead (SKILL.md 8), then pickup_round {key}",
+    "needs-input": "grill the findings routed to the user (SKILL.md 8), then pickup_round {key}",
 }
 
 
@@ -34,13 +34,13 @@ def round_summary(n, findings, routing, closed):
         fixed = sum(1 for f in findings.get("findings", []) if f["status"] == "fixed" and f.get("fixed_reason"))
         return f"round {n}: clean" + (f" ({fixed} fixed since the last round)" if fixed and n > 1 else "")
     fixes = [f for f in open_ if routing.get(f["id"], {}).get("route") == "fix"]
-    lead = [routing.get(f["id"], {}) for f in open_ if routing.get(f["id"], {}).get("route") == "lead"]
+    to_user = [routing.get(f["id"], {}) for f in open_ if routing.get(f["id"], {}).get("route") == "user"]
     parts = [f"{len(open_)} found"]
     if fixes:
         parts.append(f"{len(fixes)} sent to fix")
-    if lead:
-        detail = ", ".join(f"rule {r.get('rule')}, {r.get('resolution') or 'waiting'}" for r in lead)
-        parts.append(f"{len(lead)} to lead ({detail})")
+    if to_user:
+        detail = ", ".join(f"rule {r.get('rule')}, {r.get('resolution') or 'waiting'}" for r in to_user)
+        parts.append(f"{len(to_user)} to user ({detail})")
     return f"round {n}: " + " · ".join(parts)
 
 
@@ -100,7 +100,7 @@ def main():
         state["stopped"] = None
         pl.advance(rec, state, "implementing", "pickup_status --extra-round")
         print(f"{key} · extra round {state['round'] + 1} opened · stage implementing")
-        print(f"next: the implementer fixes any finding the lead resolved `fix`, then pickup_check {key} builds round "
+        print(f"next: the implementer fixes any finding the user resolved `fix`, then pickup_check {key} builds round "
               f"{state['round'] + 1} (SKILL.md 9)")
         return
     stage = state["stage"]

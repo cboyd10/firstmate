@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-pickup_approve: the gate. Run on the lead's "go" for the APPROACH.
+pickup_approve: the gate. Run on the user's "go" for the APPROACH.
 
 Usage:
   pickup_approve KEY
@@ -111,7 +111,7 @@ def applied(crit, a):
 
 
 def approach_section(a, plan):
-    lines = ["## Approach", "", "Approved by the lead.", ""]
+    lines = ["## Approach", "", "Approved by the user.", ""]
     lines += [f"- {s}" for s in a["summary"]] + [""]
     lines += [f"- **Worktree:** {plan['path']} · branch {plan['branch']} · base {plan['base']} {plan['commit'][:12]}",
               "- **Paths:** " + ", ".join(f"`{p}`" for p in a["paths"]),

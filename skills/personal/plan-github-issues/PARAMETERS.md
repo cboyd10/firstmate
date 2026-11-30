@@ -18,7 +18,7 @@ with these values.
   | Steps | 6 | Steps items, each ending green | eight steps to green |
 
   Over any limit, carve at seams (rule 6). If no seam makes it fit, it's
-  an open question for the lead, never an exception the writer grants
+  an open question for the user, never an exception the writer grants
   itself. Lines changed and hours are not measures. The numbers change
   only by decision, from what pickups record.
 - **Task granularity:** one step, which ends green and names its test.
@@ -41,8 +41,8 @@ with these values.
 
 ## Answerers
 
-None besides the lead. One person plans and picks up, so a question that
-needs research waits in GRILL until the lead has the answer; there's no
+None besides the user. One person plans and picks up, so a question that
+needs research waits in GRILL until the user has the answer; there's no
 delegated ticket.
 
 ## Sources
@@ -63,6 +63,6 @@ choices.
 - `shared-ruleset` (`~/.agents/skills/shared-ruleset/`): code and test
   rules for every repo. Scope: every repo.
 - `personal-ruleset` (`~/.agents/skills/personal-ruleset/`): rules for the
-  lead's personal repos only. Scope: personal repos.
+  user's personal repos only. Scope: personal repos.
 
 Correction row 1 asks which scope a new rule has (LOOP.md, Corrections).

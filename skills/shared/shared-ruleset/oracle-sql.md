@@ -41,7 +41,7 @@ Why: environments that already ran the script never run it again, so an
 edit silently splits them from new environments.
 
 Instead: write the next-numbered script, e.g. `004_add_date_to_foo_table.sql`.
-Editing a merged script that fails to run is a lead decision, and every
+Editing a merged script that fails to run is an architectural decision, and every
 environment it reached must then be fixed by hand.
 
 ### SQL-7 · A migration script holds at most one DDL statement; several DML statements are fine

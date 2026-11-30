@@ -309,7 +309,7 @@ def local_files(rules, worktree, old, new):
 
 
 def approach_lines(approach):
-    out = ["## The APPROACH (approved by the lead)", ""]
+    out = ["## The APPROACH (approved by the user)", ""]
     out += [f"- {s}" for s in approach.get("summary", [])] + [""]
     out += ["Paths: " + ", ".join(f"`{p}`" for p in approach.get("paths", [])),
             "Layers: " + ", ".join(approach.get("layers", [])), ""]
@@ -348,7 +348,7 @@ def previous_rounds_lines(previous):
             if r:
                 route = f" · routed {r['route']}" + (f" (rule {r['rule']})" if r.get("rule") else "")
                 if r.get("resolution"):
-                    route += f" · lead: {r['resolution']}" + (f", {r['resolution_note']}" if r.get("resolution_note") else "")
+                    route += f" · user: {r['resolution']}" + (f", {r['resolution_note']}" if r.get("resolution_note") else "")
             out.append(f"- {f['id']} · {f['severity']} · {f['status']} · {loc} · {f['title']}{route}")
         out.append("")
     return out + [f"Highest finding ID so far: F{top}. New findings start at F{top + 1}.", ""]

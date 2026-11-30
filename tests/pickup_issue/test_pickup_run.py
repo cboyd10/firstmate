@@ -369,7 +369,7 @@ class RoundsTest(PickupBase):
         code, _, err = self.call("pickup_round", "FAC-413")
         self.assertIn("routing.json first", err)
         self.write("round-1/routing.json", {"F1": {"route": "fix", "cause": "rule-miss", "cause_note": "n", "instruction": "do x"},
-                                            "F2": {"route": "lead", "rule": "3", "cause": "issue-gap", "cause_note": "n2",
+                                            "F2": {"route": "user", "rule": "3", "cause": "issue-gap", "cause_note": "n2",
                                                    "question": "15 minutes?"}})
         code, out, err = self.call("pickup_round", "FAC-413")
         self.assertEqual(code, 0, err)
@@ -392,7 +392,7 @@ class RoundsTest(PickupBase):
         brief = (self.rec / "round-2/brief.md").read_text()
         self.assertIn("## Since last round", brief)
         self.assertIn("+  long id;", brief)
-        self.assertIn("lead: accepted, follow-up FAC-440", brief)
+        self.assertIn("user: accepted, follow-up FAC-440", brief)
         self.findings(2, [finding("F1", status="fixed", fixed_reason="long ids at src/Hold.java:2"),
                           finding("F2", sev="question", ref="TC-1")])
         self.assertEqual(self.call("pickup_round", "--check", "FAC-413")[0], 0)
@@ -402,7 +402,7 @@ class RoundsTest(PickupBase):
 
         code, out, _ = self.call("pickup_status", "FAC-413")
         self.assertIn("FAC-413 done · worktree", out)
-        self.assertIn("round 1: 2 found · 1 sent to fix · 1 to lead (rule 3, accepted)", out)
+        self.assertIn("round 1: 2 found · 1 sent to fix · 1 to user (rule 3, accepted)", out)
         self.assertIn("round 2: clean", out)
         self.assertIn("pickup_check passed · last review clean · 0 check failures on the way", out)
         self.assertIn("1 ADR candidate · nothing committed", out)
@@ -413,7 +413,7 @@ class RoundsTest(PickupBase):
         code, out, _ = self.call("pickup_findings_report")
         self.assertIn("1 pickup · 0/1 first-round clean (0%)", out)
         self.assertIn("causes: issue-gap 2 · deviation 0 · rule-miss 1", out)
-        self.assertIn("facility-api-FAC-413 r1 F2 · issue-gap · n2 · lead rule 3, accepted", out)
+        self.assertIn("facility-api-FAC-413 r1 F2 · issue-gap · n2 · user rule 3, accepted", out)
         self.assertIn("facility-api-FAC-413 · why:", out)
 
         code, out, _ = self.call("pickup_status", "FAC-413", "--extra-round")
@@ -424,7 +424,7 @@ class RoundsTest(PickupBase):
         self.to_round_one()
         for n in (1, 2):
             self.findings(n, [finding("F1")])
-            self.write(f"round-{n}/routing.json", {"F1": {"route": "fix" if n == 1 else "lead", "rule": "stuck", "cause": "deviation",
+            self.write(f"round-{n}/routing.json", {"F1": {"route": "fix" if n == 1 else "user", "rule": "stuck", "cause": "deviation",
                                                           "cause_note": "n", "answer": "fix it", "resolution": "fix"}})
             code, out, err = self.call("pickup_round", "FAC-413")
             self.assertIn("→ implementing", out, err)
@@ -433,9 +433,9 @@ class RoundsTest(PickupBase):
         self.findings(3, [finding("F1")])
         self.write("round-3/routing.json", {"F1": {"route": "fix", "cause": "deviation", "cause_note": "n"}})
         code, _, err = self.call("pickup_round", "FAC-413")
-        self.assertIn("route it to the lead with rule stuck", err)
+        self.assertIn("route it to the user with rule stuck", err)
         self.assertIn("round 3 makes no more fixes", err)
-        self.write("round-3/routing.json", {"F1": {"route": "lead", "rule": "cap", "cause": "deviation", "cause_note": "n",
+        self.write("round-3/routing.json", {"F1": {"route": "user", "rule": "cap", "cause": "deviation", "cause_note": "n",
                                                    "answer": "fix it", "resolution": "fix"}})
         code, out, _ = self.call("pickup_round", "FAC-413")
         self.assertIn("→ stopped", out)

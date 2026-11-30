@@ -1,4 +1,4 @@
-<!-- Audience: human. For the lead: what github-formats is and what changed from v1. -->
+<!-- Audience: human. For the user: what github-formats is and what changed from v1. -->
 # github-formats
 
 The format of every GitHub issue planned for your personal repos, and the

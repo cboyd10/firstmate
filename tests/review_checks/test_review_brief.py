@@ -129,7 +129,7 @@ class LocalModeTest(support.GitRepoMixin, unittest.TestCase):
                                   "locations": [{"file": "src/New.java", "line": 1}]},
                                  {"id": "F2", "severity": "question", "status": "open", "title": "Which status?", "locations": []}]}
         routing = {"F1": {"route": "fix", "cause": "deviation"},
-                   "F2": {"route": "lead", "rule": "3", "resolution": "accepted", "resolution_note": "follow-up FAC-440"}}
+                   "F2": {"route": "user", "rule": "3", "resolution": "accepted", "resolution_note": "follow-up FAC-440"}}
         rd = self.tmp / "rec" / "round-1"
         rd.mkdir(parents=True)
         (rd / "findings.json").write_text(json.dumps(findings))
@@ -139,7 +139,7 @@ class LocalModeTest(support.GitRepoMixin, unittest.TestCase):
                               scope.extract_criteria(support.sample_issue(), "FAC-413"), approach, {}, 2, rb.previous_from([rd]), tree1)
         self.assertIn("Mode: rereview", text)
         self.assertIn("- F1 · block · open · src/New.java:1 · No test for expiry · routed fix", text)
-        self.assertIn("routed lead (rule 3) · lead: accepted, follow-up FAC-440", text)
+        self.assertIn("routed user (rule 3) · user: accepted, follow-up FAC-440", text)
         self.assertIn("New findings start at F3.", text)
         self.assertIn(f"`git diff {tree1[:12]} {tree2[:12]}`", text)
         self.assertIn("+class New { int c; }", text)

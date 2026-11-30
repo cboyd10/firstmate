@@ -12,7 +12,7 @@ belongs to.
 
 ### NG-2 · A table row puts its most important information first; row actions go in a row action menu unless an action is used often enough to earn its own button
 
-draft · justify · added 2026-11-23 · from: lead (planning session, 2026-11-23)
+draft · justify · added 2026-11-23 · from: maintainer (planning session, 2026-11-23)
 
 Why: Every button on a row crowds out the details people scan the table for. A menu keeps the row clean but costs one extra click, so how often an action is used decides where it goes.
 

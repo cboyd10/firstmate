@@ -64,7 +64,7 @@ main session reshapes the map (a breakdown trigger).
 
 ## Report flags
 
-The report's Flags line lists what `## Review` flags for the lead: the
+The report's Flags line lists what `## Review` flags for the user: the
 Autonomy line, word for word, when it's hitl (RELEASE.md shows it first at
 SIGN OFF); no-precedent choices (J26); ungrilled behavior (J12);
 stricter-than-needed requirements (J5); and shared-code touchpoints (J8).

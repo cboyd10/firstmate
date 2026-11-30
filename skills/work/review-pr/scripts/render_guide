@@ -1000,7 +1000,7 @@ def sec_hygiene(ctx, n):
 
 def sec_candidates(ctx, n):
     cands = ctx.review.get("candidates", [])
-    body = (f'<details class="cands"><summary>{len(cands)} {plural(len(cands), "candidate")} for the lead (not findings; don\'t comment on these)</summary><div class="body">'
+    body = (f'<details class="cands"><summary>{len(cands)} {plural(len(cands), "candidate")} for the ruleset\'s maintainer (not findings; don\'t comment on these)</summary><div class="body">'
             + "".join(f'<div class="card trace"><span class="ref">{esc(c["id"])}</span><span class="t">{inline(ctx, c["text"], ("review.json", c["id"]))}</span></div>' for c in cands)
             + "</div></details>") if cands else '<p class="trigger">None.</p>'
     return section("candidates", "Candidates", body, n)

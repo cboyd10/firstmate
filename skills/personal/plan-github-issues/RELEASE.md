@@ -1,10 +1,10 @@
 <!-- Audience: agent. How the GitHub connector's issues reach GitHub and are read back: the milestone, the go and gh_release, verify, intake, status and the hold, reserved numbers, done, backlog issues, and the hitl line. -->
 # RELEASE: GitHub
 
-Nothing is created or edited on GitHub until the lead gives the go; then
+Nothing is created or edited on GitHub until the user gives the go; then
 `gh_release` does it (`C=~/.agents/skills/plan-github-issues/scripts`).
 `gh_intake` only reads. Run both from inside the home repo. When `gh`
-isn't signed in, ask the lead to run `gh auth login`, then run the script
+isn't signed in, ask the user to run `gh auth login`, then run the script
 again. Quote every id in a command (`'#41'`): in a shell, a word starting
 with `#` starts a comment. On the map, Blocked by names tickets by map
 number only (`#3`), never by a home-repo id.
@@ -26,11 +26,11 @@ with its Autonomy line, word for word.
 
 ## The go
 
-(RELEASE step 3.) The lead says "release" (every issue presented) or names
+(RELEASE step 3.) The user says "release" (every issue presented) or names
 issues ("release #3 #5"). Run `"$C/gh_release" <effort folder> <n...>` with
 those map numbers, in release order. For each target repo it checks that
-`gh` is signed in and that the repo is the lead's own (its owner is the
-signed-in user, or the lead has admin rights); it ensures the labels
+`gh` is signed in and that the repo is the user's own (its owner is the
+signed-in user, or the user has admin rights); it ensures the labels
 `afk`, `hitl`, and `on-hold` and the milestone. Then, for each issue, it
 creates it (the title, the body github-formats says is posted, the label,
 the milestone), or for a reserved number edits it in place (Reserved
@@ -45,14 +45,14 @@ released and the rest stay READY.
 (RELEASE step 4.) `"$C/gh_intake" <effort folder> --verify <id> <issue
 file>` reads that issue and lists every difference from the file: title,
 label, milestone, Blocked by (and the native blocking, where wired), and
-body. `## Review` and `## Attachments` are ignored. If the lead wants a
+body. `## Review` and `## Attachments` are ignored. If the user wants a
 UI issue's mockup on GitHub for people to see, they drag the PNG into a
 comment on the issue, never the body (verify compares the body), before
 going ahead: release deletes the file.
 
 ## Approve and release
 
-(SIGN OFF's combined verdict.) The lead says "approve and release #n":
+(SIGN OFF's combined verdict.) The user says "approve and release #n":
 approval and the go for that one issue. After `effort_map ready <n>`, run
 `"$C/gh_release" <effort folder> <n>`; its printed id is the one RELEASE
 step 4 verifies and records.
@@ -72,7 +72,7 @@ without an id that match an issue title exactly; milestone issues that
 aren't on the map; and whether every issue is closed as completed.
 `--descriptions` prints every released issue's current title and body,
 for the code check and `effort_map drift`. Each finding is an intake item: an exact title match is an id to
-record (ask the lead to confirm it), and an issue not on the map is new
+record (ask the user to confirm it), and an issue not on the map is new
 info to ask about.
 
 If GitHub can't be reached, say so in one line and carry on without
@@ -81,9 +81,9 @@ GitHub data.
 ## Identity
 
 (RECONCILE: a row in intake's report.) An id missing from GitHub is cleared
-from the row unless the lead names the right issue. An issue in another
-milestone: the lead moves it back on GitHub, or the row leaves the effort.
-An issue closed as not planned: the lead reopens it, or the row leaves the
+from the row unless the user names the right issue. An issue in another
+milestone: the user moves it back on GitHub, or the row leaves the effort.
+An issue closed as not planned: the user reopens it, or the row leaves the
 effort.
 
 ## Status
@@ -100,7 +100,7 @@ For RECONCILE, started, in review, and done are all started.
 --hold <id>`, which adds the `on-hold` label so no pickup starts it while
 it's rewritten. Then run `--status` on it again: still unstarted means the
 hold is in place. If it started in between, it's a started issue (a new
-CANDIDATE for the difference), and the lead removes the label.
+CANDIDATE for the difference), and the user removes the label.
 `"$C/gh_intake" <effort folder> --description <id>` prints its current body
 for WRITE's rewrite.
 
@@ -119,17 +119,17 @@ closes it merges.
 
 ## Backlog
 
-(CLOSE step 2.) A future idea the lead releases becomes an issue in the
+(CLOSE step 2.) A future idea the user releases becomes an issue in the
 home repo, outside the milestone, with no label, so no pickup takes it as
 planned work. Show its title and body (the idea, why it was deferred, and
-what would trigger it); on the lead's yes, run `gh issue create --repo
+what would trigger it); on the user's yes, run `gh issue create --repo
 <home repo> --title "<title>" --body "<body>"`.
 
 ## Show the hitl line first
 
 (The `before-sign-off` hook.) When a DRAFT is hitl, its presentation
 starts with its Autonomy line, word for word, before the path and the
-other flags: the lead sees the human step before judging the content. The
+other flags: the user sees the human step before judging the content. The
 line comes from the writer's report (WRITE.md, Report flags); in a later
 session, print only that section: `sed -n '/^## Autonomy$/,/^## /p'
 <file>`. Approving a hitl issue approves that step.

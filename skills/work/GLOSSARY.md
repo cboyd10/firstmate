@@ -150,11 +150,11 @@ layer or by like-kind work, is the anti-pattern.
 **PICKUP RECORD**:
 The folder that holds everything about one pickup of one Jira issue: its
 state, the **APPROACH**, the implementer's trace, each review round's
-**REVIEW BRIEF**, findings, and routing, and PICKUP.md, the one file the lead
+**REVIEW BRIEF**, findings, and routing, and PICKUP.md, the one file the user
 reads. Outlives the worktree.
 
 **APPROACH**:
-The plan for one pickup the lead approves with a single "go": what changes,
+The plan for one pickup the user approves with a single "go": what changes,
 the files and layers, the **TEST SEAM**s, the checks that replace TDD where
 it doesn't apply, the verify commands, the docs, and the worktree base.
 _Avoid_: implementation brief, plan, gate brief

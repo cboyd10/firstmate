@@ -17,7 +17,7 @@ running the app.
 
 ### ALL-9 · When code will read Canvas data at volume or where speed matters, choose between the Canvas REST API and the Warehouse DAP tables on purpose, and name the choice
 
-draft · justify · added 2026-11-23 · from: lead (planning session, 2026-11-23)
+draft · justify · added 2026-11-23 · from: maintainer (planning session, 2026-11-23)
 
 Why: the REST API is current and convenient, since most apps already have the
 Canvas API library, but many calls are slow and pile up against Canvas. DAP
@@ -32,7 +32,7 @@ issue states which source it uses and why.
 
 ### ALL-10 · Verifying a change in production uses only what the team can see there: the application logs and the UI, never a production database query
 
-draft · always · added 2026-11-23 · from: lead (planning session, 2026-11-23)
+draft · always · added 2026-11-23 · from: maintainer (planning session, 2026-11-23)
 
 Why: no one on the team has access to any production datasource, so a step that
 queries a production database can't be done.
@@ -43,7 +43,7 @@ something in production is a possible option, but the issue must justify it.
 
 ### ALL-11 · A finished parent issue is safe to deploy; a deploy hold between its tasks is stated, not guarded against
 
-draft · justify · added 2026-11-23 · from: lead (planning session, 2026-11-23)
+draft · justify · added 2026-11-23 · from: maintainer (planning session, 2026-11-23)
 
 Why: technical tasks merge to master one PR at a time, and a production deploy
 can pick up master at any point. Guard logic that keeps every task deployable

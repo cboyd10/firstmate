@@ -60,7 +60,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
 import firstmate_http  # noqa: E402
 import firstmate_issue  # noqa: E402
-from firstmate_issue import bullets, field, file_sections, number, tasks  # noqa: E402
+from firstmate_issue import field, number, tasks  # noqa: E402
+# issue-content's section parser, as jira_lint reads issue files (Paths rule 3).
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/issue-content/scripts"))))
+import issue_sections  # noqa: E402
 
 jira_fetch = firstmate_http.load_jira_fetch()
 
@@ -319,8 +322,8 @@ def verify(key, issue_file):
     if not records or records[0]["key"] != key:
         return f"Can't verify {key}: it isn't a parent issue Jira returned.", 1
     issue = records[0]
-    sections = file_sections(path.read_text(encoding="utf-8"))
-    top = sections.get("_top", "")
+    top, pairs = issue_sections.sections(path.read_text(encoding="utf-8"), "##")
+    sections = {"_top": top, **dict(pairs)}
     diffs = []
 
     title = re.search(r"(?m)^# (.+)$", top)
@@ -339,7 +342,7 @@ def verify(key, issue_file):
             diffs.append("Description differs (whitespace ignored): " + first_difference(sections["Description"], jira_text))
 
     if "Acceptance Criteria" in sections:
-        want = [squash(b) for b in bullets(sections["Acceptance Criteria"])]
+        want = [squash(b) for b in issue_sections.bullets(sections["Acceptance Criteria"])]
         have = [squash(s["summary"]) for s in issue["subtasks"]["acceptance_criteria"]]
         for b in want:
             if b not in have:
@@ -375,7 +378,7 @@ def verify(key, issue_file):
                 diffs.append(f"delete {task['key']}: {task['summary']}")
 
     if "Attachments" in sections:
-        want = {b.split(":")[0].strip().strip("`") for b in bullets(sections["Attachments"])}
+        want = {b.split(":")[0].strip().strip("`") for b in issue_sections.bullets(sections["Attachments"])}
         have = set(issue["attachments"])
         for name in sorted(want - have):
             diffs.append(f"Attachment missing in Jira: {name}.")

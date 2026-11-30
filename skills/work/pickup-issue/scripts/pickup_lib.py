@@ -255,7 +255,7 @@ CLOSING = ("accepted", "review-error")
 
 
 def closed_before(rec, n):
-    """{finding ID: (round, resolution)} for findings the lead closed (accepted, review-error) before round n."""
+    """{finding ID: (round, resolution)} for findings the user closed (accepted, review-error) before round n."""
     out = {}
     for i in range(1, n):
         _, routing = round_files(rec, i)
@@ -266,5 +266,5 @@ def closed_before(rec, n):
 
 
 def live_findings(findings, routing, closed):
-    """Open findings that still need routing this round: not closed by the lead earlier (unless re-routed)."""
+    """Open findings that still need routing this round: not closed by the user earlier (unless re-routed)."""
     return [f for f in open_findings(findings) if f["id"] in (routing or {}) or f["id"] not in closed]

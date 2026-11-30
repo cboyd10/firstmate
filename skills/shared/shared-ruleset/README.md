@@ -1,4 +1,4 @@
-<!-- Audience: human + agent. The shared ruleset index and the rule format every ruleset uses. Rules are added only with the lead's approval, as draft; only the lead adopts. -->
+<!-- Audience: human + agent. The shared ruleset index and the rule format every ruleset uses. Rules are added only with the maintainer's approval, as draft; only the maintainer adopts. -->
 # Shared ruleset
 
 Rules for how code and tests are written and verified in every repo,
@@ -8,9 +8,9 @@ for rules that hold only in its repos, and its skills load both.
 Repo-specific patterns are not rules; sessions read them from the code.
 Ticket-writing rules live in the format skills, not here.
 
-**Only adopted rules are expectations.** Draft rules are the lead's working
+**Only adopted rules are expectations.** Draft rules are the maintainer's working
 set: planning follows them when writing tickets, but nobody is held to them
-until the lead adopts them, rule by rule. Each bucket's ruleset README says
+until the maintainer adopts them, rule by rule. Each bucket's ruleset README says
 what an adopted rule means in its repos.
 
 ## Files
@@ -37,8 +37,8 @@ every loaded ruleset's.
 | File | Holds |
 |---|---|
 | `categories.md` | The review categories (blocking and non-blocking) and review lenses, in the rule format. A finding citing a category needs concrete evidence. |
-| `ignored.md` | Rule and lint candidates the lead decided not to pursue, for rules that would have joined this ruleset. Reviews never offer them again. |
-| `lint-candidates.md` | Candidates the lead decided belong in a linter, not this ruleset. |
+| `ignored.md` | Rule and lint candidates the maintainer decided not to pursue, for rules that would have joined this ruleset. Reviews never offer them again. |
+| `lint-candidates.md` | Candidates the maintainer decided belong in a linter, not this ruleset. |
 | `generated-files.txt` | Globs for generated and lock files; reviews show them collapsed and skip them in the model's diff. To add one, add a line; no code changes. |
 
 ## Rule format
@@ -59,12 +59,12 @@ Instead: {optional; what to do, a short snippet allowed}
   never reused, so reviews and tickets can cite them while the wording
   changes. A rule that moves to another ruleset keeps its ID.
 - **Status:** `draft` (being refined) or `adopted` (an expectation wherever
-  its ruleset applies). Only the lead adopts. A rule whose source is a
+  its ruleset applies). Only the maintainer adopts. A rule whose source is a
   standard already in force where its ruleset applies is adopted when the
-  lead approves it.
+  maintainer approves it.
 - **Strength:** `always` applies without exception; planning never directs a
   violation, and a requirement that can only be met by breaking one is an
-  architectural decision for the lead. `justify` is discouraged but
+  architectural decision for the user. `justify` is discouraged but
   sometimes necessary; a deviating ticket states the reason plainly, and
   review flags it.
 - **Source:** where the rule came from (a standard, a best practice, a

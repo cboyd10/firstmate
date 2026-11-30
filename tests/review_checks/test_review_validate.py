@@ -115,7 +115,7 @@ def check_routing(routing, round_no=1, attempts=None, findings=None):
 
 
 GOOD = {"F1": {"route": "fix", "cause": "deviation", "cause_note": "n"},
-        "F2": {"route": "lead", "rule": "3", "cause": "issue-gap", "cause_note": "n"}}
+        "F2": {"route": "user", "rule": "3", "cause": "issue-gap", "cause_note": "n"}}
 
 
 class ValidateRoutingTest(unittest.TestCase):
@@ -130,16 +130,16 @@ class ValidateRoutingTest(unittest.TestCase):
         self.assertIn("routing.json: F9: not an open finding in findings.json", errs)
 
     def test_fix_is_refused_after_a_fix_attempt_and_in_round_three(self):
-        self.assertIn("routing.json: F1.route: already had its fix attempt; route it to the lead with rule stuck",
+        self.assertIn("routing.json: F1.route: already had its fix attempt; route it to the user with rule stuck",
                       check_routing(GOOD, attempts={"F1": 1}))
-        self.assertIn("routing.json: F1.route: round 3 makes no more fixes; route it to the lead with rule cap",
+        self.assertIn("routing.json: F1.route: round 3 makes no more fixes; route it to the user with rule cap",
                       check_routing(GOOD, round_no=3))
 
     def test_resolutions(self):
         r = copy.deepcopy(GOOD)
         r["F2"].update(resolution="accepted")
         errs = check_routing(r)
-        self.assertIn("routing.json: F2: a resolution needs the lead's answer", errs)
+        self.assertIn("routing.json: F2: a resolution needs the user's answer", errs)
         self.assertIn("routing.json: F2.resolution_note: missing", errs)
         r["F2"].update(answer="keep it", resolution_note="follow-up FAC-440")
         self.assertEqual(check_routing(r), [])
@@ -148,18 +148,18 @@ class ValidateRoutingTest(unittest.TestCase):
     def test_review_error_only_from_the_lead(self):
         r = copy.deepcopy(GOOD)
         r["F1"]["cause"] = "review-error"
-        self.assertIn("routing.json: F1.cause: only the lead's answer sets review-error", check_routing(r))
+        self.assertIn("routing.json: F1.cause: only the user's answer sets review-error", check_routing(r))
         r = copy.deepcopy(GOOD)
         r["F2"].update(answer="wrong", resolution="review-error", resolution_note="n")
-        self.assertIn("routing.json: F2.cause: review-error is the cause exactly when the lead's resolution is review-error", check_routing(r))
+        self.assertIn("routing.json: F2.cause: review-error is the cause exactly when the user's resolution is review-error", check_routing(r))
         r["F2"]["cause"] = "review-error"
         self.assertEqual(check_routing(r), [])
 
     def test_outcomes(self):
         f = round1()
-        closed = {"F1": {"route": "lead", "rule": "2", "cause": "deviation", "cause_note": "n", "answer": "a",
+        closed = {"F1": {"route": "user", "rule": "2", "cause": "deviation", "cause_note": "n", "answer": "a",
                          "resolution": "accepted", "resolution_note": "n"},
-                  "F2": {"route": "lead", "rule": "3", "cause": "review-error", "cause_note": "n", "answer": "a",
+                  "F2": {"route": "user", "rule": "3", "cause": "review-error", "cause_note": "n", "answer": "a",
                          "resolution": "review-error", "resolution_note": "n"}}
         self.assertEqual(rv.routing_outcome(closed, f, 1), "done")
         closed["F1"]["resolution"] = "fix"

@@ -1,14 +1,22 @@
 """
-firstmate_issue: the plan-jira-issues issue file parser and the Jira status names,
-shared by effort_jira_intake and effort_map. Standard
-library only.
+firstmate_issue: the Jira parts of a plan-jira-issues issue file (field lines,
+technical tasks, Review estimate lines) and the Jira status names, shared by
+jira_intake and jira_lint. Standard library only.
 
 An issue file is the jira-formats "The issue file" layout: a title and fields
 above the first `## ` heading, then Description, Acceptance Criteria,
-Sub-tasks, Attachments, and (DRAFT only) Review.
+Sub-tasks, Attachments, and (DRAFT only) Review. Its sections come from
+issue-content's issue_sections, as every caller reads them; the functions
+here take one section's body, or a {heading: body} dict of the file.
 """
 
+import pathlib
 import re
+import sys
+
+# issue-content's section parser, by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/issue-content/scripts"))))
+import issue_sections  # noqa: E402
 
 # Jira status names. Runtime home: jira-formats SKILL.md "Statuses"; glossary:
 # skills/work/GLOSSARY.md "Work planning: Jira statuses".
@@ -25,18 +33,6 @@ _ESTIMATE_RE = re.compile(
     rf" \+ Verify {_HOURS} \+ Manual {_HOURS} = {_HOURS}, rounded {_HOURS}")
 
 
-def file_sections(text):
-    """{'## heading': body} for the issue file, plus '_top' for the lines above the first one."""
-    sections, current, lines = {}, "_top", []
-    for line in text.splitlines():
-        if line.startswith("## "):
-            sections[current] = "\n".join(lines)
-            current, lines = line[3:].strip(), []
-        else:
-            lines.append(line)
-    sections[current] = "\n".join(lines)
-    return sections
-
 
 def field(text, name):
     match = re.search(rf"\*\*{name}:\*\*\s*(.+)", text)
@@ -46,10 +42,6 @@ def field(text, name):
 def number(text):
     match = re.search(r"\d+(?:\.\d+)?", text or "")
     return float(match.group(0)) if match else None
-
-
-def bullets(text):
-    return [line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith("* ")]
 
 
 def tasks(text):
@@ -64,28 +56,6 @@ def tasks(text):
     return out
 
 
-def subsections(text, marker="### "):
-    """{'### heading': body} inside one section; text above the first heading is dropped."""
-    out = {}
-    for block in re.split(rf"(?m)^{re.escape(marker)}", text)[1:]:
-        heading, _, body = block.partition("\n")
-        out[heading.strip()] = body
-    return out
-
-
-def description_part(description, heading):
-    """The body of one `h3. {heading}` part of the Description, or ''."""
-    match = re.search(rf"(?ms)^h3\.\s*{re.escape(heading)}\s*$(.*?)(?=^h3\.|\Z)", description or "")
-    return match.group(1) if match else ""
-
-
-def criteria(sections):
-    """(acceptance criteria, test criteria) as lists of bullet texts."""
-    acceptance = bullets(sections.get("Acceptance Criteria", ""))
-    test = bullets(description_part(sections.get("Description", ""), "Test criteria"))
-    return acceptance, test
-
-
 def review_estimates(sections):
     """One dict per `### Estimate` line in `## Review`.
 
@@ -94,7 +64,7 @@ def review_estimates(sections):
     when the line doesn't parse), and line (the bullet text).
     """
     out = []
-    for line in bullets(subsections(sections.get("Review", "")).get("Estimate", "")):
+    for line in issue_sections.bullets(issue_sections.subsections(sections.get("Review", "")).get("Estimate", "")):
         label, _, rest = line.partition(":")
         task = re.fullmatch(r"Task (\d+)", label.strip())
         entry = {"label": label.strip(), "task": int(task.group(1)) if task else None}

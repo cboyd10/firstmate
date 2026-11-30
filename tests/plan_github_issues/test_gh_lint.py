@@ -2,6 +2,7 @@
 WRITE.md, Mechanical checks). The fixture
 passes; each check fails a fixture changed to break it."""
 
+import pathlib
 import shutil
 import subprocess
 import tempfile
@@ -185,6 +186,42 @@ class Checks(GhLintTest):
         self.assertProblem("G15", named, "The posted sections name archive-mockup.png")
         self.assertProblem("G15", self.problems(("- archive-mockup.png: the same, rendered", "- the png")),
                            "isn't listed as")
+
+
+class Standalone(GhLintTest):
+    """--file: a pickup's REVISION, linted with no effort; the checks that need the map are skipped."""
+
+    def run_file(self, *swaps, review=False):
+        text = TICKET if review else TICKET[:TICKET.index("\n## Review")] + "\n"
+        for old, new in swaps:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        path = pathlib.Path(self.tmp) / "revision.md"
+        path.write_text(text)
+        return subprocess.run([str(SCRIPT), "--file", str(path)], capture_output=True, text=True)
+
+    def test_clean_revision_prints_standalone_ok(self):
+        result = self.run_file()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["Issue OK (standalone) · size r3 c4/3 t3 s4", "Judgment checks are yours (WRITE.md step 8)."])
+
+    def test_blockers_are_not_matched_against_a_map(self):
+        self.assertEqual(self.run_file(("- #12: the", "- #13: the")).returncode, 0)
+        result = self.run_file(("- #12: the recipe list's filter bar", "- the filter bar"))
+        self.assertIn("G3 Blocked by line isn't", result.stdout)
+
+    def test_file_checks_still_run(self):
+        result = self.run_file(("a1b2c3d", "main"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("G11", result.stdout)
+
+    def test_refuses_a_review_section_and_a_missing_file(self):
+        result = self.run_file(review=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Refused: revision.md has a ## Review section", result.stdout)
+        missing = subprocess.run([str(SCRIPT), "--file", self.tmp + "/none.md"], capture_output=True, text=True)
+        self.assertEqual((missing.returncode, missing.stdout.split(":")[0]), (1, "Refused"))
 
 
 if __name__ == "__main__":

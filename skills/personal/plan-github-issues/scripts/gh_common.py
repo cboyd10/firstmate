@@ -24,7 +24,7 @@ import issue_sections  # noqa: E402  (gh_tables put issue-content on the path)
 
 LABELS = {
     "afk": ("0e8a16", "A pickup session completes it unattended"),
-    "hitl": ("d93f0b", "Only the lead can do it; it carries no code"),
+    "hitl": ("d93f0b", "Only a person can do it; it carries no code"),
     "on-hold": ("fbca04", "Being rewritten in planning; pickup never starts it"),
 }
 REF = re.compile(r"^(?:([\w.-]+/[\w.-]+))?#(\d+)$")
@@ -136,7 +136,7 @@ def signed_in(cwd=None):
     try:
         gh("auth", "status", cwd=cwd)
     except GhError as error:
-        raise GhError("gh isn't signed in: ask the lead to run `gh auth login`, then run this again") from error
+        raise GhError("gh isn't signed in: ask the user to run `gh auth login`, then run this again") from error
     return gh("api", "user", "--jq", ".login", cwd=cwd).strip()
 
 

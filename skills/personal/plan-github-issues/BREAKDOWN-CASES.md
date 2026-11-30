@@ -1,4 +1,4 @@
-<!-- Audience: agent + human. Worked breakdowns for the GitHub connector (fictional facts; answers confirmed by the lead). Every change to a code-breakdown BREAKDOWN.md rule, or to the values in PARAMETERS.md's Breakdown, must still reproduce every answer here; the check table at the end records which rule produces each answer. -->
+<!-- Audience: agent + human. Worked breakdowns for the GitHub connector (fictional facts; answers confirmed by the user). Every change to a code-breakdown BREAKDOWN.md rule, or to the values in PARAMETERS.md's Breakdown, must still reproduce every answer here; the check table at the end records which rule produces each answer. -->
 # Breakdown cases
 
 The rules for forming issues, with PARAMETERS.md's limits, must reproduce
@@ -52,8 +52,8 @@ in the service's repo.
 - A setup issue first, hitl, in the home repo: "hitl — **Cannot:** add the
   port forward and firewall rule on the OPNsense router — **Because:** the
   router is outside every repo pickup can reach, and pickup has no
-  credential for its API." Its steps are the lead's, exact; its Verify
-  holds the reachability check the model can run once the lead is done.
+  credential for its API." Its steps are the user's, exact; its Verify
+  holds the reachability check the model can run once the user is done.
 - Then an afk issue, blocked by it: the listener setting and the health
   endpoint.
 

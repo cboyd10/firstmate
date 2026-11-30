@@ -270,6 +270,14 @@ class Verify(IntakeTest):
         out, _ = self.intake.verify("PROJ-3", self.file)
         self.assertIn("Matches", out)
 
+    def test_acceptance_criteria_parse_as_the_lint_does(self):
+        """Top-level `- ` and `* ` bullets both count, as jira_lint reads them (issue_sections)."""
+        self.file.write_text(ISSUE_FILE.replace("## Sub-tasks", "## Acceptance Criteria\n\n- Should show each hold.\n"
+                                                "* Should show the empty state.\n\n## Sub-tasks"))
+        out, _ = self.intake.verify("PROJ-3", self.file)
+        self.assertIn('- Acceptance criterion missing in Jira: "Should show each hold.".', out)
+        self.assertIn('- Acceptance criterion missing in Jira: "Should show the empty state.".', out)
+
 
 if __name__ == "__main__":
     unittest.main()

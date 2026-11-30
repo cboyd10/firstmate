@@ -7,7 +7,7 @@ setup and investigation variants, epics, estimates, and the Jira wiki markup
 rules (ASCII only, no Markdown).
 
 Every issue is written so a junior developer can implement it from the issue
-and the repo, and the lead can check every technical detail at review.
+and the repo, and the user can check every technical detail at review.
 
 ## When it's used
 

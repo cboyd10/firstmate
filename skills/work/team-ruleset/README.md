@@ -1,10 +1,10 @@
-<!-- Audience: human + agent. The team ruleset index. Rules are added only with the lead's approval, as draft; only the lead adopts. -->
+<!-- Audience: human + agent. The team ruleset index. Rules are added only with the maintainer's approval, as draft; only the maintainer adopts. -->
 # Team ruleset
 
 **Only adopted rules are team expectations**, here and in shared-ruleset
 (`~/.agents/skills/shared-ruleset/`), whose rules apply in every repo. Draft
-rules are the lead's working set: planning follows them when writing issues,
-but nobody is held to them until the lead adopts them, rule by rule. In review-pr, breaking an
+rules are the maintainer's working set: planning follows them when writing issues,
+but nobody is held to them until the maintainer adopts them, rule by rule. In review-pr, breaking an
 adopted rule can block a PR; breaking a draft rule is only ever a non-blocking
 finding labeled "draft rule".
 
@@ -25,8 +25,8 @@ Other files in this folder are not rules:
 
 | File | Holds | Used by |
 |---|---|---|
-| `ignored.md` | Rule and lint candidates the lead decided not to pursue, for rules that would have joined this ruleset, one slug and reason per line. Reviews never offer them again. | review-checks, for review-pr and pickup-issue |
-| `lint-candidates.md` | Candidates the lead decided belong in a linter, not this ruleset. | review-checks, for review-pr and pickup-issue |
+| `ignored.md` | Rule and lint candidates the maintainer decided not to pursue, for rules that would have joined this ruleset, one slug and reason per line. Reviews never offer them again. | review-checks, for review-pr and pickup-issue |
+| `lint-candidates.md` | Candidates the maintainer decided belong in a linter, not this ruleset. | review-checks, for review-pr and pickup-issue |
 
 The review categories and the generated-files list are shared-ruleset's;
 the Bitbucket bot accounts batch reviews skip are review-pr's
@@ -38,5 +38,5 @@ The rule format, with its ID, status, and strength rules, is in
 shared-ruleset's README (`~/.agents/skills/shared-ruleset/README.md`), one
 format and one ID space for every ruleset. Here, a rule whose source is a
 standard the team is already held to (the team PR expectations, the IT
-security standards, the dbdeploy guidelines) is adopted when the lead
+security standards, the dbdeploy guidelines) is adopted when the maintainer
 approves it.

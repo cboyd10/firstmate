@@ -14,7 +14,7 @@ refuses `fix` for a finding that already had its fix attempt (rule stuck)
 and any `fix` from round 3 on (rule cap).
 
 The stage after a valid round:
-  needs-input   a lead entry has no resolution yet (grill it, then rerun)
+  needs-input   a user entry has no resolution yet (grill it, then rerun)
   implementing  fixes to make (rounds 1-2); fix attempts are counted
   done          no open finding left unresolved
   stopped       round 3 or later with a fix still wanted (the cap); offer
@@ -54,8 +54,8 @@ def round_lines(n, findings, routing, closed):
     for f in shown:
         r = routing.get(f["id"], {})
         route = r.get("route", "")
-        if route == "lead":
-            route = f"lead (rule {r.get('rule', '')})"
+        if route == "user":
+            route = f"user (rule {r.get('rule', '')})"
         cause = r.get("cause", "")
         if r.get("cause_note"):
             cause += f": {r['cause_note']}"
@@ -63,7 +63,7 @@ def round_lines(n, findings, routing, closed):
             what, status = f.get("fixed_reason", ""), "fixed"
         elif f["id"] in closed and f["id"] not in routing:
             what, status = "", f"{closed[f['id']][1]} in round {closed[f['id']][0]}"
-        elif route.startswith("lead"):
+        elif route.startswith("user"):
             what = f"Q: {r.get('question', '')} A: {r.get('answer', '(waiting)')}"
             status = r.get("resolution") or "needs input"
             if r.get("resolution_note"):
@@ -152,9 +152,9 @@ def main():
         pl.advance(rec, state, outcome, "pickup_round")
     else:
         pl.save_state(rec, state)
-    lead = [fid for fid in (f["id"] for f in open_) if routing[fid]["route"] == "lead"]
-    waiting = [fid for fid in lead if not routing[fid].get("resolution")]
-    print(f"{key} round {n}: {pl.plural(len(open_), 'open finding')} · {len(fixes)} to fix · {len(lead)} to the lead"
+    to_user = [fid for fid in (f["id"] for f in open_) if routing[fid]["route"] == "user"]
+    waiting = [fid for fid in to_user if not routing[fid].get("resolution")]
+    print(f"{key} round {n}: {pl.plural(len(open_), 'open finding')} · {len(fixes)} to fix · {len(to_user)} to the user"
           + (f" · {pl.plural(merged, 'candidate')} merged" if merged else "") + f" → {outcome}")
     print({"needs-input": f"next: grill {', '.join(waiting)} one at a time (SKILL.md 8), then rerun pickup_round {key}",
            "implementing": f"next: send the implementer the fix list: {', '.join(fixes)} (SKILL.md 9)",

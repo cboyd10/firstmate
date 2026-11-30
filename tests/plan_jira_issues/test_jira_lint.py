@@ -304,6 +304,47 @@ class Evidence(LintTest):
         self.assertFails("Judgment evidence", lines, "no ### Judgment evidence")
 
 
+class Standalone(LintTest):
+    """--file: a pickup's REVISION, linted with no effort; the checks that need the map are skipped."""
+
+    def run_file(self, *swaps, review=False):
+        text = GOOD + evidence() if review else GOOD[:GOOD.index("\n## Review")] + "\n"
+        for old, new in swaps:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        path = pathlib.Path(self.tmp.name) / "revision.md"
+        path.write_text(text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = em.main(["jira_lint", "--file", str(path)])
+        return code, out.getvalue().splitlines()
+
+    def test_clean_revision_prints_standalone_ok(self):
+        code, lines = self.run_file()
+        self.assertEqual(lines, ["Issue OK (standalone)", "Judgment checks are yours (WRITE.md step 8)."], "\n".join(lines))
+        self.assertEqual(code, 0)
+
+    def test_map_and_kind_checks_are_skipped_file_checks_run(self):
+        code, lines = self.run_file(("*Merge check:*", "*Merged:*"))
+        self.assertFalse([l for l in lines if l.startswith("M9") and "Merge check" in l], lines)
+        code, lines = self.run_file(("PROJ-2: the project", "PROJ-9: the project"))
+        self.assertFalse([l for l in lines if l.startswith("M4")], lines)
+        code, lines = self.run_file(("PROJ-2: the project", "the project"))
+        self.assertFails("M4", lines, "isn't `KEY: what it provides`")
+        code, lines = self.run_file(("{{holds.component.ts}}", "{placeholder}"))
+        self.assertEqual(code, 1)
+        self.assertFails("M5", lines, "Placeholder")
+
+    def test_refuses_a_review_section_and_a_missing_file(self):
+        code, lines = self.run_file(review=True)
+        self.assertEqual(code, 1)
+        self.assertIn("Refused: revision.md has a ## Review section", lines[0])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = em.main(["jira_lint", "--file", self.tmp.name + "/none.md"])
+        self.assertEqual((code, out.getvalue().split(":")[0]), (1, "Refused"))
+
+
 class EstimateTableDrift(unittest.TestCase):
     """effort_map's estimate arithmetic matches jira-formats' Estimates section."""
 

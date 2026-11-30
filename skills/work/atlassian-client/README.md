@@ -13,7 +13,7 @@ Bitbucket).
 |---|---|
 | `scripts/firstmate_http.py` | Read-only HTTP clients. They refuse any write: only GET, plus a few read-only search POSTs. |
 | `scripts/jira_fetch` | Fetches and caches Jira issues. Runs on its own: `jira_fetch --help`. |
-| `scripts/firstmate_issue.py` | Parses plan-jira-issues' issue files; holds the Jira status names. |
+| `scripts/firstmate_issue.py` | Reads the Jira parts of plan-jira-issues' issue files (fields, technical tasks, estimate lines); holds the Jira status names. |
 
 The Jira cache (`~/.cache/firstmate/jira`, or `FIRSTMATE_JIRA_CACHE_DIR`) is
 shared by every skill that uses it. Deleting it is always safe.

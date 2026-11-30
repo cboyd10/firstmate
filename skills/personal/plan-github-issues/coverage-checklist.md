@@ -1,4 +1,4 @@
-<!-- Audience: human + agent. The GitHub connector's additions to planning-loop's coverage checklist, asked with it at CHART and GAP CHECK. Areas are added only with the lead's approval. -->
+<!-- Audience: human + agent. The GitHub connector's additions to planning-loop's coverage checklist, asked with it at CHART and GAP CHECK. Areas are added only with the user's approval. -->
 # Coverage checklist: GitHub additions
 
 Asked with planning-loop's `coverage-checklist.md`, by its rules.

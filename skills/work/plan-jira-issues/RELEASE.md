@@ -1,7 +1,7 @@
 <!-- Audience: agent. How the Jira connector's issues reach Jira and are read back: the epic, the paste and keys, verify, intake, status and reopen, done, and backlog items. -->
 # RELEASE: Jira
 
-The lead creates and edits every Jira issue by hand; the scripts only read
+The user creates and edits every Jira issue by hand; the scripts only read
 (`C=~/.agents/skills/plan-jira-issues/scripts`). Run them from inside the
 work repo. Never read the Jira cache yourself.
 

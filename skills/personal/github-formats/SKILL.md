@@ -1,11 +1,11 @@
 ---
 name: github-formats
-description: The GitHub issue format for the lead's personal repos - the issue file and its sections (the whole plan a pickup session follows unattended), afk and hitl with their labels, the unattended contract pickup works under, the markdown rules, and the review section. Read whenever writing, revising, or reading a GitHub issue for a personal repo; plan-github-issues loads it before writing every issue.
+description: The GitHub issue format for the user's personal repos - the issue file and its sections (the whole plan a pickup session follows unattended), afk and hitl with their labels, the unattended contract pickup works under, the markdown rules, and the review section. Read whenever writing, revising, or reading a GitHub issue for a personal repo; plan-github-issues loads it before writing every issue.
 ---
 
 # github-formats
 
-The format of every GitHub issue the planning loop releases to the lead's
+The format of every GitHub issue the planning loop releases to the user's
 personal repos. Read `~/.agents/skills/issue-content/CONTENT.md` first:
 what each shared section says, the criteria rules, and the shared judgment
 checks. This file adds GitHub's parts.
@@ -66,7 +66,7 @@ One file per issue:
   audience comment, the Repo line, `## Attachments`, and `## Review` stay
   in the file.
 - **Attachments:** a UI issue's mockup files, by filename
-  (`archive-mockup.html`, `archive-mockup.png`), for the lead at SIGN OFF.
+  (`archive-mockup.html`, `archive-mockup.png`), for the user at SIGN OFF.
   They never reach GitHub with the issue, and the posted sections never
   name them.
 - Scripts find a section by its `##` heading alone; a `###` heading stays
@@ -101,10 +101,10 @@ a DOM assertion, exact text, a numeric threshold). Never a visual
 adjective ("clean", "balanced", "modern", "intuitive") or anything that
 needs human judgment; that goes in Review by eye.
 
-**Review by eye** (optional). Bullets the lead checks on the pull request:
-taste the spec can't state. Pickup attaches a screenshot for each bullet
-when the repo can produce one. Never a criterion, and never a reason for
-hitl.
+**Review by eye** (optional). Bullets the user checks on the pull request:
+taste the spec can't state. Pickup lists each bullet in the pull request
+with how to reach it; the user checks them before sign-off. Never a
+criterion, and never a reason for hitl.
 
 **Read first.** The files pickup reads before changing anything, at most
 the read-set limit (plan-github-issues' PARAMETERS.md):
@@ -158,7 +158,7 @@ that proves it, or "None.":
 **Steps.** A numbered list, at most the steps limit, in the layer order.
 Each step ends green and names the test or check that turns green: "3. Add
 `archive()` to the service; `tests/test_archive.py::test_archives_items`
-passes." A hitl issue's steps are the lead's, exact enough to follow
+passes." A hitl issue's steps are the user's, exact enough to follow
 without thinking.
 
 **Verify.** The commands pickup runs on its base before changing anything,
@@ -171,7 +171,7 @@ and again at the end:
 
 From the repo's CLAUDE.md, AGENTS.md, or CI config. Timeout is the
 writer's estimate in whole minutes, 15 by default. A hitl issue lists the
-checks the model can run once the lead is done, when any exist.
+checks the model can run once the user is done, when any exist.
 
 **Out of scope.** Bullets: work pickup might take on here but must not
 (a related refactor, a neighboring file, a cleanup), each with why or where
@@ -180,7 +180,7 @@ bullets (CONTENT.md).
 
 **Planned against.** The default branch's commit when the code was read,
 as a 7-40 character sha: `a1b2c3d`. Pickup compares its base with it and
-stops on an issue that's gone stale.
+waits on an issue that's gone stale, proposing a revision.
 
 ## afk and hitl
 
@@ -200,8 +200,12 @@ Autonomy section.
   it is its own afk issue, blocked by it. Writing a migration is afk;
   running it against production is hitl. Code that reads a secret is afk;
   entering the plaintext is hitl.
+- Pickup gives a hitl issue an assisted run: it shows the Cannot line and
+  Required behavior, helps where it can without doing the step, and on the
+  user's "done" checks each acceptance criterion it can and leaves the rest
+  for the user to confirm. Sign-off closes the issue.
 - Issues are split so none ever needs a downgrade. A pickup that would need
-  one has found a planning defect: it stops and flags the planning rule
+  one has found a planning defect: it waits and flags the planning rule
   that let the issue through.
 
 Labels: `afk`, `hitl`, and `on-hold` (planning holds an issue while it's
@@ -227,13 +231,15 @@ Pickup records each choice with its run and in the pull request's
 Deviations section. A file outside Files to change is a choice, not a
 stop.
 
-**Stop and flag the planning rule** that let the issue through when the run
+**Wait and flag the planning rule** that let the issue through when the run
 would contradict a binding section or an ADR, touch a layer Files to change
 doesn't list, go over a limit (read set, production files, layers, test
 seams, steps), change behavior Required behavior doesn't describe, do
 something it literally cannot (hitl), or take an irreversible action
-outside its worktree. No issue carries its own "stop if" lines: one that
-needs them is under-decided and goes back to planning.
+outside its worktree. The run waits for the user and resumes with the same
+command once the issue is revised or the question answered. No issue
+carries its own "stop if" lines: one that needs them is under-decided and
+goes back to planning.
 
 ## Markdown rules
 

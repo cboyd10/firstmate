@@ -8,7 +8,7 @@ refuse to go on until it's valid.
 | File | Written by | Holds |
 |---|---|---|
 | `state.json` | scripts only | stage, round, worktree, base, snapshots, history |
-| `PICKUP.md` | scripts and the main session | the one file the lead reads |
+| `PICKUP.md` | scripts and the main session | the one file the user reads |
 | `issue.json` | pickup_start | the issue as fetched; every brief uses it |
 | `criteria.json` | pickup_start, pickup_approve | criteria rows with their IDs |
 | `pre-brief.md` | pickup_start, pickup_approve | the PRE-REVIEW BRIEF |
@@ -17,7 +17,7 @@ refuse to go on until it's valid.
 | `checks/` | pickup_check | verify command logs |
 | `round-N/brief.md` | pickup_check | the REVIEW BRIEF for round N |
 | `round-N/findings.json` | reviewer | the round's findings |
-| `round-N/routing.json` | main session | routing, causes, and the lead's answers |
+| `round-N/routing.json` | main session | routing, causes, and the user's answers |
 
 `LOC` below is `{"file": "path", "line": 12, "end": 20, "label": "…"}`;
 `end` and `label` are optional. Paths are relative to the worktree.
@@ -123,15 +123,15 @@ The reviewer writes it; nobody else edits it.
 
 ## round-N/routing.json
 
-The main session writes it; one entry per open finding, except one the lead closed (`accepted` or `review-error`) in an earlier round, which carries forward.
+The main session writes it; one entry per open finding, except one the user closed (`accepted` or `review-error`) in an earlier round, which carries forward.
 
     {"F1": {"route": "fix", "cause": "rule-miss", "cause_note": "…", "instruction": "optional"},
-     "F2": {"route": "lead", "rule": "1|2|3|4|5|6|stuck|cap", "cause": "issue-gap",
+     "F2": {"route": "user", "rule": "1|2|3|4|5|6|stuck|cap", "cause": "issue-gap",
             "cause_note": "…", "question": "…", "answer": "…",
             "resolution": "fix|accepted|review-error", "resolution_note": "…"}}
 
 - `cause`: `issue-gap`, `deviation`, `rule-miss`, or `regression`.
-  `review-error` only with the lead's `answer`.
+  `review-error` only with the user's `answer`.
 - `route: fix` is refused for a finding that already had a fix attempt
   (rule `stuck`) and for any finding in round 3 (rule `cap`).
 - `accepted` and `review-error` close a finding; `fix` sends it to the

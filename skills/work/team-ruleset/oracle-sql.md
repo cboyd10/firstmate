@@ -20,7 +20,7 @@ main; two branches can claim the same number.
 
 ### SQL-11 · Every migration script is needed in production; data changes only non-prod needs are run by hand from SQL in the issue
 
-draft · always · added 2026-11-24 · from: lead (planning session, 2026-11-24)
+draft · always · added 2026-11-24 · from: maintainer (planning session, 2026-11-24)
 
 Why: the dev and test databases are refreshed from a production snapshot every week and the team can change
 them directly, so a script written only to prepare them adds a step every environment runs for nothing.
