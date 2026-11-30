@@ -3,8 +3,8 @@
 
 The vocabulary of the work planning, implementation, and review skills: the
 team's Jira structure and statuses, the Jira connector's own planning
-terms, the team ruleset, and pickups. Effort, ticket, planning loop,
-breakdown, ruleset, and review brief terms are shared:
+terms, and the team ruleset. Effort, ticket, planning loop, breakdown,
+ruleset, review brief, and pickup terms are shared:
 `skills/shared/GLOSSARY.md`.
 
 ## Terms
@@ -144,17 +144,3 @@ A unit of work that cuts through all layers end-to-end, so it is
 exercisable and testable on its own; a **PARENT ISSUE** is one vertical
 slice (jira-formats' parent-issue rule). Horizontal slicing, splitting by
 layer or by like-kind work, is the anti-pattern.
-
-### Implementation: pickups
-
-**PICKUP RECORD**:
-The folder that holds everything about one pickup of one Jira issue: its
-state, the **APPROACH**, the implementer's trace, each review round's
-**REVIEW BRIEF**, findings, and routing, and PICKUP.md, the one file the user
-reads. Outlives the worktree.
-
-**APPROACH**:
-The plan for one pickup the user approves with a single "go": what changes,
-the files and layers, the **TEST SEAM**s, the checks that replace TDD where
-it doesn't apply, the verify commands, the docs, and the worktree base.
-_Avoid_: implementation brief, plan, gate brief

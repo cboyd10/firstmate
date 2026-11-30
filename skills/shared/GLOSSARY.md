@@ -3,7 +3,7 @@
 
 Terms the shared skills define for every bucket: the people a skill
 serves; grilling, domain-modeling, and tdd; the planning loop and its libraries (planning-loop, code-breakdown,
-issue-content); the rulesets; and review-checks.
+issue-content); the rulesets; review-checks; and pickups (pickup-loop).
 
 ## Terms
 
@@ -104,7 +104,8 @@ recorded since the latest requirement or ticket was added.
 The loop rule taken when every open question is **ANSWERED BY** someone
 other than the planner and no **CANDIDATE** can move: list what's waiting on
 whom and which candidates each blocks, note a stale answerer list,
-and stop.
+and stop. In a pickup, the stage a run enters when a question needs the
+user; the same command resumes it.
 
 **REVISION**:
 A whole rewrite of a **RELEASED** **TICKET**'s description, written as if
@@ -314,3 +315,34 @@ approach. It lives in the tracker's format skill, with the scope module
 that reads the issue for the **REVIEW BRIEF**; the reviewing skill names
 both.
 _Avoid_: scope (alone), review scope
+
+### Implementation: pickups
+
+**PICKUP RECORD**:
+The folder that holds everything about one pickup of one issue: its
+state, the **APPROACH**, the implementer's trace, each review round's
+**REVIEW BRIEF**, findings, and routing, and PICKUP.md, the one file the user
+reads. Outlives the worktree.
+
+**APPROACH**:
+The plan for one pickup, set before any code: what changes, the files and
+layers, the **TEST SEAM**s, the checks that replace TDD where it doesn't
+apply, the verify commands, the docs, and the worktree base. A connector
+that grills shows it for the user's single "go"; one that builds it from
+the issue by script has no gate.
+_Avoid_: implementation brief, plan, gate brief
+
+**CLAIMED-DONE**:
+A pickup's claim that review is clean and verify is green, awaiting the
+user's feedback or **SIGN-OFF**.
+_Avoid_: done
+
+**SIGN-OFF**:
+The user's explicit word that ends a pickup. Nothing else counts: not a
+clean review, not an approving pull request review. Not the planning
+loop's SIGN OFF rule, the planner's verdict on a DRAFT.
+_Avoid_: approval
+
+**BASE RED**:
+Verify failing on the untouched base, before any change; the pickup waits,
+so the failure is never blamed on the change.

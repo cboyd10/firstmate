@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+pickup_findings_report: what pickup reviews found, across every pickup, so
+the pickup and planning skills can improve until a first review finds
+nothing. The retro reads it.
+
+Usage:
+  pickup_findings_report [--since YYYY-MM-DD]
+
+Reads ~/firstmate/pickups/*/ ($FIRSTMATE_HOME moves the root): each round's
+findings.json and routing.json, plus state.json, waiting.json, and
+waited.json. Prints counts by cause (issue-gap, deviation, rule-miss,
+regression, review-error; the user's review-error resolution overrides the
+router's cause), each routed finding (record, finding, cause, note, route),
+issue gaps (failed round-1 issue checks and intake refusals), every
+planning-rule flag a waiting wrote, and the first-round-clean rate. --since
+keeps pickups started on or after the date. Read-only.
+"""
+
+import argparse
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pickup_lib as pl  # noqa: E402
+
+CAUSES = ("issue-gap", "deviation", "rule-miss", "regression", "review-error")
+
+
+def started(state):
+    return (state.get("history") or [{}])[0].get("at", "")
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    ap = argparse.ArgumentParser(prog="pickup_findings_report")
+    ap.add_argument("--since")
+    a = ap.parse_args()
+    counts = dict.fromkeys(CAUSES, 0)
+    rows, gaps, flags = [], [], []
+    pickups = first_clean = rounds = 0
+    for rec in sorted(p for p in pl.pickups_root().glob("*") if (p / "state.json").exists()):
+        state = pl.load_state(rec)
+        if a.since and started(state)[:10] < a.since:
+            continue
+        pickups += 1
+        abandoned = state.get("abandoned") or {}
+        if abandoned.get("round") == 0 and abandoned.get("cause") == "issue-gap":
+            gaps.append(f"{rec.name} · intake: {abandoned.get('reason', '')}")
+            counts["issue-gap"] += 1
+        waits = (pl.load(rec / "waited.json", []) or []) + [pl.load(rec / "waiting.json")]
+        for w in waits:
+            if w and w.get("flag"):
+                flags.append(f"{rec.name} · {w['reason']} · {w['flag']['rule']}: {w['flag']['why']}")
+        for n in range(1, state.get("round", 0) + 1):
+            findings, routing = pl.round_files(rec, n)
+            if not findings:
+                continue
+            routing = routing or {}
+            if n == 1:
+                rounds += 1
+                first_clean += not pl.open_findings(findings)
+                for name, ch in (findings.get("issue_checks") or {}).items():
+                    if not ch.get("pass"):
+                        gaps.append(f"{rec.name} · {name}: {ch.get('gap', '')}")
+                        counts["issue-gap"] += 1
+            for f in pl.open_findings(findings):
+                r = routing.get(f["id"])
+                if not r:
+                    continue
+                cause = "review-error" if r.get("resolution") == "review-error" else r.get("cause")
+                if cause in counts:
+                    counts[cause] += 1
+                route = r["route"] + (f" rule {r['rule']}" if r.get("rule") else "") + (f", {r['resolution']}" if r.get("resolution") else "")
+                rows.append(f"{rec.name} r{n} {f['id']} · {cause} · {r.get('cause_note', '')} · {route}")
+    rate = f"{first_clean}/{rounds} first-round clean ({round(100 * first_clean / rounds)}%)" if rounds else "no reviewed pickups yet"
+    print(f"{pl.plural(pickups, 'pickup')} · {rate}" + (f" · since {a.since}" if a.since else ""))
+    print("causes: " + " · ".join(f"{c} {counts[c]}" for c in CAUSES))
+    if rows:
+        print("findings:")
+        for r in rows:
+            print(f"  {r}")
+    if gaps:
+        print("issue gaps:")
+        for g in gaps:
+            print(f"  {g}")
+    if flags:
+        print("planning-rule flags:")
+        for f in flags:
+            print(f"  {f}")
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

@@ -63,9 +63,18 @@ def contract():
 
 # ---------------------------------------------------------------- finding and loading
 
+def _planning(path):
+    """False for another loop's connector.json (a pickup connector says "loop": "pickup-loop")."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("loop", "planning-loop") == "planning-loop"
+    except (OSError, ValueError):
+        return True  # unreadable: Connector() reports it
+
+
 def find(name):
     """The folder of connector `name`: <skills root>/<bucket>/<name>/connector.json."""
-    found = sorted(SKILLS_ROOT.glob(f"*/{name}/connector.json")) if re.fullmatch(r"[\w.-]+", name or "") else []
+    found = [p for p in sorted(SKILLS_ROOT.glob(f"*/{name}/connector.json")) if _planning(p)] \
+        if re.fullmatch(r"[\w.-]+", name or "") else []
     if not found:
         raise ConnectorError(f"no connector named {name!r} (no connector.json in any bucket)")
     if len(found) > 1:
@@ -74,8 +83,8 @@ def find(name):
 
 
 def every():
-    """Every connector.json under the skills root."""
-    return sorted(SKILLS_ROOT.glob("*/*/connector.json"))
+    """Every planning connector.json under the skills root."""
+    return [p for p in sorted(SKILLS_ROOT.glob("*/*/connector.json")) if _planning(p)]
 
 
 class Connector:

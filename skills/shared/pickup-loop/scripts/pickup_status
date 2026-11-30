@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""
+pickup_status: where a pickup stands and what to do next. Run first, always.
+
+Usage:
+  pickup_status ID                     the stage, the next step, and the report
+                                       at claimed-done, waiting, signed-off, or
+                                       abandoned
+  pickup_status ID --resume            leave waiting once every question is
+                                       answered (waiting.json); go to resume_to
+  pickup_status ID --wait REASON TEXT...
+                                       send the pickup to waiting from the main
+                                       session (blocked, reviewer-failed,
+                                       compact), one question per TEXT; it
+                                       resumes to the current stage
+  pickup_status ID --revision FILE     lint a REVISION with the connector's
+                                       revise lint and keep it in revision/
+  pickup_status ID --feedback TEXT...  at claimed-done: the user's feedback as
+                                       round-{N+1}/feedback.json items, routed fix
+  pickup_status ID --signoff           at claimed-done, on the user's explicit
+                                       sign-off: stage signed-off
+  pickup_status ID --abandon WHY       on the user's word, from any stage
+
+Stages: approach, implementing, round-N, waiting, claimed-done, signed-off,
+abandoned. Prints "stage: none" when there's no record yet, with the
+intake of each connector whose id pattern matches. Reads the record, plus
+`git log` in the worktree for the commit count. Only the options write.
+"""
+
+import argparse
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pickup_lib as pl  # noqa: E402
+
+NEXT = {
+    "approach": "the connector's approach step (its SKILL.md, named by the approach slot), then pickup_approve {key}",
+    "implementing": "implement, or fix the listed findings or feedback (LOOP.md 3 or 7)",
+}
+
+
+def round_summary(n, findings, routing, closed):
+    open_ = pl.live_findings(findings, routing, closed)
+    if not open_:
+        fixed = sum(1 for f in findings.get("findings", []) if f["status"] == "fixed" and f.get("fixed_reason"))
+        return f"round {n}: clean" + (f" ({fixed} fixed since the last round)" if fixed and n > 1 else "")
+    fixes = [f for f in open_ if routing.get(f["id"], {}).get("route") == "fix"]
+    to_user = [routing.get(f["id"], {}) for f in open_ if routing.get(f["id"], {}).get("route") == "user"]
+    parts = [f"{len(open_)} found"]
+    if fixes:
+        parts.append(f"{len(fixes)} sent to fix")
+    if to_user:
+        detail = ", ".join(f"rule {r.get('rule')}, {r.get('resolution') or 'waiting'}" for r in to_user)
+        parts.append(f"{len(to_user)} to user ({detail})")
+    return f"round {n}: " + " · ".join(parts)
+
+
+def commits_line(state):
+    wt = pathlib.Path(state.get("worktree") or "")
+    if not state.get("worktree") or not wt.is_dir() or not state["base"].get("commit"):
+        return "worktree missing"
+    count = pl.git(wt, "rev-list", "--count", f"{state['base']['commit']}..HEAD").stdout.strip()
+    return "nothing committed" if count == "0" else f"{count} commit(s) on the branch"
+
+
+def report(rec, state):
+    key, base = state["key"], state["base"]
+    head = f"{key} {state['stage']}"
+    if state["stage"] == "waiting" and state.get("waiting"):
+        w = state["waiting"]
+        head += f" ({w['reason']}{', after round ' + str(state['round']) if w['reason'] == 'cap' else ''})"
+    if state["stage"] == "abandoned" and state.get("abandoned"):
+        head += f" ({state['abandoned']['reason']})"
+    lines = [f"{head} · worktree {state['worktree']} · branch {state['branch']} · base {base['ref']} "
+             f"{(base.get('commit') or '')[:12]}"]
+    trace = pl.load(rec / "trace.json", {}) or {}
+    adr = sum(1 for c in trace.get("choices", []) if c.get("adr_candidate"))
+    last_clean = None
+    for n in range(1, state["round"] + 1):
+        findings, routing = pl.round_files(rec, n)
+        if findings:
+            closed = pl.closed_before(rec, n)
+            lines.append(round_summary(n, findings, routing or {}, closed))
+            last_clean = all((routing or {}).get(f["id"], {}).get("resolution") in pl.CLOSING
+                             for f in pl.live_findings(findings, routing or {}, closed))
+    if state["stage"] == "waiting":
+        body = pl.load(rec / "waiting.json", {}) or {}
+        if body.get("flag"):
+            lines.append(f"planning rule: {body['flag']['rule']}: {body['flag']['why']}")
+        for q in body.get("questions", []):
+            answer = f" · answered ({q['kind']})" if q.get("answer") else ""
+            lines.append(f"{q['id']} ({q['source']}): {q['text']}{answer}")
+    review = "no review yet" if last_clean is None else ("last review clean" if last_clean else "last review has open findings")
+    lines.append(f"pickup_check {'passed' if state['round'] else 'not passed yet'} · {review} · "
+                 f"{pl.plural(state['check_failures'], 'check failure')} on the way")
+    lines.append(f"record: {rec / 'PICKUP.md'} · {pl.plural(adr, 'ADR candidate')} · {commits_line(state)}")
+    return lines
+
+
+def no_record(given):
+    print(f"{given} · stage: none · no pickup record")
+    matches = []
+    for path in pl.pickup_connector.every():
+        c = pl.pickup_connector.Connector(path.parent)
+        if c.id_re.fullmatch(given) or c.id_re.fullmatch(given.upper()):
+            matches.append(c)
+    for c in matches:
+        print(f"next: intake, /{c.name} {given} ({c.file_line('intake')})")
+    if not matches:
+        print("next: intake, with the pickup connector for this issue's tracker")
+
+
+def resume(rec, state):
+    pl.need_stage(state, "waiting")
+    body = pl.load(rec / "waiting.json")
+    if body is None:
+        raise pl.Stop(f"{state['key']} is waiting with no waiting.json; run pickup_status {state['key']}.", 2)
+    missing = pl.unanswered(body)
+    if missing:
+        raise pl.Stop(f"Not answered yet: {', '.join(missing)}. Write each one's answer and kind "
+                      f"({', '.join(pl.KINDS)}) in {rec / 'waiting.json'}, then rerun.", 2)
+    errs = []
+    for q in body["questions"]:
+        if q["source"].startswith("F") and q["kind"] != "scope":
+            if q.get("resolution") not in pl.review_validate.RESOLUTIONS:
+                errs.append(f"{q['id']}: a finding's answer needs resolution ({', '.join(pl.review_validate.RESOLUTIONS)})")
+            elif q["resolution"] in pl.CLOSING and not q.get("resolution_note"):
+                errs.append(f"{q['id']}: {q['resolution']} needs resolution_note")
+        if q["kind"] == "scope":
+            errs.append(f"{q['id']}: a scope answer keeps the pickup waiting; plan the change with the planning "
+                        f"skill, then answer again, or abandon (pickup_status {state['key']} --abandon)")
+    if any(q["kind"] == "revision" for q in body["questions"]) and "Issue OK" not in \
+            ((rec / "revision" / "lint.txt").read_text() if (rec / "revision" / "lint.txt").exists() else ""):
+        errs.append(f"a revision answer needs a REVISION that passes its lint: pickup_status {state['key']} --revision FILE")
+    if errs:
+        raise pl.Stop("Can't resume:\n  " + "\n  ".join(errs), 2)
+    log = pl.load(rec / "waited.json", []) or []
+    log.append({**body, "resumed": pl.firstmate_http.now()})
+    pl.firstmate_http.write_json(rec / "waited.json", log)
+    (rec / "waiting.json").unlink()
+    pl.render_section(rec, "waiting", pl.waiting_section(body, resumed=True))
+    to = body["resume_to"]
+    if body["reason"] == "base-red" and any(q["kind"] == "choice" for q in body["questions"]):
+        state["base_red_accepted"] = True
+    if body["reason"] == "cap":
+        state["cycle_start"] = state["round"]
+    if body["reason"] in ("findings", "cap"):
+        state["answers"] = {q["source"]: {k: q.get(k) for k in ("answer", "resolution", "resolution_note")}
+                            for q in body["questions"] if q["source"].startswith("F")}
+    state["waiting"] = None
+    pl.advance(rec, state, to, "pickup_status --resume")
+    print(f"{state['key']} resumed · stage {to}")
+    print("next: " + {"approach": f"the approach step, then pickup_approve {state['key']}",
+                      "implementing": "start a fresh implementer with the answers (LOOP.md 3 or 7)",
+                      "claimed-done": f"pickup_status {state['key']}"}.get(
+        to, f"pickup_round {state['key']} copies the answers into routing.json (LOOP.md 5)"))
+
+
+def revision(rec, state, given):
+    ctx = pl.context(state)
+    value = ctx.connector.value("revise")
+    src = pathlib.Path(given).resolve()
+    if not src.is_file():
+        raise pl.Stop(f"{given}: no such file", 2)
+    (rec / "revision").mkdir(exist_ok=True)
+    dest = rec / "revision" / ("issue" + src.suffix)
+    if src != dest:
+        shutil.copyfile(src, dest)
+    done = subprocess.run(ctx.connector.command(value["lint"], file=dest, id=state["key"], record=rec),
+                          capture_output=True, text=True)
+    out = (done.stdout + done.stderr).strip()
+    (rec / "revision" / "lint.txt").write_text(out + "\n")
+    ok = done.returncode == 0 and "Issue OK" in out
+    pl.render_section(rec, "revision", "## Revision\n\n"
+                      f"- `{dest}` · lint {'passed' if ok else 'FAILED'}\n"
+                      f"- Released as {ctx.connector.file_line('revise')} says.")
+    print(f"revision: {dest} · lint {'passed' if ok else 'failed'}")
+    for line in out.splitlines()[:20]:
+        print(f"  {line}")
+    if not ok:
+        raise pl.Stop("fix the revision and rerun --revision", 1)
+
+
+def feedback(rec, state, texts):
+    pl.need_stage(state, "claimed-done")
+    n = state["round"] + 1
+    items = [{"id": f"U{i}", "source": "user", "text": t, "thread_id": None, "path": None, "line": None}
+             for i, t in enumerate(texts, 1)]
+    ctx = pl.context(state)
+    if "run" in ctx.connector.slots.get("feedback", {}):
+        done = subprocess.run(ctx.connector.command(ctx.connector.slots["feedback"]["run"], id=state["key"], record=rec,
+                                                    file=""), capture_output=True, text=True)
+        if done.returncode != 0:
+            raise pl.Stop(f"feedback command failed: {done.stderr.strip()[:300]}", 1)
+        for line in done.stdout.splitlines():
+            if line.strip():
+                item = json.loads(line)
+                items.append({**item, "id": f"U{len(items) + 1}", "source": item.get("source", "thread")})
+    if not items:
+        raise pl.Stop("Give at least one feedback item.", 2)
+    pl.round_dir(rec, n).mkdir(exist_ok=True)
+    pl.firstmate_http.write_json(pl.round_dir(rec, n) / "feedback.json", {"items": items})
+    state["cycle_start"] = state["round"]
+    pl.advance(rec, state, "implementing", "pickup_status --feedback")
+    print(f"{state['key']} · {pl.plural(len(items), 'feedback item')} for round {n} · stage implementing")
+    print(f"next: send the implementer the fix list: {', '.join(i['id'] for i in items)} (LOOP.md 7)")
+
+
+MAIN_REASONS = ("blocked", "reviewer-failed", "compact")
+
+
+def wait_from_main(rec, state, args):
+    reason, texts = args[0], args[1:]
+    if reason not in MAIN_REASONS:
+        raise pl.Stop(f"--wait takes {', '.join(MAIN_REASONS)}; scripts write the other reasons.", 2)
+    if state["stage"] in pl.TERMINAL or state["stage"] == "waiting":
+        raise pl.Stop(f"{state['key']} is {state['stage']}.", 2)
+    if not texts and reason != "compact":
+        raise pl.Stop("Give the question the user must answer.", 2)
+    questions = [{"text": t, "source": "implementer" if reason == "blocked" else "intake"} for t in texts]
+    if reason == "compact":
+        questions = questions or [{"text": "Run /compact, then answer \"go on\".", "recommended": "go on",
+                                   "source": "intake"}]
+    to = state["stage"]
+    pl.wait(rec, state, reason, to, questions, "pickup_status --wait")
+    print(f"{state['key']} waiting ({reason}) · resumes to {to}")
+    print(f"next: ask the questions (LOOP.md 6), then pickup_status {state['key']} --resume")
+
+
+def abandon(rec, state, why):
+    if state["stage"] in pl.TERMINAL:
+        raise pl.Stop(f"{state['key']} is already {state['stage']}.", 2)
+    state["abandoned"] = {"reason": why, "cause": None, "round": state["round"]}
+    pl.advance(rec, state, "abandoned", "pickup_status --abandon")
+    print(f"{state['key']} abandoned: {why} · record {rec}")
+    if state.get("worktree") and pathlib.Path(state["worktree"]).is_dir():
+        print(f"left for you: worktree {state['worktree']} and branch {state['branch']}. To remove them: "
+              f"git worktree remove {state['worktree']} && git branch -D {state['branch']}")
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    ap = argparse.ArgumentParser(prog="pickup_status")
+    ap.add_argument("id")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--resume", action="store_true")
+    group.add_argument("--wait", nargs="+")
+    group.add_argument("--revision")
+    group.add_argument("--feedback", nargs="+")
+    group.add_argument("--signoff", action="store_true")
+    group.add_argument("--abandon")
+    a = ap.parse_args()
+    key, rec = pl.find_record(a.id)
+    if rec is None:
+        if any((a.resume, a.wait, a.revision, a.feedback, a.signoff, a.abandon)):
+            raise pl.Stop(f"No pickup record for {a.id}.", 2)
+        no_record(a.id)
+        return
+    state = pl.load_state(rec)
+    if a.resume:
+        return resume(rec, state)
+    if a.wait:
+        return wait_from_main(rec, state, a.wait)
+    if a.revision:
+        return revision(rec, state, a.revision)
+    if a.feedback:
+        return feedback(rec, state, a.feedback)
+    if a.abandon:
+        return abandon(rec, state, a.abandon)
+    if a.signoff:
+        pl.need_stage(state, "claimed-done")
+        ctx = pl.context(state)
+        pl.advance(rec, state, "signed-off", "pickup_status --signoff")
+        print(f"{key} signed off · record {rec}")
+        print(f"next: {ctx.connector.file_line('signoff')}")
+        return
+    stage = state["stage"]
+    print(f"{key} · stage: {stage} · round {state['round']} · record {rec}")
+    if stage in ("claimed-done", "waiting", "signed-off", "abandoned"):
+        for line in report(rec, state):
+            print(line)
+        print("next: " + {
+            "claimed-done": f"show this report; the user's feedback (pickup_status {key} --feedback ...) or sign-off "
+                            f"(pickup_status {key} --signoff) (LOOP.md 8-9)",
+            "waiting": f"ask each open question one at a time, write the answers in waiting.json, then "
+                       f"pickup_status {key} --resume (LOOP.md 6)",
+            "signed-off": "nothing; the pickup is done",
+            "abandoned": "nothing; the pickup was abandoned"}[stage])
+    elif stage.startswith("round-"):
+        print(f"next: review round {state['round']} (LOOP.md 4); brief {pl.round_dir(rec, state['round']) / 'brief.md'}")
+    else:
+        print("next: " + NEXT[stage].format(key=key))
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

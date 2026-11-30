@@ -93,6 +93,7 @@ COMMENT_FIELDS = ("suggested_comment", "post_as", "talk", "talking_points", "pr_
 CAUSES = ("issue-gap", "deviation", "rule-miss", "regression")
 USER_RULES = ("1", "2", "3", "4", "5", "6", "stuck", "cap")
 RESOLUTIONS = ("fix", "accepted", "review-error")
+SOURCES = ("review", "user", "thread", "ci")  # where a pickup finding came from; review when absent
 
 
 def validate_findings(f, errs, *, round_no, tree, criteria, previous_ids, corpus, entries, file="findings.json"):
@@ -164,6 +165,7 @@ def validate_findings(f, errs, *, round_no, tree, criteria, previous_ids, corpus
         for j, loc in enumerate(need(errs, file, p, x, "locations", list) or []):
             check_loc(errs, file, f"{p}.locations[{j}]", loc)
         need(errs, file, p, x, "body", str)
+        need(errs, file, p, x, "source", str, required=False, choices=list(SOURCES))
         if status == "fixed" and not x.get("fixed_reason"):
             errs.add(file, p, "a fixed finding needs fixed_reason citing the new code")
         for key in COMMENT_FIELDS:

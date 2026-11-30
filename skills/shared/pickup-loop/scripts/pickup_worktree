@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""
+pickup_worktree: plan or create the worktree and branch for a pickup.
+
+Usage:
+  pickup_worktree ID [--base BASE] [--dry-run]
+
+Run inside a checkout of the repo. The worktree and branch are named as the
+record's state.json says (the connector's id slot), else ID. The path comes
+from worktree-conventions' worktree_path (WORKTREE-LOCATION.md). The base is
+BASE, else the remote's default branch (origin/HEAD), else master, else
+main. Without --dry-run it fetches the base into FETCH_HEAD (the local
+branch when the fetch fails), creates the branch there, and adds the
+worktree; an existing worktree on that branch is reused. Prints one line: path, branch, base, and base commit.
+Advances no stage; pickup_approve calls the same code on "go".
+"""
+
+import argparse
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pickup_lib as pl  # noqa: E402
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    ap = argparse.ArgumentParser(prog="pickup_worktree")
+    ap.add_argument("key")
+    ap.add_argument("--base")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    key, rec = pl.find_record(a.key)
+    name = pl.load_state(rec)["branch"] if rec else key
+    plan = pl.worktree_plan(name, a.base, create=not a.dry_run)
+    print(pl.plan_line(plan, a.dry_run))
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

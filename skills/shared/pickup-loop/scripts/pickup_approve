@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""
+pickup_approve: the gate. Run on the user's "go" for the APPROACH, or by
+a connector whose approach slot builds approach.json by script.
+
+Usage:
+  pickup_approve ID
+
+Validates {record}/approach.json (RECORD.md): known layer names, every test
+seam with catches and misses, every no-TDD line with a reason and a check
+and real criteria IDs, at least one verify command, criteria_scope IDs that
+exist, and oc_rows quotes found in the issue (only when the issue has no
+planned criteria). Then it rebuilds criteria.json (scope applied, OC rows
+added), rebuilds the PRE-REVIEW BRIEF from the APPROACH's layers, creates
+the worktree and branch (pickup_worktree; an existing one is reused), and
+renders PICKUP.md's Approach section. When the connector's base_verify slot
+says `approve`, it then runs base verify: the verify commands on the
+untouched base (log checks/base-1.log). A red base sends the pickup to
+waiting (base-red), resuming to approach; once the user answers it with a
+choice to go on, the next run skips base verify. Otherwise the stage
+becomes implementing.
+
+Layers are checked against the rulesets the connector's scope slot names.
+An invalid APPROACH changes nothing: it prints every error and exits 2.
+"""
+
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pickup_lib as pl  # noqa: E402
+
+rb, rv = pl.review_brief, pl.review_validate
+
+
+def validate(a, state, crit, corpus, ctx):
+    errs, f = rv.Errors(), "approach.json"
+    if not isinstance(a, dict):
+        errs.add(f, "", "expected a JSON object")
+        return errs
+    if rv.need(errs, f, "", a, "key", str) not in (None, state["key"]):
+        errs.add(f, "key", f"this pickup is {state['key']}")
+    summary = rv.need(errs, f, "", a, "summary", list) or []
+    if not 1 <= len(summary) <= 6 or not all(isinstance(s, str) for s in summary):
+        errs.add(f, "summary", "one to six lines of text")
+    paths = rv.need(errs, f, "", a, "paths", list) or []
+    if not paths or not all(isinstance(p, str) and p and not p.startswith("/") for p in paths):
+        errs.add(f, "paths", "at least one repo-relative file, or folder ending in /")
+    known = ctx.rules().layers()
+    for layer in rv.need(errs, f, "", a, "layers", list) or []:
+        if layer not in known:
+            errs.add(f, "layers", f"{layer!r} is not a layer in {', '.join(ctx.rulesets)} ({', '.join(known)})")
+    ids = {r["id"] for r in crit["rows"]}
+    for i, t in enumerate(rv.need(errs, f, "", a, "test_seams", list) or []):
+        for k in ("seam", "catches", "misses"):
+            rv.need(errs, f, f"test_seams[{i}]", t, k, str)
+    for i, n in enumerate(rv.need(errs, f, "", a, "no_tdd", list, required=False) or []):
+        for cid in rv.need(errs, f, f"no_tdd[{i}]", n, "criteria", list) or []:
+            if cid not in ids and not re.fullmatch(r"OC-\d+", str(cid)):
+                errs.add(f, f"no_tdd[{i}].criteria", f"{cid!r} is not a criteria row")
+        rv.need(errs, f, f"no_tdd[{i}]", n, "reason", str)
+        rv.need(errs, f, f"no_tdd[{i}]", n, "check", str)
+    verify = rv.need(errs, f, "", a, "verify", list) or []
+    if not verify:
+        errs.add(f, "verify", "at least one command that proves the change builds and its tests pass")
+    names = set()
+    for i, v in enumerate(verify):
+        name = rv.need(errs, f, f"verify[{i}]", v, "name", str)
+        if name and not re.fullmatch(r"[\w.-]+", name):
+            errs.add(f, f"verify[{i}].name", "letters, digits, . _ - only (it names the log file)")
+        if name in names:
+            errs.add(f, f"verify[{i}].name", f"{name} is used twice")
+        names.add(name)
+        rv.need(errs, f, f"verify[{i}]", v, "cmd", str)
+        t = rv.need(errs, f, f"verify[{i}]", v, "timeout_min", int, required=False)
+        if t is not None and t < 1:
+            errs.add(f, f"verify[{i}].timeout_min", "at least 1")
+    for i, d in enumerate(rv.need(errs, f, "", a, "docs", list, required=False) or []):
+        rv.need(errs, f, f"docs[{i}]", d, "path", str)
+        rv.need(errs, f, f"docs[{i}]", d, "for", str)
+    rv.need(errs, f, "", a, "out_of_scope", list, required=False)
+    rv.need(errs, f, "", a, "steps", list, required=False)
+    for cid, s in (rv.need(errs, f, "", a, "criteria_scope", dict, required=False) or {}).items():
+        if cid not in ids:
+            errs.add(f, f"criteria_scope[{cid!r}]", "not a criteria row")
+            continue
+        rv.need(errs, f, f"criteria_scope[{cid!r}]", s, "scope", str, choices=["in", "elsewhere", "na"])
+        if isinstance(s, dict) and s.get("scope") != "in":
+            rv.need(errs, f, f"criteria_scope[{cid!r}]", s, "reason", str)
+    oc = rv.need(errs, f, "", a, "oc_rows", list, required=False) or []
+    if oc and crit["planned"]:
+        errs.add(f, "oc_rows", "only for an issue with no planned criteria; this one has criteria rows")
+    if not oc and not crit["planned"]:
+        errs.add(f, "oc_rows", "the issue has no planned criteria: quote its checkable statements here")
+    for i, r in enumerate(oc):
+        quote = rv.need(errs, f, f"oc_rows[{i}]", r, "quote", str)
+        rv.need(errs, f, f"oc_rows[{i}]", r, "source", str)
+        if quote and rv.normalize(quote) not in corpus:
+            errs.add(f, f"oc_rows[{i}].quote", f"quote not found in the issue text: {quote[:80]!r}")
+    rv.need(errs, f, "", a, "base", str, required=False)
+    return errs
+
+
+def applied(crit, a):
+    crit = {**crit, "rows": [dict(r) for r in crit["rows"]]}
+    for r in crit["rows"]:
+        s = (a.get("criteria_scope") or {}).get(r["id"])
+        if s:
+            r["scope"] = s["scope"]
+            if s["scope"] == "in":
+                r.pop("reason", None)
+            else:
+                r["reason"] = s["reason"]
+    for i, r in enumerate(a.get("oc_rows") or [], 1):
+        crit["rows"].append({"id": f"OC-{i}", "type": "OC", "quote": r["quote"], "source": r["source"], "scope": "in"})
+    return crit
+
+
+def approach_section(a, plan, how):
+    lines = ["## Approach", "", "Approved by the user." if how == "grill" else "Built from the issue by script.", ""]
+    lines += [f"- {s}" for s in a["summary"]] + [""]
+    lines += [f"- **Worktree:** {plan['path']} · branch {plan['branch']} · base {plan['base']} {plan['commit'][:12]}",
+              "- **Paths:** " + ", ".join(f"`{p}`" for p in a["paths"]),
+              "- **Layers:** " + (", ".join(a["layers"]) or "none")]
+    if a.get("test_seams"):
+        lines += ["- **Test seams:**"] + [f"  - {t['seam']}: catches {t['catches']}; misses {t['misses']}" for t in a["test_seams"]]
+    if a.get("no_tdd"):
+        lines += ["- **No TDD:**"] + [f"  - {', '.join(n['criteria'])}: {n['reason']}; check: {n['check']}" for n in a["no_tdd"]]
+    lines += ["- **Verify:**"] + [f"  - {v['name']}: `{v['cmd']}` (timeout {v.get('timeout_min', 15)} min)" for v in a["verify"]]
+    if a.get("docs"):
+        lines.append("- **Docs:** " + ", ".join(f"`{d['path']}` ({d['for']})" for d in a["docs"]))
+    if a.get("out_of_scope"):
+        lines += ["- **Out of scope:**"] + [f"  - {o}" for o in a["out_of_scope"]]
+    marked = {k: v for k, v in (a.get("criteria_scope") or {}).items()}
+    if marked:
+        lines.append("- **Criteria scope:** " + "; ".join(f"{k} {v['scope']}" + (f" ({v['reason']})" if v.get("reason") else "")
+                                                       for k, v in marked.items()))
+    return "\n".join(lines)
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    if len(sys.argv) != 2:
+        sys.exit("Usage: pickup_approve ID")
+    key, rec = pl.need_record(sys.argv[1])
+    state = pl.load_state(rec)
+    pl.need_stage(state, "approach")
+    ctx = pl.context(state)
+    scope = ctx.scope
+    a = pl.load(rec / "approach.json")
+    if a is None:
+        raise pl.Stop(f"Write {rec / 'approach.json'} first (RECORD.md).", 2)
+    parents = pl.issue(rec)
+    fresh = scope.extract_criteria(parents, key)
+    errs = validate(a, state, fresh, scope.issue_corpus(parents), ctx)
+    if errs:
+        print("APPROACH not approved. Fix these and rerun:", file=sys.stderr)
+        for e in errs:
+            print(f"  {e}", file=sys.stderr)
+        sys.exit(2)
+    crit = applied(fresh, a)
+    plan = pl.worktree_plan(state["branch"], a.get("base") or state["base"]["ref"], cwd=state["repo"], create=True)
+    pl.firstmate_http.write_json(rec / "criteria.json", crit)
+    (rec / "pre-brief.md").write_text(pl.pre_brief(ctx, parents, key, crit, a["layers"], state["repo"]))
+    state.update(worktree=plan["path"], base={"ref": plan["base"], "commit": plan["commit"]}, layers=a["layers"])
+    pl.render_section(rec, "approach", approach_section(a, plan, ctx.connector.value("approach")))
+    print(f"{key} approved · {pl.plan_line(plan, False)}")
+    print(f"criteria: {len(pl.in_scope(crit))} in scope · pre-brief rebuilt for {', '.join(a['layers']) or 'no layers'}")
+    if ctx.connector.value("base_verify") == "approve" and not state.get("base_red_accepted"):
+        ok, failed = pl.base_verify(rec, pathlib.Path(plan["path"]), a["verify"])
+        if not ok:
+            pl.wait(rec, state, "base-red", "approach",
+                    [{"text": f"Verify fails on the untouched base {plan['base']} {plan['commit'][:12]} "
+                              f"({'; '.join(failed)}; log {rec / 'checks' / 'base-1.log'}). Fix the base and rerun, "
+                              f"or go on knowing these fail before any change?",
+                      "recommended": "Fix the base first, unless the failure is known and unrelated to this change.",
+                      "source": "intake"}], "pickup_approve")
+            print(f"base red: {'; '.join(failed)} · stage waiting")
+            print(f"next: ask the waiting question (LOOP.md 6), then pickup_status {key} --resume")
+            return
+        print("base verify: green")
+    pl.advance(rec, state, "implementing", "pickup_approve")
+    print(f"next: implement (LOOP.md 3); inline route: run /compact first, then /{ctx.connector.name} {key}")
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

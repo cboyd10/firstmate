@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""
+jira_pickup_start: intake for one Jira pickup. Fetches the issue, decides
+its kind and scope, checks blockers, and builds the record and the
+PRE-REVIEW BRIEF.
+
+Usage:
+  jira_pickup_start KEY                  fetch from Jira (FIRSTMATE_JIRA_TOKEN)
+  jira_pickup_start KEY --csv PATH       Jira unreachable: read a Jira CSV export
+  jira_pickup_start KEY --refuse REASON  abandon the pickup at intake (a Bug
+                                         with no confirmed cause: "diagnose
+                                         first: ...")
+
+Run inside a checkout of the repo the issue changes. Exit codes:
+  0  record made (or "ask which task": a parent with technical tasks; no record)
+  2  refused: Investigation, Setup slice, an unsupported sub-task, or a record
+     that already exists
+  3  Jira unreachable: ask for a CSV export, then rerun with --csv
+
+The record is ~/firstmate/pickups/{repo}-{KEY}/ ($FIRSTMATE_HOME moves the
+root): state.json (stage approach, or waiting when a blocker isn't
+Resolved), issue.json, criteria.json, pre-brief.md, and PICKUP.md with its
+Issue section. Prints about five lines and the next step. Read-only toward
+Jira and git.
+"""
+
+import argparse
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+# pickup-loop's library by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/pickup-loop/scripts"))))
+import pickup_lib as pl  # noqa: E402
+
+CONNECTOR = "pickup-jira-issue"
+KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+
+
+def fetch(key, csv_path):
+    jira_fetch = pl.firstmate_http.load_jira_fetch()
+    if csv_path:
+        jira_fetch.import_csv(csv_path)
+        parents = jira_fetch.fetch([key], cached=True)
+        if not parents:
+            raise pl.Stop(f"{key} isn't in that CSV export. Export the issue with its sub-tasks and rerun.", 2)
+        return parents
+    try:
+        return jira_fetch.fetch([key])
+    except (OSError, pl.firstmate_http.HttpError) as e:
+        raise pl.Stop(f"Jira unreachable ({e}). Ask for a Jira CSV export; then jira_pickup_start {key} --csv PATH", 3)
+
+
+def refusal(scope, parent, kind, sub):
+    """Why this issue isn't a pickup, or None."""
+    if kind == "other":
+        return f"{sub['key']} is a {sub['type']} sub-task; pick up its parent {parent['key']} or one of its technical tasks"
+    acs = [s["summary"] for s in parent["subtasks"].get("acceptance_criteria", [])]
+    acs += scope.bullets(scope.section(parent, "Acceptance Criteria"))
+    if any(a.strip().lower().startswith("should have the answer written on this issue") for a in acs):
+        return f"{parent['key']} is an Investigation: its answer is research, not code"
+    if (kind == "parent" and parent.get("type") == "Technical Story" and not parent["subtasks"].get("technical_tasks")
+            and not scope.section(parent, "Implementation guide") and not scope.section(parent, "Test criteria")):
+        return f"{parent['key']} looks like a Setup slice (no Implementation guide, no Test criteria): infrastructure, not code"
+    return None
+
+
+def blockers(scope, parent, kind, sub, cached=False):
+    """[(key or label, status)] from the parent's Blocked by and a task's *Blocked by:* line."""
+    known = {parent["key"]: parent["status"]}
+    for group in parent["subtasks"].values():
+        known.update({s["key"]: s["status"] for s in group})
+    found = [(k, None) for k in KEY_RE.findall(scope.section(parent, "Blocked by"))]
+    if kind == "task":
+        tasks = parent["subtasks"]["technical_tasks"]
+        line = scope.task_part(sub.get("description"), "Blocked by") or ""
+        for n in re.findall(r"\b(\d+)\b", KEY_RE.sub("", line)):
+            if 1 <= int(n) <= len(tasks):
+                found.append((tasks[int(n) - 1]["key"], None))
+        found += [(k, None) for k in KEY_RE.findall(line)]
+    others = [k for k, _ in found if k not in known]
+    if others:
+        try:
+            for p in pl.firstmate_http.load_jira_fetch().fetch(others, cached=cached):
+                known[p["key"]] = p["status"]
+                for group in p["subtasks"].values():
+                    known.update({s["key"]: s["status"] for s in group})
+        except Exception:  # a blocker's status is advice; intake goes on without it
+            pass
+    return [(k, known.get(k, "status unknown")) for k, _ in dict.fromkeys(found)]
+
+
+def issue_section(parent, kind, sub, crit, blocked, rec, abandoned=None):
+    key = sub["key"] if sub else parent["key"]
+    summary = sub["summary"] if sub else parent["summary"]
+    lines = ["## Issue", "",
+             f"- **Key:** [{key}]({parent['url'].rsplit('/', 1)[0]}/{key}) · {kind} · {summary}"]
+    if sub:
+        lines.append(f"- **Parent:** {parent['key']} ({parent['type']}, {parent['status']}): {parent['summary']}")
+    n_in = len(pl.in_scope(crit))
+    lines.append(f"- **Scope:** {crit['scope']} · {pl.plural(len(crit['rows']), 'criteria row')}, {n_in} in scope"
+                 + ("" if crit["planned"] else " · no planned criteria: the APPROACH's oc_rows supply them"))
+    lines.append("- **Blockers:** " + (", ".join(f"{k} ({s})" for k, s in blocked) or "none"))
+    lines.append(f"- **Record:** {rec}")
+    if abandoned:
+        lines.append(f"- **Abandoned:** {abandoned}")
+    return "\n".join(lines)
+
+
+def abandon_at_intake(rec, state, reason):
+    state["abandoned"] = {"reason": reason, "cause": "issue-gap", "round": 0}
+    pl.advance(rec, state, "abandoned", "jira_pickup_start --refuse")
+    pl.render_section(rec, "gaps", f"## Issue gaps\n\n- Intake: {reason} (issue-gap)")
+    print(f"{state['key']} abandoned at intake: {reason} · record {rec}")
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    ap = argparse.ArgumentParser(prog="jira_pickup_start")
+    ap.add_argument("key")
+    ap.add_argument("--csv")
+    ap.add_argument("--refuse")
+    a = ap.parse_args()
+    key = a.key.upper()
+    rec = pl.record_for(key, create=True)
+    state = pl.load_state(rec) if (rec / "state.json").exists() else None
+
+    if state and a.refuse:
+        intake = state["stage"] == "approach" or (state["stage"] == "waiting"
+                                                  and (state.get("waiting") or {}).get("resume_to") == "approach")
+        if not intake:
+            raise pl.Stop(f"{key} is at stage {state['stage']}; --refuse is for intake only.", 2)
+        abandon_at_intake(rec, state, a.refuse)
+        return
+    if state:
+        raise pl.Stop(f"A pickup record for {key} already exists ({rec}, stage {state['stage']}). "
+                      f"Run pickup_status {key}.", 2)
+
+    ctx = pl.Context(pl.pickup_connector.Connector.named(CONNECTOR))
+    scope = ctx.scope
+    parents = fetch(key, a.csv)
+    parent, kind, sub = scope.locate(parents, key)
+    if parent is None:
+        raise pl.Stop(f"{key} came back from Jira without a parent record.", 2)
+    why = refusal(scope, parent, kind, sub)
+    if why:
+        raise pl.Stop(f"Refused: {why}. No record made.", 2)
+    tasks = parent["subtasks"].get("technical_tasks", [])
+    if kind in ("parent", "bug") and tasks:
+        print(f"{key} has technical tasks; ask which task (one pickup and one branch per task):")
+        for t in tasks:
+            print(f"  {t['key']} ({t['status']}): {t['summary']}")
+        print("Then run jira_pickup_start with that task's key. No record made.")
+        return
+
+    crit = scope.extract_criteria(parents, key)
+    layers = scope.guide_layers(parents, key)
+    blocked = blockers(scope, parent, kind, sub, cached=bool(a.csv))
+    _, main_tree = pl.repo_info()
+    plan = pl.worktree_plan(key)
+    rec.mkdir(parents=True, exist_ok=True)
+    pl.firstmate_http.write_json(rec / "issue.json", parents)
+    pl.firstmate_http.write_json(rec / "criteria.json", crit)
+    (rec / "pre-brief.md").write_text(pl.pre_brief(ctx, parents, key, crit, layers, main_tree))
+    state = pl.new_state(key, CONNECTOR, kind=kind, parent=parent["key"], repo=str(main_tree),
+                         worktree=plan["path"], branch=key, base={"ref": plan["base"], "commit": None}, layers=layers)
+    summary = sub["summary"] if sub else parent["summary"]
+    (rec / "PICKUP.md").write_text(pl.skeleton(key, summary))
+    pl.render_section(rec, "issue", issue_section(parent, kind, sub, crit, blocked, rec,
+                                                  f"{a.refuse} (issue-gap)" if a.refuse else None))
+    if a.refuse:
+        abandon_at_intake(rec, state, a.refuse)
+        return
+    open_blockers = [(k, s) for k, s in blocked if s != "Resolved"]
+    if open_blockers:
+        pl.wait(rec, state, "blockers", "approach",
+                [{"text": f"{k} blocks {key} and is {s}. Go on before it's resolved?",
+                  "recommended": "Wait until it's resolved, unless this change doesn't touch what it delivers.",
+                  "source": "intake"} for k, s in open_blockers], "jira_pickup_start")
+    else:
+        pl.advance(rec, state, "approach", "jira_pickup_start")
+
+    print(f"record: {rec}")
+    print(f"{key} · {crit['scope']} · {summary}")
+    if crit["planned"]:
+        print(f"criteria: {pl.plural(len(crit['rows']), 'row')}, {len(pl.in_scope(crit))} in scope · "
+              f"layers from the guide: {', '.join(layers) or 'none'}")
+    else:
+        print("criteria: none (no planned criteria section): quote the checkable statements in approach.json oc_rows")
+    print("blockers: " + (", ".join(f"{k} {s}" for k, s in blocked) or "none")
+          + (f" · NOT RESOLVED: {', '.join(f'{k} ({s})' for k, s in open_blockers)}: waiting; ask whether to go on"
+             if open_blockers else ""))
+    print(pl.plan_line(plan, True))
+    if kind == "bug":
+        print("Bug: check for a confirmed cause (SKILL.md, Intake)")
+    print("next: " + ("answer the waiting questions (LOOP.md 6), then orient and grill" if open_blockers
+                      else "orient and grill (SKILL.md, Orient, grill, and gate), then write approach.json"))
+
+
+if __name__ == "__main__":
+    pl.run_main(main)

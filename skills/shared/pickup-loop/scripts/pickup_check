@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""
+pickup_check: the implementer's done-check before each review round.
+
+Usage:
+  pickup_check ID
+
+Runs in the pickup's worktree against the recorded base commit:
+  1. every changed file (tracked changes, plus untracked files not
+     gitignored) is in trace.json `files`, and every `serves` ID is a criteria
+     row or a ruleset rule ID;
+  2. every in-scope criterion has code and test locations that point at a
+     real file and line, tests in `kind: test` files, or "no-tdd" where an
+     approach.json no_tdd line covers it;
+  3. no changed file lies outside approach.json `paths`;
+  4. every verify command passes, each under its timeout_min ceiling
+     (default 15); output goes to {record}/checks/{run}-{name}.log.
+Verify commands run only once 1-3 pass.
+
+A failure prints one line per problem, counts the failure in state.json, and
+exits 1; it isn't a finding and costs no round. A pass snapshots the tree
+(nothing is committed), writes {record}/round-N/brief.md (the REVIEW BRIEF,
+with the round's feedback items when round-N/feedback.json exists),
+renders PICKUP.md's Implementation and Checks sections, sets stage round-N,
+and prints the brief path.
+"""
+
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pickup_lib as pl  # noqa: E402
+
+rb, rv = pl.review_brief, pl.review_validate
+MAX_LINES = 25
+
+
+def changed_files(wt, base):
+    tracked = pl.git(wt, "diff", "--name-only", "--no-renames", base, check=True).stdout.split("\n")
+    untracked = pl.git(wt, "ls-files", "--others", "--exclude-standard", check=True).stdout.split("\n")
+    return sorted({p for p in tracked + untracked if p})
+
+
+def under(path, paths):
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in paths)
+
+
+def loc_problem(wt, loc, where):
+    if not isinstance(loc, dict) or not isinstance(loc.get("file"), str):
+        return f"{where}: expected a location {{\"file\", \"line\"}}"
+    path = wt / loc["file"]
+    if not path.is_file():
+        return f"{where}: {loc['file']} doesn't exist in the worktree"
+    line = loc.get("line")
+    if line is not None:
+        count = len(path.read_text(errors="replace").splitlines())
+        if not isinstance(line, int) or not 1 <= line <= count:
+            return f"{where}: {loc['file']} has {count} lines, not line {line}"
+    return None
+
+
+def static_problems(wt, base, crit, approach, trace, entries):
+    problems = []
+    if not isinstance(trace, dict):
+        return ["trace.json: missing; write it as you work (RECORD.md)"]
+    files = trace.get("files") or {}
+    ids = {r["id"] for r in crit["rows"]}
+    changed = changed_files(wt, base)
+    for path in changed:
+        if path not in files:
+            problems.append(f"trace.json files: {path} changed but isn't listed")
+        if not under(path, approach["paths"]):
+            problems.append(f"scope: {path} is outside the APPROACH's paths")
+    for path, info in files.items():
+        if path not in changed:
+            problems.append(f"trace.json files: {path} is listed but didn't change")
+        if not isinstance(info, dict):
+            problems.append(f"trace.json files[{path!r}]: expected {{\"serves\", \"kind\"}}")
+            continue
+        if info.get("kind") not in ("prod", "test", "doc"):
+            problems.append(f"trace.json files[{path!r}].kind: prod, test, or doc")
+        if not info.get("serves"):
+            problems.append(f"trace.json files[{path!r}].serves: name the criteria or rule IDs it serves")
+        for sid in info.get("serves") or []:
+            if sid not in ids and sid not in entries:
+                problems.append(f"trace.json files[{path!r}].serves: {sid!r} is not a criteria row or ruleset rule")
+    covered = {c for n in approach.get("no_tdd") or [] for c in n["criteria"]}
+    claims = trace.get("criteria") or {}
+    for r in pl.in_scope(crit):
+        cid, claim = r["id"], claims.get(r["id"])
+        if claim is None:
+            problems.append(f"trace.json criteria: no entry for in-scope {cid}")
+        elif claim == "no-tdd":
+            if cid not in covered:
+                problems.append(f"trace.json criteria[{cid!r}]: \"no-tdd\" but no approach.json no_tdd line covers it")
+        elif not isinstance(claim, dict):
+            problems.append(f"trace.json criteria[{cid!r}]: expected {{\"code\", \"tests\"}} or \"no-tdd\"")
+        else:
+            for k in ("code", "tests"):
+                if not claim.get(k):
+                    problems.append(f"trace.json criteria[{cid!r}].{k}: at least one location")
+                for j, loc in enumerate(claim.get(k) or []):
+                    p = loc_problem(wt, loc, f"trace.json criteria[{cid!r}].{k}[{j}]")
+                    if p:
+                        problems.append(p)
+                    elif k == "tests" and not (cid.startswith("SS-") and loc["file"] not in changed) \
+                            and (files.get(loc["file"]) or {}).get("kind") != "test":
+                        problems.append(f"trace.json criteria[{cid!r}].tests[{j}]: {loc['file']} isn't a kind: test file "
+                                        "in trace.json (only an SS row may cite an unchanged test)")
+    for cid in claims:
+        if cid not in ids:
+            problems.append(f"trace.json criteria: {cid!r} is not a criteria row")
+    return problems
+
+
+def run_verify(wt, rec, run_no, verify):
+    """[(name, ok, seconds, log path, note)] for each verify command."""
+    return pl.run_commands(wt, lambda v: rec / "checks" / f"{run_no}-{v['name']}.log", verify)
+
+
+def feedback_lines(rec, n):
+    """The round's feedback items (round-N/feedback.json) for the REVIEW BRIEF, or []."""
+    items = (pl.load(pl.round_dir(rec, n) / "feedback.json", {}) or {}).get("items", [])
+    if not items:
+        return []
+    lines = ["", "## Feedback since claimed-done", "",
+             "The user's feedback, each item fixed before this round. Carry each one as a finding with its "
+             "`source` (user, thread), status open or fixed (RECORD.md).", ""]
+    for i in items:
+        where = f" (`{i['path']}:{i.get('line') or ''}`)" if i.get("path") else ""
+        lines.append(f"- {i['id']} ({i['source']}){where}: {i['text']}")
+    return lines
+
+
+def checks_section(state, results, problems):
+    lines = ["## Checks", "", f"- pickup_check: run {state['check_runs']} · {pl.plural(state['check_failures'], 'failure')} so far"]
+    if problems:
+        lines.append(f"- last run failed: {pl.plural(len(problems), 'problem')} before the verify commands")
+    for name, ok, secs, log, note in results:
+        lines.append(f"- {name}: {'pass' if ok else 'FAIL'} ({secs}s){' · ' + note if note else ''} · `{log}`")
+    return "\n".join(lines)
+
+
+def loc_text(locs):
+    return ", ".join(f"`{l['file']}:{l.get('line', '')}`" for l in locs if isinstance(l, dict))
+
+
+def implementation_section(trace, crit):
+    lines = ["## Implementation", "", "| File | Kind | Serves |", "|---|---|---|"]
+    for path, info in sorted(trace.get("files", {}).items()):
+        lines.append(f"| `{path}` | {info.get('kind', '')} | {', '.join(info.get('serves', []))} |")
+    lines += ["", "| Criterion | Code | Proving test |", "|---|---|---|"]
+    for r in pl.in_scope(crit):
+        claim = trace.get("criteria", {}).get(r["id"])
+        if claim == "no-tdd":
+            lines.append(f"| {r['id']} | | no TDD (APPROACH) |")
+        elif isinstance(claim, dict):
+            lines.append(f"| {r['id']} | {loc_text(claim.get('code', []))} | {loc_text(claim.get('tests', []))} |")
+    choices = trace.get("choices", [])
+    lines += ["", "### Choices", ""]
+    for c in choices:
+        flag = " **ADR candidate.**" if c.get("adr_candidate") else ""
+        lines.append(f"- {c.get('choice', '')}: instead of {c.get('alternative', '')}, because {c.get('reason', '')} "
+                     f"({c.get('cite', '')}).{flag}")
+    if not choices:
+        lines.append("None.")
+    return "\n".join(lines)
+
+
+def main():
+    if pl.help_requested(__doc__):
+        return
+    if len(sys.argv) != 2:
+        sys.exit("Usage: pickup_check ID")
+    key, rec = pl.need_record(sys.argv[1])
+    state = pl.load_state(rec)
+    ctx = pl.context(state)
+    pl.need_stage(state, "implementing", "round-N")
+    n = state["round"] + 1 if state["stage"] == "implementing" else state["round"]
+    if state["stage"] != "implementing" and (pl.round_dir(rec, n) / "findings.json").exists():
+        raise pl.Stop(f"Round {n} is already reviewed; run pickup_status {key} for the next step.")
+    wt = pathlib.Path(state["worktree"])
+    approach, crit = pl.load(rec / "approach.json"), pl.criteria(rec)
+    trace = pl.load(rec / "trace.json")
+    state["check_runs"] += 1
+    problems = static_problems(wt, state["base"]["commit"], crit, approach, trace, ctx.rules().entries())
+    results = [] if problems else run_verify(wt, rec, state["check_runs"], approach["verify"])
+    failed = problems + [f"verify {name}: {note} · {log}" for name, ok, _, log, note in results if not ok]
+    if failed:
+        state["check_failures"] += 1
+        pl.save_state(rec, state)
+        pl.render_section(rec, "checks", checks_section(state, results, problems))
+        print(f"pickup_check failed ({pl.plural(len(failed), 'problem')}):", file=sys.stderr)
+        for p in failed[:MAX_LINES]:
+            print(f"  {p}", file=sys.stderr)
+        if len(failed) > MAX_LINES:
+            print(f"  … and {len(failed) - MAX_LINES} more", file=sys.stderr)
+        if problems:
+            print("  verify commands not run: fix the problems above first", file=sys.stderr)
+        sys.exit(1)
+
+    tree = rb.snapshot_tree(wt)
+    state["snapshots"][str(n)] = tree
+    previous = rb.previous_from([pl.round_dir(rec, i) for i in range(1, n)])
+    since = state["snapshots"].get(str(n - 1)) if n > 1 else None
+    pl.round_dir(rec, n).mkdir(exist_ok=True)
+    brief = pl.round_dir(rec, n) / "brief.md"
+    text = rb.local_brief(ctx.scope, ctx.rules(), wt, state["base"]["commit"], tree, pl.issue(rec), key, crit, approach,
+                          trace, n, previous, since, pl.candidates_file())
+    brief.write_text(text.rstrip("\n") + "\n" + "\n".join(feedback_lines(rec, n)) + "\n")
+    pl.render_section(rec, "implementation", implementation_section(trace, crit))
+    pl.render_section(rec, "checks", checks_section(state, results, []))
+    state["round"] = n
+    pl.advance(rec, state, f"round-{n}", "pickup_check")
+    print(f"pickup_check passed · round {n} brief: {brief}")
+    print(f"next: review round {n} (LOOP.md 4)")
+
+
+if __name__ == "__main__":
+    pl.run_main(main)
