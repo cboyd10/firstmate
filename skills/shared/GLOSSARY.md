@@ -53,15 +53,17 @@ only on facts recorded on the map; when none applies, the session reports
 and stops. Its **INVARIANT**s never change per **CONNECTOR**.
 
 **CONNECTOR**:
-A skill the user invokes that runs the **PLANNING LOOP** for one target by
-filling its **SLOT**s. It lives in its bucket; the loop never names it.
+A skill the user invokes that runs a shared loop, the **PLANNING LOOP** or
+the pickup loop, for one tracker or target by filling its **SLOT**s in its
+`connector.json`. It lives in its bucket; the loop never names it.
 _Avoid_: adapter, plugin, wrapper
 
 **SLOT**:
-A named place in the **PLANNING LOOP** a **CONNECTOR** fills: what its
+A named place in a shared loop a **CONNECTOR** fills, listed in the loop's
+contract. Required or optional. In the **PLANNING LOOP**: what its
 **TICKET** is, breakdown, which questions GRILL may ask, write and lint,
-release, verify, intake sources, coverage checklist, and the rest the
-loop's contract lists. Required or optional.
+release, verify, intake sources, coverage checklist. In the pickup loop:
+intake, scope, approach, branch, stops, finish, sign-off, and the rest.
 
 **INVARIANT**:
 A part of the **PLANNING LOOP** no **CONNECTOR** may bend: rule order and

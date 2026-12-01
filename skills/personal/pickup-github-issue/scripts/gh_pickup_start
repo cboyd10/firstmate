@@ -216,8 +216,8 @@ def main():
     _, main_tree = pl.repo_info()
     crit = scope.extract_criteria(issue, key)
     rec.mkdir(parents=True, exist_ok=True)
-    pl.firstmate_http.write_json(rec / "issue.json", issue)
-    pl.firstmate_http.write_json(rec / "criteria.json", crit)
+    pl.firstmate_core.write_json(rec / "issue.json", issue)
+    pl.firstmate_core.write_json(rec / "criteria.json", crit)
     kind = parsed.autonomy
     if state is None:
         state = pl.new_state(key, gl.CONNECTOR, kind=kind, repo=str(main_tree), github=repo, number=number,
@@ -275,7 +275,7 @@ def main():
         print("base verify: green")
 
     a = approach(issue, parsed, key, plan["base"])
-    pl.firstmate_http.write_json(rec / "approach.json", a)
+    pl.firstmate_core.write_json(rec / "approach.json", a)
     (rec / "pre-brief.md").write_text(pl.pre_brief(ctx, issue, key, crit, a["layers"], main_tree))
     state["layers"] = a["layers"]
 

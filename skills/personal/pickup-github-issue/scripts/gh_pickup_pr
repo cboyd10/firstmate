@@ -210,10 +210,10 @@ def revise(rec, state, why):
           "--body-file", fh.name, cwd=rec)
     pathlib.Path(fh.name).unlink()
     issue = gl.read_issues(state["github"], [state["number"]], rec)[state["number"]]
-    pl.firstmate_http.write_json(rec / "issue.json", issue)
-    pl.firstmate_http.write_json(rec / "criteria.json", scope.extract_criteria(issue, state["key"]))
+    pl.firstmate_core.write_json(rec / "issue.json", issue)
+    pl.firstmate_core.write_json(rec / "criteria.json", scope.extract_criteria(issue, state["key"]))
     info = gl.pr_info(rec)
-    info.setdefault("revised", []).append({"at": pl.firstmate_http.now(), "why": why})
+    info.setdefault("revised", []).append({"at": pl.firstmate_core.now(), "why": why})
     gl.save_pr(rec, info)
     update_body(rec, state, info)
     print(f"{state['key']}: issue #{state['number']} revised ({why})")

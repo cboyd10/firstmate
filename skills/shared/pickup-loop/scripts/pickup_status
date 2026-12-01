@@ -145,8 +145,8 @@ def resume(rec, state):
     if errs:
         raise pl.Stop("Can't resume:\n  " + "\n  ".join(errs), 2)
     log = pl.load(rec / "waited.json", []) or []
-    log.append({**body, "resumed": pl.firstmate_http.now()})
-    pl.firstmate_http.write_json(rec / "waited.json", log)
+    log.append({**body, "resumed": pl.firstmate_core.now()})
+    pl.firstmate_core.write_json(rec / "waited.json", log)
     (rec / "waiting.json").unlink()
     pl.render_section(rec, "waiting", pl.waiting_section(body, resumed=True))
     to = body["resume_to"]

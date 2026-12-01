@@ -100,7 +100,7 @@ def pr_info(rec):
 
 
 def save_pr(rec, info):
-    pl.firstmate_http.write_json(pr_file(rec), info)
+    pl.firstmate_core.write_json(pr_file(rec), info)
 
 
 def issue_section(issue, crit, state, rec, notes=()):

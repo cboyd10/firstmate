@@ -32,6 +32,13 @@ entry is deleted here. Nothing reads this file automatically.
   doesn't address comments on an open PR. v1 address-pr-comments stays on
   main until an effort rewrites it, likely reusing pickup-issue's
   implementer, routing rules, and review-checks.
+  - 2026-11-30, from 010 (D3): likely a route on the pickup connectors
+    (pickup-jira-issue, pickup-github-issue), not a new skill. It re-enters
+    a pickup after sign-off (Jira: after the PR opens), triages by thread
+    verdict (open: a feedback item; question: grill or reply; preference:
+    the user's call; addressed: reply only), then grill, APPROACH, go,
+    implement, review, ending in the connector's claimed-done state. Builds
+    on 010's thread readers and review-loop's THREADS.md.
 
 - **debug-problems: diagnose a Bug before it's picked up.** 2026-11-27,
   from planning pickup-issue v2. pickup-issue v2 refuses a Bug whose text names no
@@ -46,6 +53,8 @@ entry is deleted here. Nothing reads this file automatically.
   lead while planning pickup-issue v2. An HTML page for a done pickup, built from the
   pickup record by review-pr's renderer, for a reader who wants more than
   PICKUP.md. Wait until real pickups show whether PICKUP.md is enough.
+  - 2026-11-30, from 010 (D12): after 010, the renderer is review-loop's
+    render_guide.
 
 - **More connectors for the planning and pickup machines.** 2026-11-27,
   from planning the planning machine. Once both machines exist, other
@@ -59,14 +68,9 @@ entry is deleted here. Nothing reads this file automatically.
   command, since which commit, likely cause). Wait until the pickup
   machine exists.
 
-
-- **Review machine: review-pr as a shared workflow with tracker connectors.**
-  2026-11-29, raised by the lead while charting the shared review core.
-  After the shared review core and the pickup machine, a GitHub review-pr
-  needs only GitHub PR intake (`gh pr list/view/diff`, review threads) and
-  review-pr's workflow and outputs (REVIEWING.md, render_guide,
-  review_finish, review_dismiss, index) moved to a shared skill, with
-  Bitbucket+Jira and GitHub connectors. Run after the pickup machine,
-  which builds the GitHub scope file. Look then at what the planning,
-  pickup, and review connectors repeat per tracker (client, connector.json
-  values): maybe one connector per tracker serves all three machines.
+- **One connector per tracker for all three machines.** 2026-11-30, from
+  010 (D2). The planning, pickup, and review machines each have a Jira or
+  Bitbucket connector and a GitHub connector, and they repeat per tracker:
+  the client, connector.json values, the scope module and rulesets. Judge
+  once all three exist whether one connector per tracker could serve all
+  three machines.

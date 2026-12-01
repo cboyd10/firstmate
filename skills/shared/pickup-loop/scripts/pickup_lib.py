@@ -3,11 +3,10 @@ pickup_lib: what the pickup-loop scripts and every pickup connector's
 scripts share. A module, not a command.
 
 The record folder, state.json and its stages, waiting.json, PICKUP.md's
-script sections, the libraries (atlassian-client's firstmate_http,
-review-checks, worktree-conventions) found by name from this file's real
-location, the connector a record names (its scope module and rulesets come
-from its connector.json), the worktree plan, and base verify. Formats:
-RECORD.md.
+script sections, the libraries (firstmate-core, review-checks,
+worktree-conventions) found by name from this file's real location, the
+connector a record names (its scope module and rulesets come from its
+connector.json), the worktree plan, and base verify. Formats: RECORD.md.
 """
 
 import json
@@ -20,19 +19,19 @@ sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
 HERE = pathlib.Path(__file__).resolve().parent
 SKILLS_ROOT = HERE.parents[2]
 # Libraries by name from this file's real location (Paths rule 3).
-for _lib in ("atlassian-client", "review-checks"):
+for _lib in ("firstmate-core", "review-checks"):
     _path = str(next(SKILLS_ROOT.glob(f"*/{_lib}/scripts")))
     if _path not in sys.path:
         sys.path.insert(0, _path)
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-import firstmate_http  # noqa: E402
+import firstmate_core  # noqa: E402
 import pickup_connector  # noqa: E402
 import review_brief  # noqa: E402
 import review_rules  # noqa: E402
 import review_validate  # noqa: E402
 
-worktree_path = firstmate_http.load_script(next(SKILLS_ROOT.glob("*/worktree-conventions/scripts/worktree_path")))
+worktree_path = firstmate_core.load_script(next(SKILLS_ROOT.glob("*/worktree-conventions/scripts/worktree_path")))
 
 SECTIONS = ["issue", "approach", "implementation", "checks", "review", "gaps", "waiting", "revision"]
 MAX_ROUNDS = 3
@@ -45,8 +44,8 @@ KINDS = ("choice", "revision", "scope")
 
 
 def candidates_file():
-    """The running candidates list review-pr and pickups share."""
-    return firstmate_http.reviews_dir() / "candidates.json"
+    """The running candidates list reviews and pickups share."""
+    return firstmate_core.output_dir("pr-reviews") / "candidates.json"
 
 
 class Stop(Exception):
@@ -143,7 +142,7 @@ def repo_info(cwd="."):
 
 
 def pickups_root():
-    return firstmate_http.output_dir("pickups")
+    return firstmate_core.output_dir("pickups")
 
 
 def record_for(key, cwd=".", create=False):
@@ -184,7 +183,7 @@ def load_state(rec):
 
 
 def save_state(rec, state):
-    firstmate_http.write_json(rec / "state.json", state)
+    firstmate_core.write_json(rec / "state.json", state)
 
 
 def new_state(key, connector, **fields):
@@ -197,7 +196,7 @@ def new_state(key, connector, **fields):
 
 
 def advance(rec, state, to, by):
-    state["history"].append({"at": firstmate_http.now(), "from": state["stage"], "to": to, "by": by})
+    state["history"].append({"at": firstmate_core.now(), "from": state["stage"], "to": to, "by": by})
     state["stage"] = to
     save_state(rec, state)
 
@@ -229,8 +228,8 @@ def wait(rec, state, reason, resume_to, questions, by, flag=None):
              for i, q in enumerate(questions, 1)]
     flag = flag or next((q["flag"] for q in items if q.get("flag")), None)
     body = {"reason": reason, "resume_to": resume_to, "questions": items, "flag": flag}
-    firstmate_http.write_json(rec / "waiting.json", body)
-    state["waiting"] = {"reason": reason, "resume_to": resume_to, "since": firstmate_http.now(), "flag": flag}
+    firstmate_core.write_json(rec / "waiting.json", body)
+    state["waiting"] = {"reason": reason, "resume_to": resume_to, "since": firstmate_core.now(), "flag": flag}
     render_section(rec, "waiting", waiting_section(body))
     advance(rec, state, "waiting", by)
     return body
@@ -265,7 +264,7 @@ def add_feedback(rec, state, items, by):
     items = [{"id": f"U{i}", "source": it.get("source", "user"), "text": it["text"], "thread_id": it.get("thread_id"),
               "path": it.get("path"), "line": it.get("line")} for i, it in enumerate(items, 1)]
     round_dir(rec, n).mkdir(exist_ok=True)
-    firstmate_http.write_json(round_dir(rec, n) / "feedback.json", {"items": items})
+    firstmate_core.write_json(round_dir(rec, n) / "feedback.json", {"items": items})
     state["cycle_start"] = state["round"]
     advance(rec, state, "implementing", by)
     return items

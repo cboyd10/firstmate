@@ -9,8 +9,8 @@ Refactoring is left to review.
 
 ## When it's used
 
-- pickup-issue loads it for every implementation. The test seams you
-  approve with its "go" are the ones tdd uses; it doesn't ask again.
+- A pickup loads it for every implementation. The test seams in its
+  approved APPROACH are the ones tdd uses; it doesn't ask again.
 - Run `/tdd` yourself to build something test-first.
 
 No setup. Adapted from Matt Pocock's tdd skill (github.com/mattpocock/skills,

@@ -30,8 +30,10 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-# pickup-loop's library by name from this file's real location (Paths rule 3).
-sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/pickup-loop/scripts"))))
+# pickup-loop's and atlassian-client's libraries by name from this file's real location (Paths rule 3).
+for _lib in ("pickup-loop", "atlassian-client"):
+    sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob(f"*/{_lib}/scripts"))))
+import firstmate_http  # noqa: E402
 import pickup_lib as pl  # noqa: E402
 
 CONNECTOR = "pickup-jira-issue"
@@ -39,7 +41,7 @@ KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 
 
 def fetch(key, csv_path):
-    jira_fetch = pl.firstmate_http.load_jira_fetch()
+    jira_fetch = firstmate_http.load_jira_fetch()
     if csv_path:
         jira_fetch.import_csv(csv_path)
         parents = jira_fetch.fetch([key], cached=True)
@@ -48,7 +50,7 @@ def fetch(key, csv_path):
         return parents
     try:
         return jira_fetch.fetch([key])
-    except (OSError, pl.firstmate_http.HttpError) as e:
+    except (OSError, firstmate_http.HttpError) as e:
         raise pl.Stop(f"Jira unreachable ({e}). Ask for a Jira CSV export; then jira_pickup_start {key} --csv PATH", 3)
 
 
@@ -82,7 +84,7 @@ def blockers(scope, parent, kind, sub, cached=False):
     others = [k for k, _ in found if k not in known]
     if others:
         try:
-            for p in pl.firstmate_http.load_jira_fetch().fetch(others, cached=cached):
+            for p in firstmate_http.load_jira_fetch().fetch(others, cached=cached):
                 known[p["key"]] = p["status"]
                 for group in p["subtasks"].values():
                     known.update({s["key"]: s["status"] for s in group})
@@ -161,8 +163,8 @@ def main():
     _, main_tree = pl.repo_info()
     plan = pl.worktree_plan(key)
     rec.mkdir(parents=True, exist_ok=True)
-    pl.firstmate_http.write_json(rec / "issue.json", parents)
-    pl.firstmate_http.write_json(rec / "criteria.json", crit)
+    pl.firstmate_core.write_json(rec / "issue.json", parents)
+    pl.firstmate_core.write_json(rec / "criteria.json", crit)
     (rec / "pre-brief.md").write_text(pl.pre_brief(ctx, parents, key, crit, layers, main_tree))
     state = pl.new_state(key, CONNECTOR, kind=kind, parent=parent["key"], repo=str(main_tree),
                          worktree=plan["path"], branch=key, base={"ref": plan["base"], "commit": None}, layers=layers)

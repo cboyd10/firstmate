@@ -24,7 +24,7 @@ The stage after a valid round:
                 run with a fix still wanted (reason cap)
   implementing  fixes to make; fix attempts are counted
   claimed-done  no open finding left unresolved: the connector's finish
-Candidates merge into review-pr's running candidates.json once per round.
+Candidates merge into the running candidates.json reviews and pickups share, once per round.
 An invalid file changes nothing: every error is printed and the exit is 2.
 """
 
@@ -143,7 +143,7 @@ def copy_answers(rec, state, n):
     for fid, a in answers.items():
         if fid in routing:
             routing[fid].update({k: v for k, v in a.items() if v is not None})
-    pl.firstmate_http.write_json(path, routing)
+    pl.firstmate_core.write_json(path, routing)
     pl.save_state(rec, state)
 
 
