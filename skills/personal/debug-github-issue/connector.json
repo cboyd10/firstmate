@@ -1,0 +1,15 @@
+{
+  "contract": 1,
+  "loop": "debug-loop",
+  "name": "debug-github-issue",
+  "tracker": "GitHub",
+  "slots": {
+    "intake":   {"run": "gh_debug_intake {input}"},
+    "planning": {"value": "plan-github-issues"},
+    "stack":    {"waive": "personal repos vary; the stack and its test commands come from the repo's build files"},
+    "route":    {"waive": "every confirmed cause goes to planning: personal repos have no Defect route"},
+    "evidence": {"waive": "the sources are inferred from the repo: its logging library, metrics client, error tracker"},
+    "reply":    {"file": "SKILL.md#Reply"},
+    "wording":  {"value": {"tracker": "GitHub", "id_example": "#41", "command": "/debug-github-issue"}}
+  }
+}

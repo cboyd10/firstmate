@@ -197,6 +197,37 @@ class NextRule(DiagnosisBase):
         self.assertEqual(self.next_line(), "none (handed to planning: run /plan-jira-issues 001)")
 
 
+
+class WaivedSlots(DiagnosisBase):
+    """debug-github-issue waives stack, route, and evidence: no connector file to read, and HAND OFF
+    runs plan-github-issues' status on the reserved issue number."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        out = effort_map.cmd_create(self.tmp, "archive-drops-items", "plan-github-issues", "debug-github-issue",
+                                    "recipes", reserved="#41", title="Archive drops the shopping items",
+                                    kind="fix")
+        self.effort = pathlib.Path(out[0])
+        self.file = self.effort / "attachments" / "DIAGNOSIS.md"
+
+    def test_state_reads_only_the_loop(self):
+        self.write(confirmed="no")
+        out, _ = self.check()
+        self.assertEqual(out[:2], ["Diagnosis OK", "Next: STATE"])
+        self.assertEqual([line for line in out if line.startswith("Read: ")],
+                         ["Read: ~/.agents/skills/debug-loop/LOOP.md (4 · STATE)"])
+
+    def test_hand_off_runs_the_github_status_on_the_reserved_number(self):
+        self.write(repro="Status: reproduced", ledger=H2_SURVIVED, confirmation=CONFIRMED)
+        out, code = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Next: HAND OFF", out)
+        run = next(line for line in out if line.startswith("Run: "))
+        self.assertEqual(run, f"Run: ~/.agents/skills/plan-github-issues/scripts/gh_intake {self.effort} --status '#41'")  # quoted: # starts a shell comment
+        self.assertTrue(any("plan-github-issues/RELEASE.md (Reopen)" in line for line in out), out)
+        self.assertFalse(any("ROUTE.md" in line for line in out))
+
 class Format(DiagnosisBase):
     def test_header_and_sections(self):
         self.file.write_text("# Diagnosis · 001-x\n\n## Problem statement\n\nConfirmed: no\n")

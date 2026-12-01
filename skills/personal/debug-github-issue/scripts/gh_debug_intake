@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+gh_debug_intake: read one debug input and print debug-loop's intake JSON
+(its CONTRACT.md, The intake JSON).
+
+Usage:
+  gh_debug_intake ID       #41, 41, owner/repo#41, or an issue URL: the issue as JSON
+  gh_debug_intake TEXT ... anything else: {"kind": "text"}
+
+Run inside a checkout of the issue's repo (its origin remote on GitHub). One
+GraphQL read through github-formats' gh_cli: the issue's title, body, state,
+issue type, assignees, comments, closing pull requests, and linked branches.
+`started` is true when an open pull request (draft or not) closes the issue
+or a branch named issue-N is linked to it (pickup-github-issue's names).
+`type` is the issue type, or "issue" when the repo has none. `parent` is
+always null: a sub-issue is a whole issue planning can rewrite.
+
+Exit codes: 0 printed; 2 no such issue here (another repo, a pull request,
+or a number GitHub doesn't have); 3 GitHub unreachable or gh not signed in
+(ask the user to paste the issue's text). Read-only toward GitHub.
+"""
+
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+# github-formats' gh_cli by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/github-formats/scripts"))))
+import gh_cli  # noqa: E402
+
+GIVEN = re.compile(r"(?:([\w.-]+/[\w.-]+))?#?(\d+)")
+URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/(\d+)/?(?:[#?].*)?")
+
+QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      number title body url state
+      issueType { name }
+      assignees(first: 10) { nodes { login name } }
+      comments(first: 100) { nodes { author { login } createdAt body } }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number state isDraft } }
+      linkedBranches(first: 10) { nodes { ref { name } } }
+    }
+  }
+}"""
+
+
+class Stop(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def origin_repo():
+    """owner/repo from this checkout's origin remote, or ''."""
+    result = subprocess.run(["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True)
+    m = re.search(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", result.stdout.strip())
+    return m.group(1) if m else ""
+
+
+def parse(given):
+    """(owner/repo or None, number) for an issue id or URL; None for text."""
+    m = URL.fullmatch(given)
+    if m:
+        if m.group(2) == "pull":
+            raise Stop(f"{given} is a pull request, not an issue.", 2)
+        return m.group(1), int(m.group(3))
+    m = GIVEN.fullmatch(given)
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def started(issue, number):
+    """(started, the status words) from the issue's state, pull requests, and branches."""
+    state = issue["state"].lower()
+    open_prs = [p for p in issue["closedByPullRequestsReferences"]["nodes"] if p["state"] == "OPEN"]
+    if open_prs:
+        return True, f"{state} (pull request #{open_prs[0]['number']})"
+    branch = f"issue-{number}"
+    if any((b.get("ref") or {}).get("name") == branch for b in issue["linkedBranches"]["nodes"]):
+        return True, f"{state} (branch {branch})"
+    return False, state
+
+
+def intake(given):
+    parsed = parse(given.strip())
+    if parsed is None:
+        return {"kind": "text"}
+    repo, number = parsed
+    here = origin_repo()
+    if not here:
+        raise Stop("Run inside a checkout of the issue's repo (its origin remote must be on GitHub).", 2)
+    if repo and repo != here:
+        raise Stop(f"{repo}#{number} is in another repo; run inside a checkout of {repo} (this is {here}).", 2)
+    owner, name = here.split("/", 1)
+    try:
+        data = gh_cli.gh("api", "graphql", "-f", f"query={QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
+                         "-F", f"number={number}", json_out=True, not_found_ok=True)
+    except gh_cli.GhError as error:
+        raise Stop(f"GitHub unreachable ({error}). Ask the user to paste #{number}'s text, and go on as text.", 3)
+    issue = ((data or {}).get("data") or {}).get("repository") or {}
+    issue = issue.get("issue")
+    if not issue:
+        raise Stop(f"#{number} isn't an issue in {here} (a pull request, or a number GitHub doesn't have).", 2)
+    is_started, status = started(issue, number)
+    assignees = issue["assignees"]["nodes"]
+    return {"kind": "issue", "id": f"#{number}", "url": issue["url"],
+            "type": (issue.get("issueType") or {}).get("name") or "issue", "status": status,
+            "started": is_started,
+            "assignee": (assignees[0].get("name") or assignees[0]["login"]) if assignees else None,
+            "title": issue["title"], "text": issue.get("body") or "",
+            "comments": [{"author": (c.get("author") or {}).get("login") or "ghost", "at": c["createdAt"][:16],
+                          "text": c["body"]} for c in issue["comments"]["nodes"]],
+            "attachments": [], "parent": None}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    try:
+        out = intake(" ".join(argv))
+    except Stop as stop:
+        print(stop, file=sys.stderr)
+        return stop.code
+    print(json.dumps(out, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

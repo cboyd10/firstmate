@@ -1,14 +1,16 @@
 """A fake `gh` on PATH for the GitHub connectors' script tests: a small simulated GitHub kept in a JSON file, so gh_release's
 writes are what gh_intake reads back, and a pickup's pull request is what its next command reads.
 
-It answers only the commands gh_release, gh_intake, gh_pickup_start, gh_pickup_pr, and review-github-pr's
-scripts run, records every call,
+It answers only the commands gh_release, gh_intake, gh_pickup_start, gh_pickup_pr, gh_debug_intake, and
+review-github-pr's scripts run, records every call,
 and fails (exit 99) on anything else, so a script that starts running a new
 command fails its test until the fake learns it on purpose.
 
     fake = FakeGh(tmp_dir)
     fake.add_repo("lead/recipes")
     fake.add_issue("lead/recipes", 12, "Add the filter bar", milestone="004-archive")
+    fake.add_issue("lead/recipes", 41, "Archive fails", assignees=["ann"], issue_type="Bug",
+                   comments=[{"author": "ann", "at": "2026-11-30T10:02:00Z", "body": "Seen twice."}])
     subprocess.run([...], env=fake.env)
     fake.calls      # every argv, in order
     fake.issue("lead/recipes", 41)
@@ -66,14 +68,15 @@ class FakeGh:
         return self
 
     def add_issue(self, repo, number, title, body="", state="OPEN", reason=None, milestone=None,
-                  labels=(), prs=(), branches=(), blocked_by=()):
+                  labels=(), prs=(), branches=(), blocked_by=(), assignees=(), comments=(), issue_type=None):
         def change(s):
             r = s["repos"][repo]
             s["next_id"] += 1
             r["issues"][str(number)] = {
                 "id": s["next_id"], "number": number, "title": title, "body": body, "state": state,
                 "stateReason": reason, "milestone": milestone, "labels": list(labels),
-                "prs": [dict(p) for p in prs], "branches": list(branches), "blocked_by": list(blocked_by)}
+                "prs": [dict(p) for p in prs], "branches": list(branches), "blocked_by": list(blocked_by),
+                "assignees": list(assignees), "comments": [dict(c) for c in comments], "issue_type": issue_type}
             r["next"] = max(r["next"], number + 1)
             if milestone and not any(m["title"] == milestone for m in r["milestones"]):
                 r["milestones"].append({"number": len(r["milestones"]) + 1, "title": milestone, "state": "open"})
@@ -163,6 +166,10 @@ def _issue_node(repo_name, issue, fields=True):
         "labels": {"nodes": [{"name": l} for l in issue["labels"]]},
         "closedByPullRequestsReferences": {"nodes": issue["prs"]},
         "linkedBranches": {"nodes": [{"ref": {"name": b}} for b in issue["branches"]]},
+        "issueType": {"name": issue["issue_type"]} if issue.get("issue_type") else None,
+        "assignees": {"nodes": [{"login": a, "name": a.title()} for a in issue.get("assignees", [])]},
+        "comments": {"nodes": [{"author": {"login": c["author"]}, "createdAt": c["at"], "body": c["body"]}
+                               for c in issue.get("comments", [])]},
         "blockedBy": {"nodes": [{"number": int(b.split("#")[1]),
                                  "repository": {"nameWithOwner": b.split("#")[0]}} for b in issue["blocked_by"]]},
     }
@@ -378,6 +385,12 @@ def graphql(state, opts, repo_of):
                                "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest"}]}), 1
         return json.dumps({"data": {"repository": {"pullRequest": _pr_node(state, name, pr)}}})
     name = f"{fields['owner']}/{fields['name']}"
+    if "issue(number: $number)" in query:
+        issue = repo_of(name)["issues"].get(fields["number"])
+        if issue is None:
+            return json.dumps({"data": {"repository": {"issue": None}},
+                               "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to an Issue"}]}), 1
+        return json.dumps({"data": {"repository": {"issue": _issue_node(name, issue)}}})
     if name not in state["repos"]:
         return json.dumps({"data": {"repository": None},
                            "errors": [{"type": "NOT_FOUND", "message": f"Could not resolve {name}"}]}), 1

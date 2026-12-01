@@ -14,6 +14,7 @@ planning = support.load_script("shared/planning-loop/scripts/connector.py")
 pickup = support.load_script("shared/pickup-loop/scripts/pickup_connector.py")
 review = support.load_script("shared/review-loop/scripts/review_connector.py")
 JIRA = support.SKILLS / "work" / "debug-jira-issue"
+GITHUB = support.SKILLS / "personal" / "debug-github-issue"
 
 
 def problems_of(change):
@@ -28,6 +29,7 @@ class EveryConnector(unittest.TestCase):
     def test_every_debug_connector_follows_the_contract(self):
         found = dc.every()
         self.assertIn(JIRA / "connector.json", found)
+        self.assertIn(GITHUB / "connector.json", found)
         for path in found:
             with self.subTest(connector=path.parent.name):
                 self.assertEqual(dc.Connector(path.parent).problems(), [])
@@ -41,6 +43,8 @@ class EveryConnector(unittest.TestCase):
         self.assertNotIn(JIRA / "connector.json", planning.every())
         self.assertNotIn(JIRA / "connector.json", pickup.every())
         self.assertNotIn(JIRA / "connector.json", review.every())
+        for loop in (planning, pickup, review):
+            self.assertNotIn(GITHUB / "connector.json", loop.every())
         self.assertTrue(all(dc.is_debug(p) for p in dc.every()))
         with self.assertRaises(planning.ConnectorError):
             planning.find("debug-jira-issue")
@@ -53,6 +57,9 @@ class EveryConnector(unittest.TestCase):
         argv = dc.Connector(JIRA).command("intake", input="SEC-12")
         self.assertTrue(argv[0].endswith("debug-jira-issue/scripts/jira_debug_intake"))
         self.assertEqual(argv[1:], ["SEC-12"])
+        argv = dc.Connector(GITHUB).command("intake", input="#41")
+        self.assertTrue(argv[0].endswith("debug-github-issue/scripts/gh_debug_intake"))
+        self.assertEqual(argv[1:], ["#41"])
 
 
 class Rules(unittest.TestCase):
