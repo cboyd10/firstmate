@@ -7,14 +7,13 @@ PRE-REVIEW BRIEF.
 Usage:
   jira_pickup_start KEY                  fetch from Jira (FIRSTMATE_JIRA_TOKEN)
   jira_pickup_start KEY --csv PATH       Jira unreachable: read a Jira CSV export
-  jira_pickup_start KEY --refuse REASON  abandon the pickup at intake (a Bug
-                                         with no confirmed cause: "diagnose
-                                         first: ...")
+  jira_pickup_start KEY --refuse REASON  abandon the pickup at intake (an
+                                         issue gap found at intake)
 
 Run inside a checkout of the repo the issue changes. Exit codes:
   0  record made (or "ask which task": a parent with technical tasks; no record)
-  2  refused: Investigation, Setup slice, an unsupported sub-task, or a record
-     that already exists
+  2  refused: Investigation, Setup slice, a Bug with no Root cause part,
+     an unsupported sub-task, or a record that already exists
   3  Jira unreachable: ask for a CSV export, then rerun with --csv
 
 The record is ~/firstmate/pickups/{repo}-{KEY}/ ($FIRSTMATE_HOME moves the
@@ -38,6 +37,7 @@ import pickup_lib as pl  # noqa: E402
 
 CONNECTOR = "pickup-jira-issue"
 KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+ROOT_CAUSE_RE = re.compile(r"^\s*\*Root cause:?\*:?", re.I | re.M)  # issue-content's Root cause lead
 
 
 def fetch(key, csv_path):
@@ -65,6 +65,9 @@ def refusal(scope, parent, kind, sub):
     if (kind == "parent" and parent.get("type") == "Technical Story" and not parent["subtasks"].get("technical_tasks")
             and not scope.section(parent, "Implementation guide") and not scope.section(parent, "Test criteria")):
         return f"{parent['key']} looks like a Setup slice (no Implementation guide, no Test criteria): infrastructure, not code"
+    if kind == "bug" and not ROOT_CAUSE_RE.search(scope.section(parent, "Current behavior")):
+        return (f"diagnose first: {parent['key']} is a Bug whose Current behavior has no Root cause part; "
+                f"run /debug-jira-issue {parent['key']}")
     return None
 
 
@@ -196,7 +199,7 @@ def main():
              if open_blockers else ""))
     print(pl.plan_line(plan, True))
     if kind == "bug":
-        print("Bug: check for a confirmed cause (SKILL.md, Intake)")
+        print("Bug: the Root cause part is there; the first test is its reproduction (SKILL.md, Intake)")
     print("next: " + ("answer the waiting questions (LOOP.md 6), then orient and grill" if open_blockers
                       else "orient and grill (SKILL.md, Orient, grill, and gate), then write approach.json"))
 

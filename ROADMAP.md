@@ -40,15 +40,6 @@ entry is deleted here. Nothing reads this file automatically.
     implement, review, ending in the connector's claimed-done state. Builds
     on 010's thread readers and review-loop's THREADS.md.
 
-- **debug-problems: diagnose a Bug before it's picked up.** 2026-11-27,
-  from planning pickup-issue v2. pickup-issue v2 refuses a Bug whose text names no
-  confirmed cause ("diagnose first"). v1 debug-problems is on main; bring it
-  back as its own effort, ending with the diagnosis written into the issue
-  so pickup-issue can take it.
-  - 2026-11-29, the lead: input is either a line or rough ticket saying
-    what's broken, or a Jira key. The result is a ready-to-copy Jira issue,
-    the same as plan-jira-issues produces, carrying the confirmed cause.
-
 - **A slim review guide for a finished pickup.** 2026-11-27, raised by the
   lead while planning pickup-issue v2. An HTML page for a done pickup, built from the
   pickup record by review-pr's renderer, for a reader who wants more than

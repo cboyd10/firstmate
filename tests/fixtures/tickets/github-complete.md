@@ -140,4 +140,5 @@ Cold read: pass, 0 questions, 0 assumptions, sonnet-5.5
 - J29: "Each row's actions menu has an"
 - J30: "`tests/test_archive.py::test_archives_items` passes."
 - J31: n/a: no criterion states a measurable outcome
+- J32: n/a: not a bug
 - J15: n/a: every criterion traces to Required behavior

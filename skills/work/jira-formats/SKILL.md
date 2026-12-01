@@ -24,7 +24,7 @@ assignee tier.
 | Bug | parent | incorrect behavior observable in production. Title: imperative, naming what is fixed |
 | Acceptance criterion | sub-task | one per acceptance criterion bullet; its title is the bullet |
 | Technical task | sub-task | one step of a parent's implementation |
-| Defect | sub-task | under the undeployed parent responsible: a failed acceptance criterion in testing, or breakage from an undeployed change |
+| Defect | sub-task | under the undeployed parent responsible: a failed acceptance criterion in testing, or breakage from an undeployed change. Layout in Defect below |
 
 ## Formatting rules (all issue types)
 
@@ -130,7 +130,9 @@ each new or changed test by the behavior it proves, with the existing test
 whose setup to copy. Add comment pseudo-code for a test's steps and
 assertions only where a junior would otherwise stop and ask: a tricky or
 non-obvious test, or a new kind of test with no pattern in the repo to
-copy. Never a runnable test body or a run command. Developers may
+copy. Never a runnable test body or a run command, except a Bug's
+reproduction test (issue-content's CONTENT.md, Test criteria), given whole
+in its own block. Developers may
 deviate from this section when every requirement and criterion still holds,
 explaining why in the PR.
 
@@ -191,6 +193,39 @@ is 3h or 6h; the parent is the sum of its tasks.
   yet says `none yet` and relies on its Merge check.
 - Test criteria are written by the task that owns them.
 - Business rules live only in the parent.
+
+## Defect
+
+A Defect is written from a confirmed diagnosis and pasted as a sub-task
+under the undeployed parent responsible. It never goes through planning:
+it corrects work already planned.
+
+```markdown
+**Summary:** {imperative, naming what is fixed}
+
+**Original Estimate:** {3 | 6}
+
+*Current behavior:*
+# {step to reproduce}
+# {step}
+{the actual behavior}
+
+*Root cause:* {the mechanism, with file:line citations, and the evidence; "evidence only, not reproduced" when it wasn't}
+
+*Fails:* {the parent's acceptance criterion, word for word, or the existing behavior the parent's change broke}
+
+*Regression test:*
+{code:lang}
+// {full repo-relative path}
+{the reproduction test, whole}
+{code}
+```
+
+- Formatting rules apply (ASCII only, wiki markup).
+- The estimate uses Estimates' parts: Implement, Tests (the regression
+  test), Verify, and a Manual check of the failed criterion. Over 6h raw,
+  the fix is a Bug or a new parent issue, not a Defect.
+- Omit *Regression test:* when the cause is evidence only.
 
 ## Variants
 

@@ -67,6 +67,9 @@ def fake_jira():
     j.add("FAC-501", type="Acceptance Criteria", parent="FAC-500",
           summary="Should have the answer written on this issue, with the evidence")
     j.add("FAC-600", type="Bug", summary="Holds vanish", description="h3. Current behavior\n1. Place a hold\n2. It vanishes")
+    j.add("FAC-601", type="Bug", summary="Fix vanishing holds",
+          description="h3. Current behavior\n# Place a hold\n# It vanishes\n"
+                      "*Root cause:* HoldService.java:42 deletes on refresh; the reproduction test fails there.")
     return j
 
 
@@ -204,16 +207,24 @@ class IntakeTest(PickupBase):
         self.assertEqual(code, 2)
         self.assertIn("Acceptance Criteria sub-task", err)
 
-    def test_bug_is_flagged_then_refused_on_request(self):
-        code, out, _ = self.call("pickup_start", "FAC-600")
-        self.assertIn("Bug: check for a confirmed cause", out)
-        self.assertIn("criteria: none (no planned criteria section)", out)
-        code, out, _ = self.call("pickup_start", "FAC-600", "--refuse", "diagnose first: no cause named")
+    def test_bug_without_a_root_cause_part_is_refused(self):
+        code, _, err = self.call("pickup_start", "FAC-600")
+        self.assertEqual(code, 2)
+        self.assertIn("diagnose first: FAC-600 is a Bug whose Current behavior has no Root cause part", err)
+        self.assertIn("run /debug-jira-issue FAC-600", err)
+        self.assertFalse((self.tmp / "fm" / "pickups" / "facility-api-FAC-600").exists())
+
+    def test_bug_with_a_root_cause_part_goes_on_and_can_still_be_refused(self):
+        code, out, _ = self.call("pickup_start", "FAC-601")
         self.assertEqual(code, 0)
-        rec = self.tmp / "fm" / "pickups" / "facility-api-FAC-600"
+        self.assertIn("Bug: the Root cause part is there", out)
+        self.assertIn("criteria: none (no planned criteria section)", out)
+        code, out, _ = self.call("pickup_start", "FAC-601", "--refuse", "diagnose first: only a guess")
+        self.assertEqual(code, 0)
+        rec = self.tmp / "fm" / "pickups" / "facility-api-FAC-601"
         state = json.loads((rec / "state.json").read_text())
         self.assertEqual((state["stage"], state["stopped"]["cause"]), ("stopped", "issue-gap"))
-        self.assertIn("- Intake: diagnose first: no cause named (issue-gap)", (rec / "PICKUP.md").read_text())
+        self.assertIn("- Intake: diagnose first: only a guess (issue-gap)", (rec / "PICKUP.md").read_text())
 
     def test_jira_unreachable_exits_3_and_csv_import_works(self):
         self.jira.fail = unreachable()

@@ -61,14 +61,17 @@ Follow what it prints:
 
 - **Exit 3, Jira unreachable:** ask the user for a Jira CSV export, then
   `scripts/pickup_start {KEY} --csv {path}`. With no export, stop.
-- **Refused** (Investigation, or a Setup slice): report its reason and stop.
+- **Refused** (Investigation, a Setup slice, or a Bug with no Root cause
+  part, which says "diagnose first" and names `/debug-jira-issue {KEY}`):
+  report its reason and stop.
 - **"ask which task"** (a parent with technical tasks): show the list it
   printed and ask which task. Run Intake again with that task's key. There's
   never one branch for a split parent.
-- **"Bug: check for a confirmed cause":** read the issue. If its text doesn't
-  name a confirmed cause, run
+- **"Bug: the Root cause part is there":** go on. The first test is the
+  issue's regression test, or reproduces its steps when it has none. If the
+  Root cause part names no mechanism (only a guess, or nothing confirmed), run
   `scripts/pickup_start {KEY} --refuse "diagnose first: {why}"`, report it,
-  and stop. If it does, go on; the first test will reproduce the symptom.
+  and stop.
 - **A blocker that isn't Resolved:** name it and ask whether to go on. Stop
   unless the user says go on.
 

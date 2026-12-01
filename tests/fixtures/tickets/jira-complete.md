@@ -165,3 +165,4 @@ Cold read: pass, 0 questions, 1 assumption, sonnet
 * J25: "Sort in the query, not in the browser, so a page of 500 holds still arrives in order."
 * J26: "Sort in the query, not in the browser"
 * J31: n/a: no criterion states a measurable outcome
+* J32: n/a: not a bug

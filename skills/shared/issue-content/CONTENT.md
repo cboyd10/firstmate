@@ -28,8 +28,11 @@ block are mentioned where they matter, never here.
 ## Current behavior
 
 Observable behavior first, then where it lives in
-code. Bugs: numbered steps to reproduce, then the actual behavior. Omitted for
-brand-new capabilities.
+code. Bugs: numbered steps to reproduce, the actual behavior, then the Root
+cause part: a line opening with `Root cause:` in the format's bold markup,
+giving the **ROOT CAUSE**'s mechanism with file:line citations and the
+evidence for it, and "evidence only, not reproduced" when it wasn't
+reproduced. Pickups look for that lead. Omitted for brand-new capabilities.
 
 ## Required behavior
 
@@ -101,6 +104,11 @@ acceptance criteria, test criteria, and technical requirements all hold.
 Plain "Should..." bullets for what only an automated
 test can show. No unit or integration labels.
 
+Bugs: when the diagnosis kept a reproduction test, one criterion is that
+regression test, which fails before the fix and passes after. Its code goes
+whole where the format skill puts code, so pickup's first red test is the
+one the diagnosis already saw fail.
+
 ## Reasons
 
 A choice a developer might question gets one line of prose saying why,
@@ -160,4 +168,5 @@ never reused.
 | J25 | Each non-obvious choice has one reason line naming what any alternative must still satisfy; consistency is said outright; a plausible alternative grilling rejected is named |
 | J26 | Every detail no source settles is settled in the ticket and listed in Review as "No precedent: chose X over Y because Z", and none of them passes the ADR test |
 | J31 | Every criterion stating a measurable outcome was measured first, with the numbers in Review, and holds by that measurement |
+| J32 | A bug's Current behavior ends with the Root cause part, opening with the bold `Root cause:` lead, citing file:line, and saying "evidence only, not reproduced" when it wasn't; a kept reproduction test is a test criterion with its code given whole |
 | J15 | Run last. A developer can't ask what, why, how, or "how do I know it's correct?"; a tester can't ask how to test it or how to know it's ready to deploy; a code reviewer can't ask what the developer was supposed to do or how to know they did it. Any question the ticket can't answer is a gap |

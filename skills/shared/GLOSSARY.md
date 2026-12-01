@@ -4,7 +4,7 @@
 Terms the shared skills define for every bucket: the people a skill
 serves; grilling, domain-modeling, and tdd; the planning loop and its libraries (planning-loop, code-breakdown,
 issue-content); the rulesets; review-checks and PR reviews (review-loop);
-and pickups (pickup-loop).
+pickups (pickup-loop); and a bug's root cause.
 
 ## Terms
 
@@ -42,6 +42,16 @@ method, a component's inputs and outputs. Agreed before any test is written,
 each with what a test there catches and what it misses. Always written in
 full; a bare "seam" is the breakdown term **SEAM**.
 _Avoid_: seam (alone)
+
+### Bugs
+
+**ROOT CAUSE**:
+The mechanism behind a bug, confirmed by the user: demonstrated (it explains
+every symptom, and a discriminating check came back positive, ideally a
+reproduction failing for the predicted reason), or from evidence alone and
+labeled "evidence only, not reproduced". A ticket carries it as Current
+behavior's Root cause part; the Jira pickups refuse a Bug without one.
+_Avoid_: cause (alone), suspected cause
 
 ### Planning: the loop
 
