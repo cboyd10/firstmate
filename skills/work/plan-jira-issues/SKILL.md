@@ -56,7 +56,7 @@ This skill's files, in `~/.agents/skills/plan-jira-issues/`:
   (`release`), verify (`verify`), "Pasted" (the combined verdict), intake
   (`intake`, `fingerprint`), keys that don't match (`identity`), status and
   reopen (`status`, `reopen`, `reserved_id`, `description`), done
-  (`done_signal`), and backlog items (`backlog`).
+  (`done_signal`), and deferred issues (`defer`, `adopt`).
 - `coverage-checklist.md`: the Jira example under Deployment and config
   (`checklist`).
 - `BREAKDOWN-CASES.md`: worked cases the breakdown rules must reproduce.

@@ -56,8 +56,8 @@ This skill's files, in `~/.agents/skills/plan-github-issues/`:
   (`release`), verify (`verify`), "approve and release #n" (the combined
   verdict), intake (`intake`, `fingerprint`), ids that don't match
   (`identity`), status (`status`), the hold (`reopen`), reserved numbers
-  (`reserved_id`, `description`), done (`done_signal`), backlog issues
-  (`backlog`), and the hitl line shown first (the `before-sign-off` hook).
+  (`reserved_id`, `description`), done (`done_signal`), deferred issues
+  (`defer`, `adopt`), and the hitl line shown first (the `before-sign-off` hook).
 - `coverage-checklist.md`: the areas a personal project adds
   (`checklist`).
 - `BREAKDOWN-CASES.md`: worked cases the breakdown rules must reproduce.

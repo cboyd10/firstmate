@@ -98,7 +98,7 @@ class JiraReadLines(DispatchTest):
         nxt, lines = self.check()
         self.assertEqual(nxt, "Next: PLANNED; CLOSE when the work is done")
         self.assertEqual(lines, [f"Read: {LOOP}LOOP.md (9 · PLANNED, 10 · CLOSE)",
-                                 f"Read: {JIRA}RELEASE.md (Done, Backlog)"])
+                                 f"Read: {JIRA}RELEASE.md (Done, Defer)"])
 
     def test_no_connector_prints_the_machine_line_only(self):
         self.edit_map("**Connector:** plan-jira-issues · ", "")

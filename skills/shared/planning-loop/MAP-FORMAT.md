@@ -104,6 +104,7 @@ Details in [DECISIONS.md](DECISIONS.md).
 - **{Item}:** {one-line reason}.
 - **{Idea}** (future idea): {why deferred}. Trigger: {Qn or what would be
   observed}.
+- **{Idea}** (future idea, deferred {id}): {why deferred}. Trigger: {...}.
 
 ## Released fingerprints
 
@@ -146,6 +147,9 @@ Rules:
   `#3-#7`), question IDs, other R IDs, or `out of scope (Dn)`. A planning
   rule is never a target: a requirement met by following a process points at
   the tickets and questions that process produced.
+- **A deferred future idea** names the id the target gave it (`deferred
+  SEC-42`), matching the connector's id pattern. An id appears on one line
+  of the map at most.
 - **The tickets table** is headed by the connector's `ticket` map heading
   (`## Issues` above).
 - **Kind** is one of the kinds the connector's `ticket` lists.
@@ -216,7 +220,7 @@ Nothing else is kept.
 last: {date} · next rule: {rule name}
 
 ## This session
-- Drafts deferred: #n, #n
+- Drafts set aside: #n, #n
 - Take-back offered: yes | no
 - Intake applied: {one line each}
 - Writer discards: {#n: reason (a-c), one line each}

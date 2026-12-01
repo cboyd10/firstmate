@@ -186,6 +186,8 @@ class Connector:
         if not isinstance(target.get("name"), str) or not isinstance(target.get("outside"), bool):
             p.append("target: needs a name and outside (true or false)")
         outside = target.get("outside") is True
+        defer = self.slots.get("defer")
+        deferring = isinstance(defer, dict) and "waive" not in defer
         for slot in sorted(set(self.slots) - set(c["slots"])):
             p.append(f"{slot}: not a slot in CONTRACT.md")
         for slot, need in c["slots"].items():
@@ -193,15 +195,16 @@ class Connector:
             if entry is None:
                 p.append(f"{slot}: missing")
                 continue
-            p += [f"{slot}: {problem}" for problem in self._slot_problems(slot, entry, need, outside)]
+            p += [f"{slot}: {problem}" for problem in self._slot_problems(slot, entry, need, outside, deferring)]
         p += self._ticket_problems()
         for i, bend in enumerate(self.bends):
             p += [f"bends[{i}]: {problem}" for problem in self._bend_problems(bend, c)]
         return p
 
-    def _slot_problems(self, slot, entry, need, outside):
+    def _slot_problems(self, slot, entry, need, outside, deferring=False):
         p = []
-        required = need == "required" or (need == "required if outside" and outside)
+        required = (need == "required" or (need == "required if outside" and outside)
+                    or (need == "required if `defer`" and deferring))
         keys = set(entry)
         allowed = set(FILLS) | {"waive"} | EXTRA_KEYS.get(slot, set())
         p += [f"unknown key {k!r}" for k in sorted(keys - allowed)]

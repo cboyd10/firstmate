@@ -33,9 +33,18 @@ Run once per session, in order:
    `~/.agents/skills/worktree-conventions/scripts/shared_root`: it prints
    the shared-doc root. When it exits non-zero with a `shared:` and a
    `local:` path, ask the planner which copy to use before any write, and
-   use the answer for the session. Then look in `.claude/efforts/`. The argument may be
+   use the answer for the session. Then look in `.claude/efforts/`.
+   An argument whose first word is `defer`: run Defer (below) with the
+   rest as the idea, and stop; no effort, no intake. The argument may be
    an effort number, a slug, or any ticket id listed on a map: resume that
-   effort. Any other text, or no argument: list the efforts whose status
+   effort. An id listed only on a future-idea line counts as listed while
+   that effort is open: ask "Resume {effort} (it deferred {id}), or start
+   a new effort from it?"; once that effort is CLOSED it counts as
+   unlisted. An id no map lists, when the connector fills `defer`: run the
+   connector's `status` on it; if it reports `deferred`, ask "{id} is a
+   deferred idea. Start a new effort from it?" Yes: CHART, with its text
+   (the connector's `description` command) as a known input, and Adopt it
+   at CHART step 3. Any other text, or no argument: list the efforts whose status
    isn't CLOSED (slug, connector, destination, Updated) and ask "New effort, or one of
    these?" With none open, any text means CHART.
    An effort whose map names another connector on its `**Connector:**`
@@ -83,7 +92,7 @@ inside the work repo. Never read their inputs or a target cache yourself.
 **Effort map.** `"$L/effort_map" <effort folder> <command>` does the
 effort's bookkeeping and checks, so you never hand-edit a ticket row's
 state, id, Size, or Rests on, or the Ready to release list:
-- `check [--deferred <n,...>]`: map consistency, then the next rule and its
+- `check [--set-aside <n,...>]`: map consistency, then the next rule and its
   target (Checkpoint), the files that rule reads, and any bend on it.
 - `gather <n>`: what WRITE.md step 1 needs for ticket #n.
 - `lint <n>`: the connector's `lint` checks on ticket #n's file.
@@ -123,7 +132,7 @@ either changes the script too. No connector changes them.
 | 0 | RECONCILE | intake holds an item not yet applied |
 | 1 | CHART | no map exists |
 | 2 | RELEASE | a ticket is READY |
-| 3 | SIGN OFF | a DRAFT exists that wasn't deferred this session |
+| 3 | SIGN OFF | a DRAFT exists that wasn't set aside this session |
 | 4 | WRITE | a CANDIDATE's waits-on questions are all closed or have an interim, and all its blockers are RELEASED |
 | 5 | GRILL | an open question is ANSWERED BY the planner |
 | 6 | CLARIFY | an unknown waits on nothing |
@@ -192,9 +201,13 @@ If RECONCILE adds anything to a PLANNED map, set the status back to OPEN.
    where planning started). The planner approves all three. Then create the
    effort folder and save step 1's report there as ORIENTATION.md per
    MAP-FORMAT.md.
-3. **Requirements:** one R line for each thing the planner said must be true
-   or possible, in their words. Show the list; the planner approves it before
-   step 4.
+3. **Requirements.** When the connector fills `defer`, first run its
+   `defer` command and show the open deferred issues by id and title; ask
+   which, if any, belong to this effort, and Adopt each one named (never
+   match them yourself). Skip on an empty list; on exit 3 or 4, say why in
+   one line and go on. Then write one R line for each thing the planner
+   said must be true or possible, in their words, an adopted issue's text
+   included. Show the list; the planner approves it before step 4.
 4. **Coverage checklist:** read planning-loop's `coverage-checklist.md`,
    then the connector's `checklist` file. Ask each area as a behavior question, one at a
    time per grilling. Record each answer on the map: needed (add an R line and
@@ -248,7 +261,7 @@ If RECONCILE adds anything to a PLANNED map, set the status back to OPEN.
 
 ### 3 · SIGN OFF
 
-Take the oldest DRAFT not deferred this session.
+Take the oldest DRAFT not set aside this session.
 Give its path, its target line (the connector's `release`), the writer
 report's Flags, and, when the connector fills `cold_read`, its Cold read
 line with the failures, their Fixed lines, and the flags under it (from `cold_read_check`'s output; in a later
@@ -367,7 +380,7 @@ The action is fixed:
 
 1. List what's waiting, grouped by answerer, with the candidates each
    question blocks. Include unknowns that wait on those questions, and drafts
-   deferred this session.
+   set aside this session.
 2. For each answerer in the connector's `answerers` with a list file: if
    one of its questions is open and the list file is
    missing or older than its newest question, say so in one line:
@@ -393,8 +406,8 @@ something changes", and stop.
 1. List every decision marked ADR candidate whose ADR line is still open.
    Wait until each is written as an ADR file (after implementation) or the
    planner drops it; record which on the decision.
-2. For each future idea, ask: release it as the connector's `backlog`
-   says, or drop it? With `backlog` waived, ask: keep it on the map, or
+2. For each future idea not marked deferred, ask: defer it (Defer, inside
+   an effort), or drop it? With `defer` waived, ask: keep it on the map, or
    drop it?
 3. Run any `before-close` hook, then set the status to `CLOSED {date}`.
    The folder stays.
@@ -407,8 +420,8 @@ After every action, in order:
    `effort_map`, everything else by hand (set the map's Updated date when
    you edit it by hand). Then rewrite SESSION.md whole from its template
    (MAP-FORMAT.md). Never append to it.
-2. **Check.** Run `effort_map <effort folder> check`, passing `--deferred`
-   with the drafts deferred this session. Fix every problem it prints and
+2. **Check.** Run `effort_map <effort folder> check`, passing `--set-aside`
+   with the drafts set aside this session. Fix every problem it prints and
    run it again until it prints `Map OK`. An R line pointing nowhere is a
    breakdown trigger.
 3. **Breakdown triggers.** Re-apply the connector's `breakdown` rules only
@@ -445,6 +458,56 @@ signal. Every other stop point is a loop event.
 
 **"new info:"** from the planner at any time is intake; RECONCILE runs at the
 next checkpoint.
+
+## Defer and adopt
+
+The planner may defer or adopt at any point; neither is a loop rule, and
+the loop resumes from the top after either. With `defer` waived, say the
+connector can't defer and stop.
+
+### Defer
+
+From session start's `defer` argument (standalone), or "defer this" or
+"defer {idea}" inside an effort.
+
+1. **Orient** (standalone only). Read `.claude/context/GLOSSARY.md` and run
+   one quick search for the code area yourself. No subagents.
+2. **Duplicates.** Run the connector's `defer` command, and grep the Out
+   of scope sections of every map in `.claude/efforts/`. On a likely
+   match, show it and ask "Add to this instead, or defer a new one?"
+   Adding to a deferred issue is done as the connector's `defer` says;
+   adding to a map's future idea defers that one.
+3. **Ask** about each field of `~/.agents/skills/issue-content/DEFERRED.md`
+   the idea leaves open, one at a time, with a recommendation. If an
+   answer shows the idea needs design before it can be stated, offer to
+   start an effort instead.
+4. **Write** the deferred issue yourself, in the connector's `defer`
+   format, to a new folder from `mktemp -d`, named `{slug}.md`. Run
+   `~/.agents/skills/issue-content/scripts/deferred_lint <file>` until it
+   prints `Deferred OK`.
+5. **Release** as the connector's `defer` says; its go yields the id. Run
+   the connector's `verify` on the id and file; fix and run it again until
+   it shows no differences.
+6. **Record.** Delete the temp folder. Standalone: print the id and stop.
+   Inside an effort: write the future-idea line with `(deferred {id})`
+   (MAP-FORMAT.md), then the checkpoint.
+
+### Adopt
+
+From "adopt {id}", or a yes at session start (step 1) or CHART step 3.
+
+1. Run the connector's `status` on the id. Unless it reports `deferred`
+   and unstarted, say what it is and stop.
+2. Read its text (the connector's `description` command) and apply it as
+   a new requirement (RECONCILE's kinds).
+3. Do what the connector's `adopt` says.
+4. Add a CANDIDATE row with the id marked `(reserved)`. From here it is a
+   reserved id like any other: WRITE rewrites it whole, then SIGN OFF and
+   RELEASE.
+5. A reshape that splits it keeps the id on the piece closest to the
+   original idea; the reshape note says which. If the effort drops it,
+   ask the planner to close it as won't do at the target, then remove the
+   row.
 
 ## Corrections
 

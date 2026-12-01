@@ -232,8 +232,18 @@ the effort's destination.
 
 **FUTURE IDEA**:
 An **OUT OF SCOPE** entry the planner marks as worth doing later, with why
-it was deferred and what would trigger it. At close it is released as the
-**CONNECTOR** says (a backlog item, say) or dropped.
+it was deferred and what would trigger it. The planner may defer it at any
+time, releasing it as a **DEFERRED ISSUE**; at close, each one not yet
+deferred is deferred or dropped.
+
+**DEFERRED ISSUE**:
+An idea released to a **CONNECTOR**'s target as a summarized issue marked
+deferred, so no one plans or starts it until an **EFFORT** adopts it; its
+id then becomes a reserved id. It comes from a **FUTURE IDEA** or from an
+idea raised outside any effort, and says what the idea is, why it matters,
+why it was deferred, its trigger, what's known, a rough size, and where it
+came from.
+_Avoid_: backlog item, parked issue, placeholder
 
 ### Planning: tickets
 

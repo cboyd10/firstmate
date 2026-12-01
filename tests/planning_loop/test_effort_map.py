@@ -195,6 +195,21 @@ class Check(EffortMapTest):
         self.assertIn("#4 is used more than once.", out)
         self.assertIn("SESSION.md is 41 lines, over 40.", out)
 
+    def test_deferred_future_ideas(self):
+        scope = ("\n## Out of scope\n\n"
+                 "- **Bulk export** (future idea, deferred PROJ-9): later. Trigger: Q1.\n"
+                 "- **Audit log** (future idea): later. Trigger: asked for.\n")
+        base = self.map_text()
+        (self.dir / "MAP.md").write_text(base + scope)
+        code, out = self.run_map("check")
+        self.assertEqual(out.splitlines()[0], "Map OK")
+        bad = scope.replace("deferred PROJ-9", "deferred nine") + \
+            "- **Holds report** (future idea, deferred PROJ-4): later. Trigger: Q1.\n"
+        (self.dir / "MAP.md").write_text(base + bad)
+        _, out = self.run_map("check")
+        self.assertIn("Out of scope: deferred 'nine' isn't a Jira id (like SEC-12).", out)
+        self.assertIn("Out of scope: PROJ-4 is on more than one line of the map.", out)
+
 
 class NextRule(EffortMapTest):
     def next(self, *extra):
@@ -207,12 +222,13 @@ class NextRule(EffortMapTest):
         (self.dir / "MAP.md").write_text(text)
         self.assertEqual(self.next(), "Next: WRITE #5")
 
-    def test_release_then_sign_off_with_deferred(self):
+    def test_release_then_sign_off_with_set_aside(self):
         for n, name in ((2, "show-holds"), (5, "fix-date")):
             self.write_issue(n, name)
             self.set_row(n, "DRAFT")
         self.assertEqual(self.next(), "Next: SIGN OFF #2")
-        self.assertEqual(self.next("--deferred", "2"), "Next: SIGN OFF #5")
+        self.assertEqual(self.next("--set-aside", "2"), "Next: SIGN OFF #5")
+        self.assertEqual(self.next("--deferred", "2"), "Next: SIGN OFF #5")  # the old name still runs
         self.set_row(5, "READY")
         self.assertEqual(self.next(), "Next: RELEASE #5")
 

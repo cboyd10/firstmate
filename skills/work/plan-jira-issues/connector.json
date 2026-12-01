@@ -43,7 +43,8 @@
     "delegated":    {"value": {"kind": "investigation", "answered_by": "a developer (investigation #n)"},
                      "file": "PARAMETERS.md#Investigations"},
     "cold_read":    {"file": "WRITE.md#Cold read", "value": {"match": {}, "on_mismatch": "flag"}},
-    "backlog":      {"file": "RELEASE.md#Backlog"}
+    "defer":        {"file": "RELEASE.md#Defer", "run": "jira_intake --deferred"},
+    "adopt":        {"file": "RELEASE.md#Adopt"}
   },
   "bends": []
 }

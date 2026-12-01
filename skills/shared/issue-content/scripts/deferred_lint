@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+deferred_lint: checks a deferred issue file against issue-content's
+DEFERRED.md (planning-loop LOOP.md, Defer step 4).
+
+Usage:
+  deferred_lint <file>
+
+The fields are DEFERRED.md's table, read each run. The heading syntax is the
+file's own: `h3.` headings when it has any (Jira wiki markup), else `##`.
+Checks: a `# ` title; every required field present, non-empty, and in the
+table's order; no heading that isn't a field (in the fields' syntax); Rough
+size starts with small, medium, or large; Origin is `effort NNN-slug` or
+`standalone`, then a YYYY-MM-DD date; no estimate field; no acceptance
+criteria, test criteria, sub-task, or technical task section.
+
+Prints `Deferred OK` (exit 0), or one line per problem (exit 1). Exit 2 on
+bad usage.
+"""
+
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+DEFERRED = pathlib.Path(__file__).resolve().parent.parent / "DEFERRED.md"
+SIZES = ("small", "medium", "large")
+ORIGIN = re.compile(r"(effort \d{3}-[a-z0-9-]+|standalone)\b.*\b\d{4}-\d{2}-\d{2}\b")
+FORBIDDEN_SECTIONS = ("acceptance criteria", "test criteria", "sub-tasks", "technical tasks")
+ESTIMATE = re.compile(r"(?im)^\*\*(original )?estimate:\*\*")
+# The connector's own field lines and wrapper heading: allowed, never fields.
+WRAPPERS = {"description"}
+
+
+def fields():
+    """[(name, required)] in DEFERRED.md's table order."""
+    rows, in_table = [], False
+    for line in DEFERRED.read_text(encoding="utf-8").splitlines():
+        if line.startswith("| Field |"):
+            in_table = True
+            continue
+        if in_table:
+            if not line.startswith("|"):
+                break
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if set("".join(cells)) <= set("-: "):
+                continue
+            rows.append((cells[0], cells[1] == "yes"))
+    return rows
+
+
+def headings(lines, syntax):
+    """[(line index, heading text)] for every heading in the given syntax."""
+    pattern = re.compile(r"^h3\.\s*(.+?)\s*$" if syntax == "h3." else r"^##\s+(.+?)\s*$")
+    return [(i, m.group(1)) for i, line in enumerate(lines) if (m := pattern.match(line))]
+
+
+def is_heading(line):
+    return bool(re.match(r"^(#{1,6}\s|h[1-6]\.\s)", line))
+
+
+def problems_of(text):
+    lines = text.splitlines()
+    syntax = "h3." if any(re.match(r"^h3\.\s", line) for line in lines) else "##"
+    p = []
+    if not any(re.match(r"^#\s+\S", line) for line in lines):
+        p.append("No `# ` title line.")
+    if ESTIMATE.search(text):
+        p.append("Has an estimate field; a deferred issue has none.")
+    for line in lines:
+        m = re.match(r"^(?:#{1,6}|h[1-6]\.)\s*(.+?)\s*$", line)
+        if m and m.group(1).lower() in FORBIDDEN_SECTIONS:
+            p.append(f"Has a {m.group(1)!r} section; a deferred issue has none.")
+
+    table = fields()
+    names = [name for name, _ in table]
+    found = []
+    for i, name in headings(lines, syntax):
+        if name in names:
+            found.append((i, name))
+        elif name.lower() not in WRAPPERS and name.lower() not in FORBIDDEN_SECTIONS:
+            p.append(f"{syntax} {name}: not a DEFERRED.md field.")
+    bodies = {}
+    for i, name in found:
+        body = []
+        for line in lines[i + 1:]:
+            if is_heading(line):
+                break
+            body.append(line)
+        bodies[name] = "\n".join(body).strip()
+
+    for name, required in table:
+        if required and name not in bodies:
+            p.append(f"Missing required field: {name}.")
+        elif name in bodies and not bodies[name]:
+            p.append(f"{name} is empty." + ("" if required else " Leave the field out instead."))
+    order = [name for _, name in found]
+    if order != [n for n in names if n in order]:
+        p.append("Fields are out of order; DEFERRED.md's order is " + ", ".join(names) + ".")
+    if len(order) != len(set(order)):
+        p.append("A field appears more than once.")
+
+    size = bodies.get("Rough size", "")
+    if size and not re.match(rf"^({'|'.join(SIZES)})\b", size.lower()):
+        p.append(f"Rough size {size.splitlines()[0]!r} must start with small, medium, or large.")
+    origin = bodies.get("Origin", "")
+    if origin and not ORIGIN.search(origin):
+        p.append(f"Origin {origin.splitlines()[0]!r} must be `effort NNN-slug` or `standalone`, "
+                 "then the date (YYYY-MM-DD).")
+    return p
+
+
+def main(argv):
+    if argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if len(argv) != 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    path = pathlib.Path(argv[1])
+    if not path.is_file():
+        print(f"No such file: {path}", file=sys.stderr)
+        return 2
+    problems = problems_of(path.read_text(encoding="utf-8"))
+    print("\n".join(problems) if problems else "Deferred OK")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

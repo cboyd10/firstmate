@@ -1,4 +1,4 @@
-<!-- Audience: agent. How the GitHub connector's issues reach GitHub and are read back: the milestone, the go and gh_release, verify, intake, status and the hold, reserved numbers, done, backlog issues, and the hitl line. -->
+<!-- Audience: agent. How the GitHub connector's issues reach GitHub and are read back: the milestone, the go and gh_release, verify, intake, status and the hold, reserved numbers, done, deferred issues, and the hitl line. -->
 # RELEASE: GitHub
 
 Nothing is created or edited on GitHub until the user gives the go; then
@@ -117,13 +117,20 @@ and its history.
 completed. GitHub closes an issue that way when the pull request that
 closes it merges.
 
-## Backlog
+## Defer
 
-(CLOSE step 2.) A future idea the user releases becomes an issue in the
-home repo, outside the milestone, with no label, so no pickup takes it as
-planned work. Show its title and body (the idea, why it was deferred, and
-what would trigger it); on the user's yes, run `gh issue create --repo
-<home repo> --title "<title>" --body "<body>"`.
+(Defer.) The format is github-formats' Deferred issue, in the home repo.
+Show its title and body; on the user's yes run `"$C/gh_release" --deferred
+<file>`: it creates the `deferred` label when the repo lacks it, then the
+issue, and prints its number: the go. Adding to a matching deferred issue:
+show the comment; on the user's yes, `gh issue comment <id> --repo <home
+repo> --body "<text>"`.
+
+## Adopt
+
+(Adopt step 3.) `"$C/gh_release" --adopt <id>` swaps `deferred` for
+`on-hold` in one edit: the hold for its rewrite. Releasing the reserved
+number removes `on-hold` as today.
 
 ## Show the hitl line first
 

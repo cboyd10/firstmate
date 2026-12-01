@@ -1,4 +1,4 @@
-<!-- Audience: agent. How the Jira connector's issues reach Jira and are read back: the epic, the paste and keys, verify, intake, status and reopen, done, and backlog items. -->
+<!-- Audience: agent. How the Jira connector's issues reach Jira and are read back: the epic, the paste and keys, verify, intake, status and reopen, done, and deferred issues. -->
 # RELEASE: Jira
 
 The user creates and edits every Jira issue by hand; the scripts only read
@@ -94,7 +94,18 @@ WRITE's rewrite.
 (CLOSE.) Intake's last line says whether every issue is in a done status:
 Resolved is the only one (jira-formats' Statuses).
 
-## Backlog
+## Defer
 
-(CLOSE step 2.) A future idea is released as a backlog item (jira-formats;
-outside the epic).
+(Defer.) The format is jira-formats' Deferred issue. The project is
+PLANNING-RULES.md's `Jira project:` line; when `--deferred` exits 4, ask
+the planner for it and add the line (Corrections row 5). Present the file
+path, its issue type, the project, and "status In Planning, label
+`deferred`, no epic." The planner creates it and gives the key: the go.
+`--verify` checks it like any issue file. Adding to a matching deferred
+issue: show the text to add and where; the planner edits Jira.
+
+## Adopt
+
+(Adopt step 3.) Ask the planner to remove the `deferred` label. The issue
+is already In Planning, so the hold is in place. `--verify` on its rewrite
+lists the label if it's still set.

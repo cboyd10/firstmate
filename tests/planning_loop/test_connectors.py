@@ -33,11 +33,13 @@ class EveryConnector(unittest.TestCase):
 
     def test_contract_tables_read(self):
         c = connector.contract()
-        self.assertEqual(len(c["slots"]), 25)
+        self.assertEqual(len(c["slots"]), 26)
         self.assertEqual(c["slots"]["cold_read"], "optional")
         self.assertEqual(c["slots"]["ticket"], "required")
         self.assertEqual(c["slots"]["verify"], "required if outside")
-        self.assertEqual(c["slots"]["backlog"], "optional")
+        self.assertEqual(c["slots"]["defer"], "optional")
+        self.assertEqual(c["slots"]["adopt"], "required if `defer`")
+        self.assertNotIn("backlog", c["slots"])
         self.assertIn("write.front_end", c["defaults"])
         self.assertEqual(c["points"], ["session-start", "before-write", "before-draft", "before-sign-off",
                                        "after-release", "before-close"])
@@ -52,11 +54,11 @@ class EveryConnector(unittest.TestCase):
 class Slots(unittest.TestCase):
     def test_missing_unknown_and_waived_required(self):
         def change(d):
-            del d["slots"]["backlog"]
+            del d["slots"]["done_signal"]
             d["slots"]["extra"] = {"value": 1}
             d["slots"]["write"] = {"waive": "No."}
         p = problems_of(change)
-        self.assertIn("backlog: missing", p)
+        self.assertIn("done_signal: missing", p)
         self.assertIn("extra: not a slot in CONTRACT.md", p)
         self.assertIn("write: is required; it can't be waived", p)
 
@@ -67,10 +69,20 @@ class Slots(unittest.TestCase):
         self.assertEqual(problems_of(lambda d: (d["target"].update(outside=False), d["slots"].update(verify=waive))),
                          [])
 
+    def test_adopt_follows_defer(self):
+        waive = {"waive": "This target can't hold deferred issues."}
+        self.assertIn("adopt: is required; it can't be waived",
+                      problems_of(lambda d: d["slots"].update(adopt=waive)))
+        self.assertEqual(problems_of(lambda d: d["slots"].update(defer=waive, adopt=waive)), [])
+
+    def test_an_old_backlog_slot_is_refused(self):
+        self.assertIn("backlog: not a slot in CONTRACT.md",
+                      problems_of(lambda d: d["slots"].update(backlog={"file": "RELEASE.md#Defer"})))
+
     def test_waive_needs_a_one_line_reason_and_stands_alone(self):
-        p = problems_of(lambda d: d["slots"].update(backlog={"waive": "two\nlines", "file": "RELEASE.md"}))
-        self.assertIn("backlog: waive needs a one-line reason", p)
-        self.assertIn("backlog: waive stands alone", p)
+        p = problems_of(lambda d: d["slots"].update(defer={"waive": "two\nlines", "file": "RELEASE.md"}))
+        self.assertIn("defer: waive needs a one-line reason", p)
+        self.assertIn("defer: waive stands alone", p)
 
     def test_fills_and_pairs(self):
         p = problems_of(lambda d: d["slots"].update(
@@ -82,11 +94,11 @@ class Slots(unittest.TestCase):
     def test_files_and_headings(self):
         p = problems_of(lambda d: d["slots"].update(
             identity={"file": "RELEASE.md#No such heading"}, done_signal={"file": "../RELEASE.md"},
-            backlog={"file": "~/.agents/skills/code-breakdown/NOPE.md"}))
+            defer={"file": "~/.agents/skills/code-breakdown/NOPE.md"}))
         self.assertIn("identity: file 'RELEASE.md#No such heading': no heading 'No such heading' in RELEASE.md", p)
         self.assertIn("done_signal: file '../RELEASE.md' must be connector-relative or ~/.agents/skills/<skill>/FILE",
                       p)
-        self.assertIn("backlog: file '~/.agents/skills/code-breakdown/NOPE.md': no such file", p)
+        self.assertIn("defer: file '~/.agents/skills/code-breakdown/NOPE.md': no such file", p)
 
     def test_runs_and_placeholders(self):
         p = problems_of(lambda d: d["slots"].update(

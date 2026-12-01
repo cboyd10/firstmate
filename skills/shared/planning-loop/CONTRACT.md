@@ -38,7 +38,8 @@ and may waive the outside slots.
 | `done_signal` | optional | how intake says every ticket is done | CLOSE |
 | `delegated` | optional | a question handed to someone as a ticket: its kind, its Answered by text, and its take-back | GRILL step 5, WAITING step 3, breakdown |
 | `cold_read` | optional | the cold read's pass rules beyond issue-content's base rule: the ticket sections the reader's plan must match, and whether a mismatch fails or is flagged | WRITE (WRITE.md step 9), and again after each SIGN OFF rewrite |
-| `backlog` | optional | how CLOSE releases a future idea | CLOSE step 2 |
+| `defer` | optional | how a deferred issue is written, presented, and released, and its `run`: the command listing open deferred issues, one `<id> · <title> · <origin>` line each (no lines when none; exit 3 with one line when the target can't be reached, exit 4 with one line naming what it needs) | DEFER, CHART step 3, CLOSE step 2 |
+| `adopt` | required if `defer` | how an adopted deferred issue loses its deferred mark and is held for its rewrite | Adopt step 3 |
 
 ## connector.json
 
@@ -86,7 +87,8 @@ it; nothing else parses it. A fictional example:
     "delegated":    {"waive": "One person plans and picks up; research waits in GRILL."},
     "cold_read":    {"file": "WRITE.md#Cold read",
                      "value": {"match": {"files": "Files to change"}, "on_mismatch": "fail"}},
-    "backlog":      {"file": "RELEASE.md#Backlog"}
+    "defer":        {"file": "RELEASE.md#Defer", "run": "example_intake --deferred"},
+    "adopt":        {"file": "RELEASE.md#Adopt"}
   },
   "bends": [
     {"kind": "hook", "point": "before-sign-off", "do": "RELEASE.md#Show the risk line first",
@@ -99,7 +101,8 @@ Rules:
 - Every slot in the table appears. A required slot has `file`, `run`,
   `skill`, or `value`, never `waive`; an optional one has those or `waive`
   with a one-line reason. "Required if outside" is required when
-  `target.outside` is true.
+  `target.outside` is true. "Required if `defer`" is required when `defer`
+  isn't waived.
 - `file` is relative to the connector's folder, or
   `~/.agents/skills/<skill>/FILE`; a `#Heading` suffix names a heading that
   exists in that file. `run` is a script in the connector's `scripts/` or
@@ -112,6 +115,10 @@ Rules:
 - `cold_read.value`: `match` maps a field of the reader's plan (`files`,
   `test_seams`) to the ticket section whose rows it must equal;
   `on_mismatch` is `fail` or `flag`.
+- `verify` and `status`, when `defer` is filled, also handle a deferred
+  issue: `verify` recognizes a deferred issue file and checks it as the
+  connector's `defer` says; `status` adds `deferred` to an id that carries
+  the deferred mark.
 - `bends` follow the rules below.
 
 ## Invariants

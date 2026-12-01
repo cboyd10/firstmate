@@ -41,7 +41,8 @@
     "cold_read":    {"file": "WRITE.md#Cold read",
                      "value": {"match": {"files": "Files to change", "test_seams": "Test seams"},
                                "on_mismatch": "fail"}},
-    "backlog":      {"file": "RELEASE.md#Backlog"}
+    "defer":        {"file": "RELEASE.md#Defer", "run": "gh_intake --deferred"},
+    "adopt":        {"file": "RELEASE.md#Adopt"}
   },
   "bends": [
     {"kind": "hook", "point": "before-sign-off", "do": "RELEASE.md#Show the hitl line first",

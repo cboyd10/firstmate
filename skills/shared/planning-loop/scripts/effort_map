@@ -5,7 +5,7 @@ MAP.md, so the session never hand-edits a ticket row's state, id, Size, or
 Rests on, or the Ready to release list.
 
 Usage:
-  effort_map <effort folder> check [--deferred n,...]
+  effort_map <effort folder> check [--set-aside n,...]
   effort_map <effort folder> gather <n>
   effort_map <effort folder> lint <n>
   effort_map <effort folder> draft <n> --size <s> [--rests-on [<D...>]]
@@ -1101,6 +1101,8 @@ def check_problems(m):
     if sorted(listed) != sorted(ready):
         problems.append(f"{m.ready_name} lists {fmt_nums(listed)}, but the READY issues are {fmt_nums(ready)}.")
 
+    problems += deferred_idea_problems(m)
+
     for dup in sorted(set(m.duplicates + m.decisions.duplicates)):
         problems.append(f"{dup} is used more than once.")
 
@@ -1112,11 +1114,33 @@ def check_problems(m):
     return problems
 
 
+DEFERRED_IDEA = re.compile(r"\(future idea, deferred ([^)]*)\)")
+
+
+def deferred_idea_problems(m):
+    """MAP-FORMAT.md: a deferred future idea's id matches the connector's pattern and is on
+    one line of the map at most."""
+    if "Out of scope" not in m.sections:
+        return []
+    first, end = m.sections["Out of scope"]
+    problems, seen = [], {r.key for r in m.rows if r.key}
+    for line in m.lines[first:end]:
+        for raw in DEFERRED_IDEA.findall(line):
+            key = raw.strip()
+            if m.connector and not m.id_re.fullmatch(key):
+                problems.append(f"Out of scope: deferred {key!r} isn't a {m.connector.target} id "
+                                f"(like {m.connector.id_example}).")
+            elif key in seen:
+                problems.append(f"Out of scope: {key} is on more than one line of the map.")
+            seen.add(key)
+    return problems
+
+
 def fmt_nums(nums):
     return ", ".join(f"#{n}" for n in sorted(nums)) or "none"
 
 
-def next_rule(m, deferred):
+def next_rule(m, set_aside):
     if m.status == "DIAGNOSING":
         debug = m.header_field("Diagnosed by")
         return f"DIAGNOSING (run /{debug} {m.dir.name[:3]})" if debug else "DIAGNOSING (no Diagnosed by line)"
@@ -1125,7 +1149,7 @@ def next_rule(m, deferred):
     ready = [r for r in rows if r.state == "READY"]
     if ready:
         return "RELEASE " + ", ".join(f"#{r.num}" for r in m.release_order(ready))
-    drafts = sorted((r for r in rows if r.state == "DRAFT" and r.num not in deferred), key=lambda r: r.num)
+    drafts = sorted((r for r in rows if r.state == "DRAFT" and r.num not in set_aside), key=lambda r: r.num)
     if drafts:
         return f"SIGN OFF #{drafts[0].num}"
 
@@ -1171,10 +1195,10 @@ def next_rule(m, deferred):
     return "none"
 
 
-def cmd_check(m, deferred):
+def cmd_check(m, set_aside):
     problems = check_problems(m)
     out = problems or ["Map OK"]
-    rule = next_rule(m, deferred)
+    rule = next_rule(m, set_aside)
     out.append(f"Next: {rule}")
     out += dispatch_lines(m, rule)
     return out, 1 if problems else 0
@@ -1196,7 +1220,7 @@ RULES = {
     "GAP CHECK": (["7 · GAP CHECK"], ["coverage-checklist.md"], ["checklist"], ["gap_check.sweeps"]),
     "WAITING": (["8 · WAITING"], [], ["answerers", "delegated"], ["waiting.list", "waiting.take_back"]),
     "PLANNED": (["9 · PLANNED"], [], [], []),
-    "CLOSE": (["10 · CLOSE"], [], ["done_signal", "backlog"], ["close.future_ideas", "before-close"]),
+    "CLOSE": (["10 · CLOSE"], [], ["done_signal", "defer"], ["close.future_ideas", "before-close"]),
 }
 
 
@@ -1289,12 +1313,13 @@ def main(argv):
             return 0
         m = Map(folder)
         if command == "check":
-            deferred = set()
-            if rest[:1] == ["--deferred"] and len(rest) == 2:
-                deferred = {int(n) for n in re.findall(r"\d+", rest[1])}
+            set_aside = set()
+            # --deferred: the old name, kept so an older SESSION.md's command still runs.
+            if rest[:1] in (["--set-aside"], ["--deferred"]) and len(rest) == 2:
+                set_aside = {int(n) for n in re.findall(r"\d+", rest[1])}
             elif rest:
                 raise ValueError
-            out, code = cmd_check(m, deferred)
+            out, code = cmd_check(m, set_aside)
         elif command == "gather" and len(rest) == 1:
             out, code = cmd_gather(m, int(rest[0].lstrip("#"))), 0
         elif command == "lint" and len(rest) == 1:
