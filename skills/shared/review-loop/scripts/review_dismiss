@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+review_dismiss: dismiss a finding, or bring it back, and re-render the guide.
+
+Usage:
+  review_dismiss --connector NAME PR F-ID REASON
+  review_dismiss --connector NAME --undo PR F-ID
+
+PR is the PR's number (1283), the folder name (FAC-roombook-1283), or a
+folder path; a number or name is looked up in the connector's root. When a
+number matches more than one folder, it lists them and stops: rerun with the
+folder name. Updates dismissed.json, notes the change under the latest
+history.json run, and re-renders guide.html. Never touches the tracker.
+
+A dismissed finding leaves the status line, the counts, and the index page.
+A later review raises it again only if the code it points at changes.
+"""
+
+import argparse
+import json
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# The firstmate-core library by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(HERE.parents[2].glob("*/firstmate-core/scripts"))))
+import firstmate_core  # noqa: E402
+
+render_guide = firstmate_core.load_script(HERE / "render_guide")
+import review_connector  # noqa: E402  (render_guide put this folder on the path)
+
+
+def find_folder(pr, root):
+    path = pathlib.Path(pr).expanduser()
+    if path.is_dir() and (path / "bundle.json").exists():
+        return path.resolve()
+    if (root / pr / "bundle.json").exists():
+        return root / pr
+    matches = sorted(p for p in root.glob(f"*-{pr}") if (p / "bundle.json").exists()) if root.is_dir() else []
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        sys.exit(f"No reviewed PR matches {pr!r} in {root}.")
+    sys.exit(f"{pr!r} matches more than one PR: {', '.join(p.name for p in matches)}. Rerun with the folder name.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Dismiss a finding or bring it back")
+    parser.add_argument("--connector", required=True, help="the review connector whose root holds the PR")
+    parser.add_argument("--undo", action="store_true")
+    parser.add_argument("pr")
+    parser.add_argument("finding")
+    parser.add_argument("reason", nargs="*")
+    args = parser.parse_args()
+    try:
+        root = review_connector.Connector.named(args.connector).root()
+    except review_connector.ConnectorError as error:
+        sys.exit(str(error))
+    folder = find_folder(args.pr, root)
+    fid = args.finding.upper()
+    reason = " ".join(args.reason).strip()
+
+    review = json.loads((folder / "review.json").read_text()) if (folder / "review.json").exists() else None
+    if review is None:
+        sys.exit(f"{folder.name} has no review yet, so there is nothing to dismiss.")
+    finding = next((f for f in review.get("findings", []) if f["id"] == fid), None)
+    if finding is None:
+        sys.exit(f"{fid} is not a finding on {folder.name}.")
+    history = json.loads((folder / "history.json").read_text()) if (folder / "history.json").exists() else []
+    if not history:
+        sys.exit(f"{folder.name} has no finished review yet; run review_finish first.")
+    dismissed = json.loads((folder / "dismissed.json").read_text()) if (folder / "dismissed.json").exists() else {}
+
+    if args.undo:
+        if fid not in dismissed:
+            sys.exit(f"{fid} on {folder.name} isn't dismissed.")
+        dismissed.pop(fid)
+        event = f"You brought back {{{fid}}}."
+    else:
+        if finding["status"] == "fixed":
+            sys.exit(f"{fid} on {folder.name} is already fixed.")
+        if not reason:
+            sys.exit("Give a reason: review_dismiss --connector NAME PR F-ID REASON")
+        dismissed[fid] = {"reason": reason, "at": firstmate_core.now(), "commit": review.get("commit"),
+                          "locations": finding.get("locations", [])}
+        event = f"You dismissed {{{fid}}}: {reason}"
+    history[-1].setdefault("later", []).append({"at": firstmate_core.now(), "text": event})
+
+    firstmate_core.write_json(folder / "dismissed.json", dismissed)
+    firstmate_core.write_json(folder / "history.json", history)
+    page, errs, ctx = render_guide.build(folder)
+    if errs:
+        print("Recorded, but the guide didn't re-render:", file=sys.stderr)
+        for e in errs:
+            print(f"  {e}", file=sys.stderr)
+        sys.exit(2)
+    (folder / "guide.html").write_text(page)
+    verb = "Brought back" if args.undo else "Dismissed"
+    print(f"{verb} {fid} on {folder.name}. Now: {render_guide.summary_line(ctx)}. {folder / 'guide.html'}")
+
+
+if __name__ == "__main__":
+    main()

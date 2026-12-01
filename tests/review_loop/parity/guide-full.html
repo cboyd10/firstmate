@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>roombook #412 review</title>
+<style>/* Layout: one reading column; summary before detail; diffs scroll in their own boxes; a sticky section bar. */
+:root{
+  --ground:#f5f7f8; --surface:#ffffff; --sunk:#eef1f3; --ink:#1b2328; --muted:#5b6870; --line:#d9dfe3;
+  --accent:#1f6f78;
+  --block:#b42318; --block-bg:#fdecea; --nonblock:#9a6700; --nonblock-bg:#fff4d6;
+  --question:#1d5fb8; --question-bg:#e8f0fc; --met:#1e7a46; --met-bg:#e5f4ea; --other:#5b6870; --other-bg:#eceff1;
+  --add-bg:#e9f6ee; --del-bg:#fcebea; --add-mark:#1e7a46; --del-mark:#b42318;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  color-scheme:dark;
+  --ground:#12171a; --surface:#192024; --sunk:#141a1d; --ink:#e3e9ec; --muted:#9aa8b0; --line:#2c363c;
+  --accent:#5fb7c0;
+  --block:#ff8a80; --block-bg:#3a1d1b; --nonblock:#f0c060; --nonblock-bg:#33290f; --question:#8db8f5; --question-bg:#16263d;
+  --met:#7fd3a0; --met-bg:#15301f; --other:#9aa8b0; --other-bg:#232c31;
+  --add-bg:#15291d; --del-bg:#2e1818; --add-mark:#7fd3a0; --del-mark:#ff8a80;
+}}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ground:#12171a; --surface:#192024; --sunk:#141a1d; --ink:#e3e9ec; --muted:#9aa8b0; --line:#2c363c;
+  --accent:#5fb7c0;
+  --block:#ff8a80; --block-bg:#3a1d1b; --nonblock:#f0c060; --nonblock-bg:#33290f; --question:#8db8f5; --question-bg:#16263d;
+  --met:#7fd3a0; --met-bg:#15301f; --other:#9aa8b0; --other-bg:#232c31;
+  --add-bg:#15291d; --del-bg:#2e1818; --add-mark:#7fd3a0; --del-mark:#ff8a80;
+}
+*{box-sizing:border-box}
+body{background:var(--ground);color:var(--ink);font:15px/1.55 var(--sans);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:0 64px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--surface)}
+.wrap{max-width:1080px;margin:0 auto;display:grid;gap:40px}
+a{color:var(--accent)}
+h1,h2,h3{text-wrap:balance;margin:0;line-height:1.25}
+h1{font-size:26px;font-weight:600}
+h2{font-size:19px;font-weight:600;display:flex;gap:10px;align-items:baseline}
+h2 .n{font:500 13px var(--mono);color:var(--muted)}
+h3{font-size:15px;font-weight:600}
+p{margin:0;max-width:68ch}
+code,.mono{font-family:var(--mono);font-size:.88em}
+.label{font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+section{display:grid;gap:14px;scroll-margin-top:64px}
+
+nav.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--surface);border-bottom:1px solid var(--line);margin-inline:calc(-1 * max(16px,env(safe-area-inset-left,0px)));padding:8px max(16px,env(safe-area-inset-left,0px));overflow-x:auto}
+nav.bar ul{list-style:none;margin:0 auto;padding:0;display:flex;gap:4px;max-width:1080px;white-space:nowrap}
+nav.bar a{display:block;padding:4px 10px;border-radius:5px;color:var(--muted);text-decoration:none;font-size:13px}
+nav.bar a:hover,nav.bar a:focus-visible{background:var(--sunk);color:var(--ink);outline:none}
+
+header.head{display:grid;gap:10px;padding-top:20px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 22px;color:var(--muted);font-size:13.5px}
+.meta b{color:var(--ink);font-weight:500}
+
+.status{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;align-items:start;background:var(--block-bg);border:1px solid color-mix(in srgb,var(--block) 35%,transparent);border-radius:8px;padding:14px 16px}
+.status .ico{width:12px;height:12px;border-radius:50%;background:var(--block);margin-top:6px}
+.status strong{font-size:16px}
+.status ul{margin:4px 0 0;padding-left:18px;grid-column:2}
+.counts{display:flex;flex-wrap:wrap;gap:10px}
+.count{display:flex;gap:8px;align-items:baseline;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 12px;font-variant-numeric:tabular-nums}
+.count b{font-size:18px}
+
+.pill{display:inline-flex;align-items:center;gap:5px;font:600 11.5px var(--sans);letter-spacing:.03em;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.pill.block{color:var(--block);background:var(--block-bg)}
+.pill.nonblock{color:var(--nonblock);background:var(--nonblock-bg)}
+.pill.question{color:var(--question);background:var(--question-bg)}
+.pill.met{color:var(--met);background:var(--met-bg)}
+.pill.other{color:var(--other);background:var(--other-bg)}
+.ref{font:500 12px var(--mono);padding:1px 6px;border-radius:4px;background:var(--sunk);border:1px solid var(--line);color:var(--ink);text-decoration:none;white-space:nowrap}
+a.ref:hover{border-color:var(--accent)}
+
+.tablebox{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+table.grid{border-collapse:collapse;width:100%;font-size:14px}
+table.grid th{text-align:left;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--sunk)}
+table.grid td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+table.grid tr:last-child td{border-bottom:0}
+table.grid td.crit{min-width:300px}
+.refs{display:flex;flex-wrap:wrap;gap:4px}
+
+.finding{background:var(--surface);border:1px solid var(--line);border-radius:8px;display:grid;gap:10px;padding:14px 16px;scroll-margin-top:64px}
+.finding.block{border-left:4px solid var(--block)}
+.finding.nonblock{border-left:4px solid var(--nonblock)}
+.finding.question{border-left:4px solid var(--question)}
+.finding.fixed{opacity:.7;border-left:4px solid var(--met)}
+.fhead{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fhead h3{flex:1 1 280px}
+.trigger{font-size:13.5px;color:var(--muted)}
+.trigger b{color:var(--ink);font-weight:500}
+.suggest{background:var(--sunk);border-radius:6px;padding:10px 12px;display:grid;gap:6px}
+.suggest p{font-size:14px}
+.group{display:grid;gap:10px}
+
+.file{border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden;scroll-margin-top:64px}
+.fileh{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:10px 14px;background:var(--sunk);border-bottom:1px solid var(--line)}
+.fileh .path{font:500 13.5px var(--mono);flex:1 1 300px;word-break:break-all}
+.fileh .stat{font:12.5px var(--mono);color:var(--muted)}
+.fileh .stat .a{color:var(--add-mark)} .fileh .stat .d{color:var(--del-mark)}
+.explain{padding:12px 14px;display:grid;gap:8px;border-bottom:1px solid var(--line)}
+.explain .serves{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.diffbox{overflow-x:auto}
+table.diff{border-collapse:collapse;width:100%;font:13px/1.6 var(--mono);font-variant-numeric:tabular-nums}
+table.diff td{padding:0 10px;white-space:pre;vertical-align:top}
+table.diff td.ln{color:var(--muted);text-align:right;width:1%;user-select:none;padding:0 6px;opacity:.8}
+table.diff td.mk{width:1%;padding:0 4px;user-select:none}
+tr.add td{background:var(--add-bg)} tr.add td.mk{color:var(--add-mark)}
+tr.del td{background:var(--del-bg)} tr.del td.mk{color:var(--del-mark)}
+tr.hunk td{background:var(--sunk);color:var(--muted);padding-block:3px}
+tr.hasnote td.ln.new{box-shadow:inset -3px 0 0 var(--accent)}
+tr.note td{padding:6px 10px 8px 72px;white-space:normal;font-family:var(--sans);background:var(--surface)}
+.card{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13.5px;line-height:1.45;max-width:760px;background:var(--surface)}
+.card + .card{margin-top:6px}
+.card.block{border-left:3px solid var(--block)} .card.nonblock{border-left:3px solid var(--nonblock)}
+.card.question{border-left:3px solid var(--question)} .card.trace{border-left:3px solid var(--accent)}
+.card.comment{border-left:3px solid var(--muted)}
+.card span.t{flex:1 1 260px}
+.filenotes{padding:10px 14px;display:grid;gap:6px;border-bottom:1px solid var(--line);background:var(--surface)}
+.filenotes.bottom{border-bottom:0;border-top:1px solid var(--line)}
+.filenotes .label{margin-bottom:2px}
+.files{display:grid;gap:18px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--muted);align-items:center}
+
+.thread{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:grid;gap:8px}
+.thread .who{font-size:13px;color:var(--muted)}
+.thread blockquote{margin:0;padding-left:12px;border-left:2px solid var(--line);font-size:14px}
+.thread .analysis{font-size:14px}
+
+.hyg{display:grid;gap:8px}
+.hyg div{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+
+details.cands{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+details.cands summary{cursor:pointer;padding:12px 14px;font-weight:600}
+details.cands summary:focus-visible{outline:2px solid var(--accent)}
+details.cands .body{padding:0 14px 14px;display:grid;gap:10px}
+.hist{display:grid;gap:0;border-left:2px solid var(--line);margin-left:6px}
+.hist div{padding:0 0 14px 16px;position:relative;display:grid;gap:3px}
+.hist div::before{content:"";position:absolute;left:-7px;top:6px;width:12px;height:12px;border-radius:50%;background:var(--surface);border:2px solid var(--accent)}
+.tgl{display:flex;align-items:baseline;gap:10px;background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.tgl:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.chev{display:inline-block;flex:none;width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:translateY(-3px) rotate(45deg);transition:transform .15s}
+.tgl[aria-expanded="false"] > .chev{transform:translateY(-1px) rotate(-45deg)}
+.tgl .hint{font:500 12px var(--sans);color:var(--muted);display:none}
+.tgl[aria-expanded="false"] .hint{display:inline}
+section.collapsed > h2 .tgl{color:var(--muted)}
+.cbody{display:grid;gap:14px}
+.ftgl{flex:1 1 300px;align-items:center}
+.ftgl .chev{transform:rotate(45deg) translateY(-2px)}
+.ftgl[aria-expanded="false"] > .chev{transform:rotate(-45deg)}
+.file.collapsed .fileh{border-bottom:0}
+nav.bar li.all{margin-left:auto}
+nav.bar button{display:block;padding:4px 10px;border-radius:5px;color:var(--muted);background:none;border:0;font:13px var(--sans);cursor:pointer}
+nav.bar button:hover,nav.bar button:focus-visible{background:var(--sunk);color:var(--ink);outline:none}
+.suggest{position:relative;padding-right:44px}
+.copy{position:absolute;top:8px;right:8px;display:grid;place-items:center;width:30px;height:30px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer}
+.copy:hover{color:var(--ink);border-color:var(--accent)}
+.copy:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.copy.done{color:var(--met);border-color:var(--met)}
+.sbody{display:grid;gap:14px}
+.ghead{font-size:15px}
+.ghead .gcount{font:600 14px var(--sans);font-variant-numeric:tabular-nums;color:var(--muted)}
+.ghead .tgl{align-items:center}
+.group > .cb{display:grid;gap:10px}
+.group{gap:10px}
+.fhead h4{flex:1 1 280px;font-size:15px;font-weight:600;margin:0;line-height:1.35}
+.fhead h4 .tgl{align-items:center;gap:8px;width:100%}
+.finding.collapsed{padding-block:10px}
+.finding > .cb{display:grid;gap:10px}
+.thread > .cb{display:grid;gap:10px}
+.thread .fhead h4{font-weight:500;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+.thread .fhead h4 .tgl{width:auto}
+.thread .who b{color:var(--ink);font-weight:600}
+.thread .who{font-size:13.5px;color:var(--muted)}
+.msgs{display:grid;gap:10px}
+.msg{display:grid;gap:4px;padding-left:12px;border-left:2px solid var(--line)}
+.msg + .msg,.earlier + .msg{margin-left:20px}
+.msg .by{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
+.msg .by b{color:var(--ink);font-weight:600}
+.av{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--sunk);border:1px solid var(--line);font:600 10px var(--sans);color:var(--ink)}
+.msg .text{display:grid;gap:8px;font-size:14px}
+.msg .text.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.msg .text.clamp p + p{margin-top:8px}
+.more,.earlier{justify-self:start;background:none;border:0;padding:2px 0;font:500 13px var(--sans);color:var(--accent);cursor:pointer}
+.earlier{margin-left:20px}
+.more:focus-visible,.earlier:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+.landed{background:var(--sunk);border-radius:6px;padding:10px 12px;display:grid;gap:6px;font-size:14px}
+.landed .you{color:var(--ink)}
+table.grid tr.gh th{background:var(--surface);color:var(--accent);padding-top:14px;border-bottom:1px solid var(--line)}
+table.grid tr{scroll-margin-top:64px}
+.status.ready{background:var(--met-bg);border-color:color-mix(in srgb,var(--met) 35%,transparent)}
+.status.ready .ico{background:var(--met)}
+.counts a.count{color:var(--ink);text-decoration:none}
+.counts a.count:hover{border-color:var(--accent)}
+[data-v]{display:grid;gap:14px}
+a.jira{font-weight:500}
+.sevkey{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.sevkey div{display:grid;gap:2px;font-size:13.5px;color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+.rules{display:grid;gap:10px}
+.rule{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:grid;gap:6px;scroll-margin-top:64px}
+.rh{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rh .src{font-size:12.5px;color:var(--muted)}
+.rule .rt{font-size:14.5px}
+.wi{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:2px 0 0;font-size:14px}
+.wi dt{font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;padding-top:2px}
+.wi dd{margin:0;max-width:68ch}
+@media (max-width:560px){.wi{grid-template-columns:1fr}.wi dd{margin-bottom:4px}}
+.by2{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.thread,.group{scroll-margin-top:64px}
+:target{animation:flash 1.6s ease-out}
+@keyframes flash{0%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 3px transparent}}
+@media (max-width:560px){.msg + .msg,.earlier + .msg,.earlier{margin-left:8px}tr.note td{padding-left:12px}.status{grid-template-columns:1fr}.status .ico{display:none}.status ul{grid-column:1}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}.chev{transition:none}:target{animation:none}}
+html{scroll-behavior:smooth}
+/* Standalone page: the hidden attribute must always win (the published mockup got this from its host page). */
+[hidden]{display:none!important}
+/* Coverage: long test names wrap at underscores instead of widening the table. */
+.grid .refs .ref{white-space:normal;overflow-wrap:anywhere}
+.legend-text{font-size:13px;color:var(--muted)}
+.suggest .where{font-size:12.5px;color:var(--muted)}
+.suggest .where a{color:inherit}
+.grid td:nth-child(4) .ref{white-space:nowrap;overflow-wrap:normal}
+/* Issue gaps: neutral, not a severity color, since it isn't a finding. */
+.gaps{border:1px dashed var(--other);background:var(--other-bg);border-radius:8px;padding:12px 16px;margin-bottom:12px;display:grid;gap:4px}
+.gaps strong{font-size:15px}
+.gaps .why{color:var(--muted);font-size:13px}
+.gaps ul{margin:6px 0 0;padding-left:18px;display:grid;gap:6px}
+.chks{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.chks>summary{cursor:pointer;padding:10px 14px;font-weight:600}
+.chks .body{padding:0 14px 12px;display:grid;gap:10px}
+.chk{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start}
+.chk .src{color:var(--muted);font-size:13px}
+.chk blockquote{margin:4px 0 0;padding:6px 10px;border-left:3px solid var(--line);background:var(--sunk);font-size:13px}
+
+/* Re-review pieces: since markers, header facts, Dismiss, talk box, toast. */
+:root{--since:#6d45b8;--since-bg:#efe9fa}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--since:#b9a0ec;--since-bg:#2a2140}}
+:root[data-theme="dark"]{--since:#b9a0ec;--since-bg:#2a2140}
+.pill.since{color:var(--since);background:var(--since-bg)}
+.facts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.sinceline{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 0;font-size:14px}
+.sincebox{border:1px solid var(--line);border-left:4px solid var(--since);background:var(--surface);border-radius:8px;padding:12px 16px;display:grid;gap:6px;margin-bottom:14px}
+.sincebox ul{margin:0;padding-left:18px;display:grid;gap:4px}
+.sincebox .why{color:var(--muted);font-size:13px}
+tr.since td.ln.new{box-shadow:inset 3px 0 0 var(--since)}
+tr.since.hasnote td.ln.new{box-shadow:inset 3px 0 0 var(--since),inset -3px 0 0 var(--accent)}
+.legend .mark{display:inline-block;width:3px;height:14px;background:var(--since);vertical-align:middle;margin-right:4px}
+.fhead .acts{display:flex;gap:6px;align-items:center;margin-left:auto}
+.dismiss{font:500 12px var(--sans);color:var(--muted);background:none;border:1px solid var(--line);border-radius:6px;padding:2px 8px;cursor:pointer}
+.dismiss:hover,.dismiss:focus-visible{color:var(--ink);border-color:var(--muted)}
+.talk{border:1px dashed var(--line);border-radius:8px;padding:10px 14px;display:grid;gap:6px}
+.talk ul{margin:0;padding-left:18px;display:grid;gap:4px}
+.talk .label,.why-fixed b{font-weight:600}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--surface);padding:8px 14px;border-radius:8px;font-size:13.5px;max-width:min(92vw,520px);z-index:20}
+</style></head>
+<body data-state-key="FAC-roombook-412@9f8e7d6">
+<nav class="bar" aria-label="Sections"><ul><li><a href="#summary">Summary</a></li><li><a href="#purpose">Purpose</a></li><li><a href="#coverage">Coverage</a></li><li><a href="#changes">Changes</a></li><li><a href="#tests">Tests</a></li><li><a href="#findings">Findings</a></li><li><a href="#comments">Comments</a></li><li><a href="#rules">Rules</a></li><li><a href="#hygiene">Hygiene</a></li><li><a href="#candidates">Candidates</a></li><li><a href="#history">History</a></li>
+<li class="all"><button type="button" data-all="open">Expand all</button></li><li><button type="button" data-all="close">Collapse all</button></li>
+</ul></nav>
+<div class="wrap">
+<header class="head">
+  <div class="label">Review guide</div>
+  <h1>FAC-318 Cancel a booking (back end)</h1>
+  <div class="meta">
+    <span>PR <a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">#412</a> by <b>Dana Whitfield</b></span>
+    <span><code>FAC-318</code> → <code>master</code></span>
+    <span>Task <a target="_blank" rel="noopener" href="https://jira.example.edu/browse/FAC-318" class="jira">FAC-318</a> (1 of 2) of story <a target="_blank" rel="noopener" href="https://jira.example.edu/browse/FAC-301" class="jira">FAC-301</a> Staff can cancel a room booking they made</span>
+    <span>Reviewed commit <code>9f8e7d6</code> · {TODAY}</span>
+  </div>
+  <div class="facts" aria-label="PR state"><span class="pill met">Build passed · 2 of 2</span><span class="pill met">No conflicts · can merge</span><span class="pill other">Approved by Marcus Ortiz · you haven&#x27;t approved</span><span class="pill since">Run 2 · re-reviewed since <code>a1b2c3d</code></span></div>
+</header><section id="summary"><h2><span class="n">2</span>Summary</h2><div class="status" role="status"><span class="ico" aria-hidden="true"></span><strong>1 thing stands in the way of approval</strong><ul><li>1 open blocking finding: <a class="ref" href="#F5">F5</a></li></ul></div><p class="sinceline"><span class="pill since">Since your last review</span><span><a class="ref" href="#F1">F1</a> <a class="ref" href="#F4">F4</a> fixed · <a class="ref" href="#F3">F3</a> dismissed by you · <a class="ref" href="#F5">F5</a> new · new messages in <a class="ref" href="#C2">C2</a> · <a href="#since">2 files changed</a></span></p><div class="counts"><a class="count" href="#g-block"><span class="pill block">Blocking</span><b>1</b></a><a class="count" href="#g-nonblock"><span class="pill nonblock">Non-blocking</span><b>0</b></a><a class="count" href="#g-question"><span class="pill question">Questions</span><b>1</b></a><a class="count" href="#g-fixed"><span class="pill met">Fixed</span><b>2</b></a><a class="count" href="#g-dismissed"><span class="pill other">Dismissed</span><b>1</b></a></div><details class="chks"><summary>Issue checks: 3 of 3 found in the issue, with the text that shows it</summary><div class="body"><div class="chk"><span class="pill met">Found</span><div><b>What should be built</b> <span class="src">FAC-301 · Description</span><blockquote>Staff should be able to cancel a booking they made from the My bookings page</blockquote></div></div><div class="chk"><span class="pill met">Found</span><div><b>Why it's wanted</b> <span class="src">FAC-301 · Description</span><blockquote>Rooms are often booked and then not used, so other staff can&#x27;t find a free room.</blockquote></div></div><div class="chk"><span class="pill met">Found</span><div><b>How success is measured</b> <span class="src">FAC-301 · Needs</span><blockquote>Staff can cancel a booking they made</blockquote></div></div></div></details><p class="trigger">This guide is an analysis to help you review. Its findings are judgment calls, each with its reason. You decide what to comment on, what to ask, and whether to approve. Suggested comments are a starting point to adapt.</p></section><section id="purpose"><h2><span class="n">3</span>What this PR is for</h2><p>Staff book rooms and then don&#x27;t use them, so others can&#x27;t find a free room. <span class="src">(FAC-301 · Description)</span> This PR is the back-end half: an endpoint that lets a staff member cancel their own booking and records when it happened; the button comes in <a target="_blank" rel="noopener" class="jira" href="https://jira.example.edu/browse/FAC-319">FAC-319</a>. <span class="src">(FAC-318 · Summary)</span></p></section><section id="coverage"><h2><span class="n">4</span>Criteria coverage</h2><p class="trigger">What this PR is held to, grouped by type, in issue order. Criteria another task delivers show as “Another task”.</p><div class="tablebox"><table class="grid"><thead><tr><th>ID</th><th>Criterion</th><th>Status</th><th>Code</th><th>Tests</th></tr></thead><tbody><tr class="gh"><th colspan="5">Other stated criteria</th></tr><tr id="cov-OC-1"><td><span class="ref">OC-1</span></td><td class="crit">Staff can cancel a booking they made</td><td><span class="pill met">Met</span></td><td><div class="refs"><a class="ref" href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java">BookingService:61-69</a></div></td><td><div class="refs"><a class="ref" href="#file-booking-service-src-test-java-edu-example-roombook-booking-bookingservicetest-java">cancel_<wbr>ownBooking_<wbr>marksCancelled</a></div></td></tr><tr id="cov-OC-2"><td><span class="ref">OC-2</span></td><td class="crit">Staff can&#x27;t cancel someone else&#x27;s booking</td><td><span class="pill met">Met</span></td><td><div class="refs"><a class="ref" href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java">BookingService:64-66</a></div></td><td><div class="refs"><a class="ref" href="#file-booking-service-src-test-java-edu-example-roombook-booking-bookingservicetest-java">cancel_<wbr>someoneElsesBooking_<wbr>isDenied</a></div></td></tr><tr id="cov-OC-3"><td><span class="ref">OC-3</span></td><td class="crit">A cancelled booking frees the room for that time slot</td><td><span class="pill question">Can&#x27;t tell</span></td><td><div class="refs"><a class="ref" href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java">BookingService:72</a></div></td><td><div class="refs"><a class="ref" href="#F2">F2</a> no test</div></td></tr><tr id="cov-OC-4"><td><span class="ref">OC-4</span></td><td class="crit">We record when a booking was cancelled</td><td><span class="pill met">Met</span></td><td><div class="refs"><a class="ref" href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java">BookingService:73</a><a class="ref" href="#file-booking-service-src-main-resources-db-migrations-014-add-booking-cancelled-at-sql">014_<wbr>add_<wbr>booking_<wbr>cancelled_<wbr>at:1</a></div></td><td><div class="refs"><a class="ref" href="#file-booking-service-src-test-java-edu-example-roombook-booking-bookingservicetest-java">cancel_<wbr>ownBooking_<wbr>marksCancelled</a></div></td></tr></tbody></table></div></section><section id="changes"><h2><span class="n">5</span>Changes</h2><p class="legend-text">Every hunk is shown in full. Generated and lock files start collapsed. Cards sit under the line they concern; anything spanning more lines sits at the top of the file.</p><div class="legend"><span class="pill block">Blocking</span><span class="pill nonblock">Non-blocking</span><span class="pill question">Question</span><span class="pill other">Comment</span><span class="ref">AC-1</span> traces to a criterion</div><div class="legend"><span class="pill since">Changed since your last review</span><span><span class="mark" aria-hidden="true"></span>marks a line changed since then</span></div><div class="sincebox" id="since"><strong>Changed since your last review</strong><span class="why"><code>a1b2c3d</code> → <code>9f8e7d6</code> · files not listed are unchanged since then</span><ul><li><a href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java">BookingService.java</a> · 4 lines changed · fixes <a class="ref" href="#F1">F1</a> <a class="ref" href="#F4">F4</a></li><li><a href="#file-booking-service-src-test-java-edu-example-roombook-booking-bookingservicetest-java">BookingServiceTest.java</a> · 9 lines changed</li></ul></div><div class="files"><article class="file" id="file-booking-service-src-main-java-edu-example-roombook-booking-bookingcontroller-java" data-c>
+    <div class="fileh"><button type="button" class="tgl ftgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="path">booking-service/src/main/java/edu/example/roombook/booking/BookingController.java</span></button><span class="stat"><span class="a">+6</span> <span class="d">−0</span></span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412/diff#booking-service/src/main/java/edu/example/roombook/booking/BookingController.java" class="trigger">Open in Bitbucket</a></div>
+    <div class="cb"><div class="explain"><p>Adds <code>DELETE /api/bookings/{id}</code>, returning 204. The id is validated as positive and the caller comes from the security context, so the service can check ownership.</p><div class="serves">Serves <a class="ref" href="#cov-OC-1">OC-1</a></div></div>
+    <div class="diffbox"><table class="diff"><tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="mk"></td><td>@@ -40,5 +40,11 @@</td></tr><tr class="ctx"><td class="ln">40</td><td class="ln new">40</td><td class="mk"> </td><td>    @GetMapping(&quot;/{id}&quot;)</td></tr><tr class="ctx"><td class="ln">41</td><td class="ln new">41</td><td class="mk"> </td><td>    public BookingDto get(@PathVariable long id) {</td></tr><tr class="ctx"><td class="ln">42</td><td class="ln new">42</td><td class="mk"> </td><td>        return bookingService.get(id);</td></tr><tr class="ctx"><td class="ln">43</td><td class="ln new">43</td><td class="mk"> </td><td>    }</td></tr><tr class="add"><td class="ln"></td><td class="ln new">44</td><td class="mk">+</td><td></td></tr><tr class="add"><td class="ln"></td><td class="ln new">45</td><td class="mk">+</td><td>    @DeleteMapping(&quot;/{id}&quot;)</td></tr><tr class="add"><td class="ln"></td><td class="ln new">46</td><td class="mk">+</td><td>    @ResponseStatus(HttpStatus.NO_CONTENT)</td></tr><tr class="add hasnote"><td class="ln"></td><td class="ln new">47</td><td class="mk">+</td><td>    public void cancel(@PathVariable @Positive long id, @AuthenticationPrincipal StaffUser user) {</td></tr><tr class="note"><td colspan="4"><div class="card block"><a class="ref" href="#F5">F5</a><span class="pill block">Blocking</span><span class="t">No 401 or 403 test for this endpoint.</span></div></td></tr><tr class="add"><td class="ln"></td><td class="ln new">48</td><td class="mk">+</td><td>        bookingService.cancel(id, user);</td></tr><tr class="add"><td class="ln"></td><td class="ln new">49</td><td class="mk">+</td><td>    }</td></tr><tr class="ctx"><td class="ln">44</td><td class="ln new">50</td><td class="mk"> </td><td>}</td></tr></table></div></div>
+  </article><article class="file" id="file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java" data-c>
+    <div class="fileh"><button type="button" class="tgl ftgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="path">booking-service/src/main/java/edu/example/roombook/booking/BookingService.java</span></button><span class="pill since">Changed since last review</span><span class="stat"><span class="a">+16</span> <span class="d">−0</span></span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412/diff#booking-service/src/main/java/edu/example/roombook/booking/BookingService.java" class="trigger">Open in Bitbucket</a></div>
+    <div class="cb"><div class="explain"><p><code>cancel</code> loads the booking, refuses anyone but its owner, then marks it cancelled with a timestamp. Since your last review the owner check was added and the log line no longer prints the whole booking.</p><div class="serves">Serves <a class="ref" href="#cov-OC-1">OC-1</a><a class="ref" href="#cov-OC-2">OC-2</a><a class="ref" href="#cov-OC-4">OC-4</a></div></div>
+    <div class="diffbox"><table class="diff"><tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="mk"></td><td>@@ -57,3 +57,19 @@</td></tr><tr class="ctx"><td class="ln">57</td><td class="ln new">57</td><td class="mk"> </td><td>        return toDto(booking);</td></tr><tr class="ctx"><td class="ln">58</td><td class="ln new">58</td><td class="mk"> </td><td>    }</td></tr><tr class="add"><td class="ln"></td><td class="ln new">59</td><td class="mk">+</td><td></td></tr><tr class="add"><td class="ln"></td><td class="ln new">60</td><td class="mk">+</td><td>    @Transactional</td></tr><tr class="add hasnote"><td class="ln"></td><td class="ln new">61</td><td class="mk">+</td><td>    public void cancel(long id, StaffUser user) {</td></tr><tr class="note"><td colspan="4"><div class="card question"><a class="ref" href="#F2">F2</a><span class="pill question">Question</span><span class="t">Cancels any booking, even one in progress or in the past.</span></div></td></tr><tr class="add"><td class="ln"></td><td class="ln new">62</td><td class="mk">+</td><td>        Booking booking = bookingRepository.findById(id)</td></tr><tr class="add"><td class="ln"></td><td class="ln new">63</td><td class="mk">+</td><td>            .orElseThrow(() -&gt; new BookingNotFoundException(id));</td></tr><tr class="add since hasnote"><td class="ln"></td><td class="ln new">64</td><td class="mk">+</td><td>        if (!booking.getOwnerId().equals(user.getId())) {</td></tr><tr class="note"><td colspan="4"><div class="card comment"><a class="ref" href="#C1">C1</a><span class="pill other">Comment</span><span class="t">Your task: owner check. Fixed.</span></div><div class="card trace"><a class="ref" href="#cov-OC-2">OC-2</a><span class="t">The owner check. Added since your last review.</span></div></td></tr><tr class="add since"><td class="ln"></td><td class="ln new">65</td><td class="mk">+</td><td>            throw new AccessDeniedException(&quot;Not your booking&quot;);</td></tr><tr class="add since"><td class="ln"></td><td class="ln new">66</td><td class="mk">+</td><td>        }</td></tr><tr class="add"><td class="ln"></td><td class="ln new">67</td><td class="mk">+</td><td>        doCancel(booking);</td></tr><tr class="add since"><td class="ln"></td><td class="ln new">68</td><td class="mk">+</td><td>        log.info(&quot;Cancelled booking {} for room {}&quot;, id, booking.getRoomId());</td></tr><tr class="add"><td class="ln"></td><td class="ln new">69</td><td class="mk">+</td><td>    }</td></tr><tr class="add"><td class="ln"></td><td class="ln new">70</td><td class="mk">+</td><td></td></tr><tr class="add"><td class="ln"></td><td class="ln new">71</td><td class="mk">+</td><td>    private void doCancel(Booking booking) {</td></tr><tr class="add"><td class="ln"></td><td class="ln new">72</td><td class="mk">+</td><td>        booking.setStatus(BookingStatus.CANCELLED);</td></tr><tr class="add hasnote"><td class="ln"></td><td class="ln new">73</td><td class="mk">+</td><td>        booking.setCancelledAt(Instant.now(clock));</td></tr><tr class="note"><td colspan="4"><div class="card trace"><a class="ref" href="#cov-OC-4">OC-4</a><span class="t">Sets the cancelled time from the injected clock, so tests can pin it.</span></div></td></tr><tr class="add"><td class="ln"></td><td class="ln new">74</td><td class="mk">+</td><td>    }</td></tr><tr class="ctx"><td class="ln">59</td><td class="ln new">75</td><td class="mk"> </td><td>}</td></tr></table></div></div>
+  </article><article class="file" id="file-booking-service-src-main-resources-db-migrations-014-add-booking-cancelled-at-sql" data-c>
+    <div class="fileh"><button type="button" class="tgl ftgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="path">booking-service/src/main/resources/db/migrations/014_add_booking_cancelled_at.sql</span></button><span class="stat"><span class="a">+1</span> <span class="d">−0</span></span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412/diff#booking-service/src/main/resources/db/migrations/014_add_booking_cancelled_at.sql" class="trigger">Open in Bitbucket</a></div>
+    <div class="cb"><div class="explain"><p>One DDL statement adding the nullable <code>cancelled_at</code> column. Follows the numbering and one-statement rules.</p><div class="serves">Serves <a class="ref" href="#cov-OC-4">OC-4</a></div></div>
+    <div class="diffbox"><table class="diff"><tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="mk"></td><td>@@ -0,0 +1,1 @@</td></tr><tr class="add"><td class="ln"></td><td class="ln new">1</td><td class="mk">+</td><td>ALTER TABLE booking ADD (cancelled_at TIMESTAMP WITH TIME ZONE);</td></tr></table></div></div>
+  </article><article class="file" id="file-booking-service-src-main-resources-static-openapi-json" data-c data-start-closed>
+    <div class="fileh"><button type="button" class="tgl ftgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="path">booking-service/src/main/resources/static/openapi.json</span></button><span class="pill other">Generated</span><span class="stat"><span class="a">+2</span> <span class="d">−0</span></span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412/diff#booking-service/src/main/resources/static/openapi.json" class="trigger">Open in Bitbucket</a></div>
+    <div class="cb"><div class="explain"><p>Regenerated by springdoc from the controller; review the controller instead.</p></div>
+    <div class="diffbox"><table class="diff"><tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="mk"></td><td>@@ -210,3 +210,5 @@</td></tr><tr class="ctx"><td class="ln">210</td><td class="ln new">210</td><td class="mk"> </td><td>    &quot;/api/bookings/{id}&quot;: {</td></tr><tr class="ctx"><td class="ln">211</td><td class="ln new">211</td><td class="mk"> </td><td>      &quot;get&quot;: { &quot;operationId&quot;: &quot;get&quot;, &quot;tags&quot;: [&quot;booking-controller&quot;] },</td></tr><tr class="add"><td class="ln"></td><td class="ln new">212</td><td class="mk">+</td><td>      &quot;delete&quot;: { &quot;operationId&quot;: &quot;cancel&quot;, &quot;tags&quot;: [&quot;booking-controller&quot;],</td></tr><tr class="add"><td class="ln"></td><td class="ln new">213</td><td class="mk">+</td><td>        &quot;responses&quot;: { &quot;204&quot;: { &quot;description&quot;: &quot;No Content&quot; } } },</td></tr><tr class="ctx"><td class="ln">212</td><td class="ln new">214</td><td class="mk"> </td><td>    }</td></tr></table></div></div>
+  </article></div></section><section id="tests"><h2><span class="n">6</span>Tests</h2><div class="files"><article class="file" id="file-booking-service-src-test-java-edu-example-roombook-booking-bookingservicetest-java" data-c>
+    <div class="fileh"><button type="button" class="tgl ftgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="path">booking-service/src/test/java/edu/example/roombook/booking/BookingServiceTest.java</span></button><span class="pill since">Changed since last review</span><span class="stat"><span class="a">+20</span> <span class="d">−0</span></span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412/diff#booking-service/src/test/java/edu/example/roombook/booking/BookingServiceTest.java" class="trigger">Open in Bitbucket</a></div>
+    <div class="cb"><div class="explain"><p>Two unit tests on the service: the owner can cancel, and someone else is denied. There are no controller tests for the new endpoint (see <a class="ref" href="#F5">F5</a>).</p><div class="serves">Serves <a class="ref" href="#cov-OC-1">OC-1</a><a class="ref" href="#cov-OC-2">OC-2</a></div></div>
+    <div class="diffbox"><table class="diff"><tr class="hunk"><td class="ln"></td><td class="ln"></td><td class="mk"></td><td>@@ -86,3 +86,23 @@</td></tr><tr class="ctx"><td class="ln">86</td><td class="ln new">86</td><td class="mk"> </td><td>        assertThat(result.getRoomId()).isEqualTo(ROOM_12);</td></tr><tr class="ctx"><td class="ln">87</td><td class="ln new">87</td><td class="mk"> </td><td>    }</td></tr><tr class="add"><td class="ln"></td><td class="ln new">88</td><td class="mk">+</td><td></td></tr><tr class="add"><td class="ln"></td><td class="ln new">89</td><td class="mk">+</td><td>    @Test</td></tr><tr class="add hasnote"><td class="ln"></td><td class="ln new">90</td><td class="mk">+</td><td>    void cancel_ownBooking_marksCancelled() {</td></tr><tr class="note"><td colspan="4"><div class="card trace"><a class="ref" href="#cov-OC-1">OC-1</a><span class="t">Owner cancels: status and time are both asserted.</span></div></td></tr><tr class="add"><td class="ln"></td><td class="ln new">91</td><td class="mk">+</td><td>        Booking booking = aBooking().ownedBy(ALICE).build();</td></tr><tr class="add"><td class="ln"></td><td class="ln new">92</td><td class="mk">+</td><td>        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));</td></tr><tr class="add"><td class="ln"></td><td class="ln new">93</td><td class="mk">+</td><td></td></tr><tr class="add"><td class="ln"></td><td class="ln new">94</td><td class="mk">+</td><td>        bookingService.cancel(7L, ALICE);</td></tr><tr class="add"><td class="ln"></td><td class="ln new">95</td><td class="mk">+</td><td></td></tr><tr class="add"><td class="ln"></td><td class="ln new">96</td><td class="mk">+</td><td>        assertThat(booking.getStatus()).isEqualTo(BookingStatus.CANCELLED);</td></tr><tr class="add"><td class="ln"></td><td class="ln new">97</td><td class="mk">+</td><td>        assertThat(booking.getCancelledAt()).isEqualTo(NOW);</td></tr><tr class="add"><td class="ln"></td><td class="ln new">98</td><td class="mk">+</td><td>    }</td></tr><tr class="add since"><td class="ln"></td><td class="ln new">99</td><td class="mk">+</td><td></td></tr><tr class="add since"><td class="ln"></td><td class="ln new">100</td><td class="mk">+</td><td>    @Test</td></tr><tr class="add since hasnote"><td class="ln"></td><td class="ln new">101</td><td class="mk">+</td><td>    void cancel_someoneElsesBooking_isDenied() {</td></tr><tr class="note"><td colspan="4"><div class="card trace"><a class="ref" href="#cov-OC-2">OC-2</a><span class="t">Someone else&#x27;s booking: access denied.</span></div></td></tr><tr class="add since"><td class="ln"></td><td class="ln new">102</td><td class="mk">+</td><td>        Booking booking = aBooking().ownedBy(BOB).build();</td></tr><tr class="add since"><td class="ln"></td><td class="ln new">103</td><td class="mk">+</td><td>        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));</td></tr><tr class="add since"><td class="ln"></td><td class="ln new">104</td><td class="mk">+</td><td></td></tr><tr class="add since"><td class="ln"></td><td class="ln new">105</td><td class="mk">+</td><td>        assertThatThrownBy(() -&gt; bookingService.cancel(7L, ALICE))</td></tr><tr class="add since"><td class="ln"></td><td class="ln new">106</td><td class="mk">+</td><td>            .isInstanceOf(AccessDeniedException.class);</td></tr><tr class="add since"><td class="ln"></td><td class="ln new">107</td><td class="mk">+</td><td>    }</td></tr><tr class="ctx"><td class="ln">88</td><td class="ln new">108</td><td class="mk"> </td><td>}</td></tr></table></div></div>
+  </article></div></section><section id="findings"><h2><span class="n">7</span>Findings</h2><div class="group" id="g-block" data-c><h3 class="ghead"><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="pill block">Blocking</span><span class="gcount">1</span><span class="hint">collapsed</span></button></h3><div class="cb"><article class="finding block" id="F5" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">F5</span><span>The new endpoint has no controller tests for signed-out or wrong-permission callers</span></button></h4><span class="acts"><button type="button" class="dismiss" data-cmd="dismiss F5 on FAC-roombook-412: " title="Copies a line to paste to Claude with your reason">Dismiss</button><span class="pill block">Blocking</span></span></div><div class="cb"><div class="trigger">Trigger: <a class="ref" href="#rule-missing-tests">Missing tests</a> · <a href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingcontroller-java">BookingController.java:47</a></div><p>The service tests cover ownership, but nothing calls <code>DELETE /api/bookings/{id}</code> through the web layer. A signed-out caller (401) or a user without the staff role (403) is untested, and a security config change could open the endpoint without any test failing. <code>BookingControllerTest</code> already has this pattern for <code>get</code>.</p><div class="suggest"><div class="label">Suggested comment</div><p>Could you add controller tests for the new DELETE endpoint covering a signed-out caller (401) and a non-staff user (403)? BookingControllerTest has the same pattern for get. Without them, a security config change could open this endpoint and no test would catch it.</p><div class="where">Post on <a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412/diff#booking-service/src/main/java/edu/example/roombook/booking/BookingController.java">BookingController.java</a> line 47 in Bitbucket's Diff tab.</div></div></div></article></div></div><div class="group" id="g-question" data-c><h3 class="ghead"><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="pill question">Questions</span><span class="gcount">1</span><span class="hint">collapsed</span></button></h3><div class="cb"><article class="finding question" id="F2" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">F2</span><span>What should happen when the booking has already started?</span></button></h4><span class="acts"><button type="button" class="dismiss" data-cmd="dismiss F2 on FAC-roombook-412: " title="Copies a line to paste to Claude with your reason">Dismiss</button><span class="pill other">Raise in person</span><span class="pill question">Question</span></span></div><div class="cb"><div class="trigger">Trigger: <a class="ref" href="#cov-OC-3">OC-3</a> can&#x27;t tell from the code · <a class="ref" href="#rule-core-functionality">Core functionality</a> · <a href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java">BookingService.java:61</a></div><p><code>cancel</code> doesn&#x27;t look at the booking&#x27;s time. A booking that&#x27;s already over can be cancelled, which rewrites history in the usage reports, and one in progress frees a room someone is sitting in. The issue doesn&#x27;t say which is wanted, and it touches reporting, so it&#x27;s bigger than a comment thread.</p><div class="talk"><div class="label">Raise this in person</div><ul><li>Should a booking that&#x27;s already over be cancellable at all, given the usage reports?</li><li>For a booking in progress: free the rest of the slot, or refuse?</li><li>Whatever is decided belongs in <a target="_blank" rel="noopener" class="jira" href="https://jira.example.edu/browse/FAC-301">FAC-301</a>, so the button in <a target="_blank" rel="noopener" class="jira" href="https://jira.example.edu/browse/FAC-319">FAC-319</a> matches.</li></ul></div><div class="suggest"><div class="label">PR note so other reviewers know</div><p>I&#x27;m talking with Dana directly about cancelling bookings that have already started; noting it here so nobody else needs to raise it.</p><div class="where">Post as a PR-level comment (the Overview tab's comment box).</div></div></div></article></div></div><div class="group" id="g-fixed" data-c data-start-closed><h3 class="ghead"><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="pill met">Fixed</span><span class="gcount">2</span><span class="hint">collapsed</span></button></h3><div class="cb"><article class="finding fixed" id="F1" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">F1</span><span>The cancel log line printed the whole booking, including the owner&#x27;s email</span></button></h4><span class="acts"><span class="pill met">Fixed in run 2</span></span></div><div class="cb"><div class="trigger">Was blocking · <a class="ref" href="#rule-ALL-4">ALL-4</a></div><p class="why-fixed"><b>Why it's fixed:</b> The log line now prints only the booking and room ids (<code>BookingService.java:68</code>).</p></div></article><article class="finding fixed" id="F4" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">F4</span><span>Anyone who knows a booking&#x27;s id can cancel it</span></button></h4><span class="acts"><span class="pill met">Fixed in run 2</span></span></div><div class="cb"><div class="trigger">Was blocking · <a class="ref" href="#rule-SB-2">SB-2</a></div><p class="why-fixed"><b>Why it's fixed:</b> <code>cancel</code> now compares the booking&#x27;s owner with the caller and throws <code>AccessDeniedException</code> (<code>BookingService.java:64-66</code>); <code>cancel_someoneElsesBooking_isDenied</code> covers it.</p></div></article></div></div><div class="group" id="g-dismissed" data-c data-start-closed><h3 class="ghead"><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="pill other">Dismissed</span><span class="gcount">1</span><span class="hint">collapsed</span></button></h3><div class="cb"><article class="finding fixed" id="F3" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">F3</span><span><code>doCancel</code> is a vague name</span></button></h4><span class="acts"><button type="button" class="dismiss" data-cmd="undo dismiss F3 on FAC-roombook-412" title="Copies a line to paste to Claude">Undo</button><span class="pill other">Dismissed</span></span></div><div class="cb"><div class="trigger">Was non-blocking · <a class="ref" href="#rule-ALL-6">ALL-6</a> · dismissed by you on 2026-11-21</div><p><b>Your reason:</b> matches the existing doCreate and doUpdate helpers in this service</p><p class="trigger">Not raised again unless this code changes. Doesn't count toward the summary or the index page.</p></div></article></div></div></section><section id="comments"><h2><span class="n">8</span>Existing comments</h2><p class="trigger">All 2 comment threads on the PR, open or resolved, traced to what they concern. Each opens with where it landed; long threads show the first comment and the latest reply.</p><article class="thread" id="C1" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">C1</span><span class="who"><b>Sam Rivera</b></span></button><span class="who">Task on <a href="#file-booking-service-src-main-java-edu-example-roombook-booking-bookingservice-java">BookingService.java:64</a> · 1 reply</span></h4><span class="acts"><span class="pill met">Resolved · fixed</span></span></div><div class="cb"><div class="landed"><span class="label">Where it landed</span><p>You asked for an owner check; Dana added it with a test in 9f8e7d6 (lines 64-66). Confirmed in the code.</p></div><div class="msgs"><div class="msg"><div class="by"><span class="av" aria-hidden="true">SR</span><b>Sam Rivera</b><span>Nov 22, 21:13</span></div><div class="text"><p>Does this check that the booking belongs to the caller? As written, anyone who knows the id can cancel it.</p></div></div><div class="msg"><div class="by"><span class="av" aria-hidden="true">DW</span><b>Dana Whitfield</b><span>Nov 23, 21:13</span></div><div class="text"><p>Good catch, added the owner check and a test in 9f8e7d6.</p></div></div></div></div></article><article class="thread" id="C2" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">C2</span><span class="who"><b>Marcus Ortiz</b></span></button><span class="who">on the PR · 1 reply</span></h4><span class="acts"><span class="pill since">New since your last review</span><span class="pill met">Open · answered since your last review</span></span></div><div class="cb"><div class="landed"><span class="label">Where it landed</span><p>Marcus asked for how-to-test steps. Dana added them to the description and replied; the thread is still open, waiting on Marcus to resolve it.</p><p class="you"><b>For you:</b> Nothing to do; this is Marcus&#x27;s thread.</p></div><div class="msgs"><div class="msg"><div class="by"><span class="av" aria-hidden="true">MO</span><b>Marcus Ortiz</b><span>Nov 22, 22:13</span></div><div class="text"><p>Can you add how-to-test steps to the description?</p></div></div><div class="msg"><div class="by"><span class="av" aria-hidden="true">DW</span><b>Dana Whitfield</b><span>Nov 26, 21:13</span></div><div class="text"><p>Added, see the description.</p></div></div></div></div></article></section><section id="rules"><h2><span class="n">9</span>Rules and categories cited</h2><p class="trigger">Every rule or review category this guide cites, with why it exists and what to do instead. Each tag links here; “Cited by” links back.</p><div class="sevkey"><div><span class="label">Adopted · always</span>Broken means blocking.</div><div><span class="label">Adopted · justify</span>Broken with no reason in the PR means blocking; with a reason, non-blocking and the reason is quoted.</div><div><span class="label">Draft</span>Broken means non-blocking, labeled “draft rule”.</div><div><span class="label">Judgment</span>A review category plus concrete evidence. Blocking categories block; without evidence it's a question.</div></div><div class="rules"><article class="rule" id="rule-ALL-4"><div class="rh"><span class="ref">ALL-4</span><span class="pill block">Adopted · always</span><span class="src">all-layers · IT application and API security standards</span></div><p class="rt">Logs carry no personal or sensitive data, and never whole request or response bodies</p><dl class="wi"><dt>Why</dt><dd>logs are widely readable and kept long; bodies carry PII.</dd><dt>Instead</dt><dd>log the minimum needed to troubleshoot; mask or redact identifying fields, and never combine fields that rebuild full PII.</dd></dl><div class="by2">Cited by <a class="ref" href="#F1">F1</a></div></article><article class="rule" id="rule-ALL-6"><div class="rh"><span class="ref">ALL-6</span><span class="pill nonblock">Adopted · justify</span><span class="src">all-layers · team PR expectations (naming)</span></div><p class="rt">Prefer longer, more specific names</p><dl class="wi"><dt>Why</dt><dd>specific names are easier to understand later.</dd></dl><div class="by2">Cited by <a class="ref" href="#F3">F3</a></div></article><article class="rule" id="rule-SB-2"><div class="rh"><span class="ref">SB-2</span><span class="pill block">Adopted · always</span><span class="src">spring-boot · IT application and API security standards</span></div><p class="rt">An endpoint handling personal data checks that the caller may act on that specific data, not only that they&#x27;re logged in</p><dl class="wi"><dt>Why</dt><dd>authentication alone lets any user read or change anyone&#x27;s data.</dd></dl><div class="by2">Cited by <a class="ref" href="#F4">F4</a></div></article><article class="rule" id="rule-core-functionality"><div class="rh"><span class="ref">Core functionality</span><span class="pill block">Blocking category</span><span class="src">team PR expectations</span></div><p class="rt">The code doesn&#x27;t do what the PR description or the acceptance criteria say it should.</p><div class="by2">Cited by <a class="ref" href="#F2">F2</a></div></article><article class="rule" id="rule-missing-tests"><div class="rh"><span class="ref">Missing tests</span><span class="pill block">Blocking category</span><span class="src">team PR expectations</span></div><p class="rt">A change with testable behavior and no test. Rare exceptions: client styling or configuration.</p><div class="by2">Cited by <a class="ref" href="#F5">F5</a></div></article></div></section><section id="hygiene"><h2><span class="n">10</span>PR hygiene</h2><div class="hyg"><div><span class="pill met">OK</span>Title names the technical task: <code>FAC-318</code>.</div><div><span class="pill met">OK</span>Description says what changed, why, and how to test.</div></div></section><section id="candidates"><h2><span class="n">11</span>Candidates</h2><details class="cands"><summary>1 candidate for the ruleset's maintainer (not findings; don't comment on these)</summary><div class="body"><div class="card trace"><span class="ref">rule:spring-boot:delete-returns-204</span><span class="t">DELETE endpoints return 204 with no body. This PR does it; the team has no rule yet.</span></div></div></details></section><section id="history"><h2><span class="n">12</span>Run history</h2><p class="trigger">One line per run, newest first, from history.json in the PR folder.</p><div class="tablebox"><table class="grid"><thead><tr><th>Run</th><th>Date</th><th>Commit</th><th>Result</th><th>What changed</th></tr></thead><tbody><tr><td>2</td><td>this run (not finished)</td><td><code>9f8e7d6</code></td><td>1 blocking · 0 non-blocking · 1 questions</td><td>Re-reviewed new commits. Opened <a class="ref" href="#F5">F5</a>. Fixed <a class="ref" href="#F1">F1</a> <a class="ref" href="#F4">F4</a>. Dismissed <a class="ref" href="#F3">F3</a>. New messages in <a class="ref" href="#C2">C2</a>.</td></tr><tr><td></td><td>2026-11-21</td><td></td><td></td><td>You dismissed <a class="ref" href="#F3">F3</a>: matches the existing doCreate and doUpdate helpers in this service.</td></tr><tr><td>1</td><td>2026-11-20</td><td><code>a1b2c3d</code></td><td>2 blocking · 1 non-blocking · 1 questions</td><td>First review. Opened <a class="ref" href="#F1">F1</a> <a class="ref" href="#F2">F2</a> <a class="ref" href="#F3">F3</a> <a class="ref" href="#F4">F4</a>. New messages in <a class="ref" href="#C1">C1</a> <a class="ref" href="#C2">C2</a>.</td></tr></tbody></table></div></section>
+</div>
+<script>/* Guide behaviors: collapsing, link reveal, rule hover text, copy buttons, long comments. Extracted from guide-mockup.html v6. */
+/* Sections: wrap everything after the heading so the heading can collapse it. */
+document.querySelectorAll(".wrap > section[id]").forEach(sec=>{
+  const h=sec.querySelector(":scope > h2"); if(!h) return;
+  const body=document.createElement("div"); body.className="cb sbody";
+  while(h.nextSibling) body.appendChild(h.nextSibling);
+  sec.appendChild(body); sec.dataset.c="";
+  const btn=document.createElement("button"); btn.type="button"; btn.className="tgl"; btn.setAttribute("aria-expanded","true");
+  btn.innerHTML='<span class="chev" aria-hidden="true"></span>'+h.innerHTML+'<span class="hint">collapsed</span>';
+  h.innerHTML=""; h.appendChild(btn);
+});
+
+/* Collapsing: everything starts open except generated and lock files; what you collapse is remembered per PR and commit, so a new commit opens everything again. */
+const KEY="pr-review:v2:"+document.body.dataset.stateKey;
+let state={};
+try{state=JSON.parse(localStorage.getItem(KEY)||"{}")||{}}catch(e){}
+const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}};
+const parts=new Map();
+function setOpen(el,open,save=true){
+  const p=parts.get(el); if(!p) return;
+  p.body.hidden=!open; p.btn.setAttribute("aria-expanded",String(open)); el.classList.toggle("collapsed",!open);
+  if(save){state[el.id]=open; persist();}
+}
+document.querySelectorAll("[data-c]").forEach(el=>{
+  const body=el.querySelector(":scope > .cb"), btn=el.querySelector(".tgl"); if(!body||!btn) return;
+  body.id=el.id+"-body"; btn.setAttribute("aria-controls",body.id);
+  parts.set(el,{btn,body});
+  btn.addEventListener("click",e=>{ if(e.target.closest("a")) return; setOpen(el,btn.getAttribute("aria-expanded")==="false"); });
+  if(!(el.id in state ? state[el.id] : !("startClosed" in el.dataset))) setOpen(el,false,false);
+});
+/* Any link to something collapsed, or inside something collapsed, opens it first so the jump lands on visible content. */
+function reveal(t){ while(t){ if(parts.has(t)&&t.classList.contains("collapsed")) setOpen(t,true); t=t.parentElement; } }
+document.addEventListener("click",e=>{
+  const a=e.target.closest('a[href^="#"]'); if(!a||a.getAttribute("href").length<2) return;
+  const t=document.getElementById(a.getAttribute("href").slice(1)); if(!t) return;
+  reveal(t);
+  if(t.hidden) t.hidden=false;
+},true);
+document.querySelectorAll("[data-all]").forEach(b=>b.addEventListener("click",()=>{
+  const open=b.dataset.all==="open"; parts.forEach((_,el)=>setOpen(el,open));
+}));
+
+/* Rule tags show the rule's text on hover; the rules section has the full entry. */
+document.querySelectorAll('a.ref[href^="#rule-"]').forEach(a=>{
+  const r=document.querySelector(a.getAttribute("href")+" .rt"); if(r) a.title=r.textContent;
+});
+
+/* Copy icon on each suggested comment. */
+const ICON_COPY='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1" fill="none"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" fill="none"/></svg>';
+const ICON_DONE='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" fill="none"/></svg>';
+document.querySelectorAll(".suggest").forEach(s=>{
+  const b=document.createElement("button"); b.type="button"; b.className="copy"; b.innerHTML=ICON_COPY;
+  b.setAttribute("aria-label","Copy suggested comment"); b.title="Copy";
+  b.addEventListener("click",()=>{
+    const t=s.querySelector("p").textContent;
+    (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>{
+      b.innerHTML=ICON_DONE; b.classList.add("done"); b.title="Copied";
+      setTimeout(()=>{b.innerHTML=ICON_COPY; b.classList.remove("done"); b.title="Copy";},1500);
+    }).catch(()=>{b.title="Couldn't copy; select the text instead"});
+  });
+  s.appendChild(b);
+});
+
+/* Long comments clamp to a few lines; long threads hide the middle replies. */
+document.querySelectorAll(".msg .more").forEach(b=>b.addEventListener("click",()=>{
+  const t=b.previousElementSibling, open=t.classList.toggle("clamp")===false;
+  b.textContent=open?"Show less":"Show the full comment";
+}));
+document.querySelectorAll(".earlier").forEach(b=>b.addEventListener("click",()=>{
+  let n=b.nextElementSibling; while(n&&n.classList.contains("earlier-msg")){ n.hidden=false; n=n.nextElementSibling; }
+  b.remove();
+}));
+
+/* Dismiss and Undo copy a sentence to paste to Claude; review_dismiss writes the file. */
+document.querySelectorAll(".dismiss").forEach(b=>b.addEventListener("click",e=>{
+  e.stopPropagation();
+  const cmd=b.dataset.cmd, undo=cmd.startsWith("undo"), t=document.createElement("div");
+  t.className="toast"; t.setAttribute("role","status");
+  const show=(text,ms)=>{t.textContent=text; document.body.appendChild(t); setTimeout(()=>t.remove(),ms);};
+  (navigator.clipboard?navigator.clipboard.writeText(cmd):Promise.reject()).then(()=>
+    show(undo?"Copied. Paste it to Claude to bring the finding back.":"Copied “"+cmd.trim()+"”. Paste it to Claude and add your reason.",3200)
+  ).catch(()=>show("Tell Claude: "+cmd+(undo?"":"{your reason}"),6000));
+}));
+</script>
+</body></html>

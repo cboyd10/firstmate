@@ -1,0 +1,32 @@
+{
+  "contract": 1,
+  "loop": "review-loop",
+  "name": "review-bitbucket-pr",
+  "tracker": "Bitbucket",
+  "slots": {
+    "url":     {"value": {"pattern": "(?P<host>https?://[^/]+)/projects/(?P<project>[^/]+)/repos/(?P<repo>[^/]+)/pull-requests/(?P<id>\\d+)",
+                          "example": "https://bitbucket.example.com/projects/FAC/repos/roombook/pull-requests/412",
+                          "folder": "{project}-{repo}-{id}"}},
+    "root":    {"value": "pr-reviews"},
+    "setup":   {"file": "README.md#Setup (once)"},
+    "inbox":   {"run": "bitbucket_open_prs --inbox"},
+    "fetch":   {"run": "bitbucket_pr_fetch {url}"},
+    "gone":    {"run": "bitbucket_pr_fetch --gone {url}"},
+    "skip":    {"value": {"draft": true, "bots": "bot-authors.txt", "no_issue": "skip"}},
+    "scope":   {"file": "~/.agents/skills/jira-formats/REVIEW-SCOPE.md",
+                "value": {"module": "~/.agents/skills/jira-formats/scripts/jira_review_scope.py",
+                          "rulesets": ["shared-ruleset", "team-ruleset"]}},
+    "facts":   {"value": {"module": "scripts/bitbucket_review_facts.py"}},
+    "hygiene": {"file": "SKILL.md#Hygiene"},
+    "wording": {"value": {"tracker": "Bitbucket",
+                          "file_url": "{pr_url}/diff#{file}",
+                          "issue_url": "{FIRSTMATE_JIRA_BASE_URL}/browse/{key}",
+                          "issue_key": "[A-Z][A-Z0-9]+-\\d+",
+                          "issue_class": "jira",
+                          "diff_tab": "in Bitbucket's Diff tab",
+                          "pr_comment": "the Overview tab's comment box",
+                          "open_in": "Open in Bitbucket",
+                          "truncated": "truncated by Bitbucket",
+                          "index_title": "PR reviews"}}
+  }
+}

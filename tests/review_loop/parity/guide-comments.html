@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>roombook #412 review</title>
+<style>/* Layout: one reading column; summary before detail; diffs scroll in their own boxes; a sticky section bar. */
+:root{
+  --ground:#f5f7f8; --surface:#ffffff; --sunk:#eef1f3; --ink:#1b2328; --muted:#5b6870; --line:#d9dfe3;
+  --accent:#1f6f78;
+  --block:#b42318; --block-bg:#fdecea; --nonblock:#9a6700; --nonblock-bg:#fff4d6;
+  --question:#1d5fb8; --question-bg:#e8f0fc; --met:#1e7a46; --met-bg:#e5f4ea; --other:#5b6870; --other-bg:#eceff1;
+  --add-bg:#e9f6ee; --del-bg:#fcebea; --add-mark:#1e7a46; --del-mark:#b42318;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  color-scheme:dark;
+  --ground:#12171a; --surface:#192024; --sunk:#141a1d; --ink:#e3e9ec; --muted:#9aa8b0; --line:#2c363c;
+  --accent:#5fb7c0;
+  --block:#ff8a80; --block-bg:#3a1d1b; --nonblock:#f0c060; --nonblock-bg:#33290f; --question:#8db8f5; --question-bg:#16263d;
+  --met:#7fd3a0; --met-bg:#15301f; --other:#9aa8b0; --other-bg:#232c31;
+  --add-bg:#15291d; --del-bg:#2e1818; --add-mark:#7fd3a0; --del-mark:#ff8a80;
+}}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ground:#12171a; --surface:#192024; --sunk:#141a1d; --ink:#e3e9ec; --muted:#9aa8b0; --line:#2c363c;
+  --accent:#5fb7c0;
+  --block:#ff8a80; --block-bg:#3a1d1b; --nonblock:#f0c060; --nonblock-bg:#33290f; --question:#8db8f5; --question-bg:#16263d;
+  --met:#7fd3a0; --met-bg:#15301f; --other:#9aa8b0; --other-bg:#232c31;
+  --add-bg:#15291d; --del-bg:#2e1818; --add-mark:#7fd3a0; --del-mark:#ff8a80;
+}
+*{box-sizing:border-box}
+body{background:var(--ground);color:var(--ink);font:15px/1.55 var(--sans);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:0 64px}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--surface)}
+.wrap{max-width:1080px;margin:0 auto;display:grid;gap:40px}
+a{color:var(--accent)}
+h1,h2,h3{text-wrap:balance;margin:0;line-height:1.25}
+h1{font-size:26px;font-weight:600}
+h2{font-size:19px;font-weight:600;display:flex;gap:10px;align-items:baseline}
+h2 .n{font:500 13px var(--mono);color:var(--muted)}
+h3{font-size:15px;font-weight:600}
+p{margin:0;max-width:68ch}
+code,.mono{font-family:var(--mono);font-size:.88em}
+.label{font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+section{display:grid;gap:14px;scroll-margin-top:64px}
+
+nav.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--surface);border-bottom:1px solid var(--line);margin-inline:calc(-1 * max(16px,env(safe-area-inset-left,0px)));padding:8px max(16px,env(safe-area-inset-left,0px));overflow-x:auto}
+nav.bar ul{list-style:none;margin:0 auto;padding:0;display:flex;gap:4px;max-width:1080px;white-space:nowrap}
+nav.bar a{display:block;padding:4px 10px;border-radius:5px;color:var(--muted);text-decoration:none;font-size:13px}
+nav.bar a:hover,nav.bar a:focus-visible{background:var(--sunk);color:var(--ink);outline:none}
+
+header.head{display:grid;gap:10px;padding-top:20px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 22px;color:var(--muted);font-size:13.5px}
+.meta b{color:var(--ink);font-weight:500}
+
+.status{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;align-items:start;background:var(--block-bg);border:1px solid color-mix(in srgb,var(--block) 35%,transparent);border-radius:8px;padding:14px 16px}
+.status .ico{width:12px;height:12px;border-radius:50%;background:var(--block);margin-top:6px}
+.status strong{font-size:16px}
+.status ul{margin:4px 0 0;padding-left:18px;grid-column:2}
+.counts{display:flex;flex-wrap:wrap;gap:10px}
+.count{display:flex;gap:8px;align-items:baseline;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 12px;font-variant-numeric:tabular-nums}
+.count b{font-size:18px}
+
+.pill{display:inline-flex;align-items:center;gap:5px;font:600 11.5px var(--sans);letter-spacing:.03em;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.pill.block{color:var(--block);background:var(--block-bg)}
+.pill.nonblock{color:var(--nonblock);background:var(--nonblock-bg)}
+.pill.question{color:var(--question);background:var(--question-bg)}
+.pill.met{color:var(--met);background:var(--met-bg)}
+.pill.other{color:var(--other);background:var(--other-bg)}
+.ref{font:500 12px var(--mono);padding:1px 6px;border-radius:4px;background:var(--sunk);border:1px solid var(--line);color:var(--ink);text-decoration:none;white-space:nowrap}
+a.ref:hover{border-color:var(--accent)}
+
+.tablebox{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+table.grid{border-collapse:collapse;width:100%;font-size:14px}
+table.grid th{text-align:left;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--sunk)}
+table.grid td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+table.grid tr:last-child td{border-bottom:0}
+table.grid td.crit{min-width:300px}
+.refs{display:flex;flex-wrap:wrap;gap:4px}
+
+.finding{background:var(--surface);border:1px solid var(--line);border-radius:8px;display:grid;gap:10px;padding:14px 16px;scroll-margin-top:64px}
+.finding.block{border-left:4px solid var(--block)}
+.finding.nonblock{border-left:4px solid var(--nonblock)}
+.finding.question{border-left:4px solid var(--question)}
+.finding.fixed{opacity:.7;border-left:4px solid var(--met)}
+.fhead{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fhead h3{flex:1 1 280px}
+.trigger{font-size:13.5px;color:var(--muted)}
+.trigger b{color:var(--ink);font-weight:500}
+.suggest{background:var(--sunk);border-radius:6px;padding:10px 12px;display:grid;gap:6px}
+.suggest p{font-size:14px}
+.group{display:grid;gap:10px}
+
+.file{border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden;scroll-margin-top:64px}
+.fileh{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:10px 14px;background:var(--sunk);border-bottom:1px solid var(--line)}
+.fileh .path{font:500 13.5px var(--mono);flex:1 1 300px;word-break:break-all}
+.fileh .stat{font:12.5px var(--mono);color:var(--muted)}
+.fileh .stat .a{color:var(--add-mark)} .fileh .stat .d{color:var(--del-mark)}
+.explain{padding:12px 14px;display:grid;gap:8px;border-bottom:1px solid var(--line)}
+.explain .serves{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.diffbox{overflow-x:auto}
+table.diff{border-collapse:collapse;width:100%;font:13px/1.6 var(--mono);font-variant-numeric:tabular-nums}
+table.diff td{padding:0 10px;white-space:pre;vertical-align:top}
+table.diff td.ln{color:var(--muted);text-align:right;width:1%;user-select:none;padding:0 6px;opacity:.8}
+table.diff td.mk{width:1%;padding:0 4px;user-select:none}
+tr.add td{background:var(--add-bg)} tr.add td.mk{color:var(--add-mark)}
+tr.del td{background:var(--del-bg)} tr.del td.mk{color:var(--del-mark)}
+tr.hunk td{background:var(--sunk);color:var(--muted);padding-block:3px}
+tr.hasnote td.ln.new{box-shadow:inset -3px 0 0 var(--accent)}
+tr.note td{padding:6px 10px 8px 72px;white-space:normal;font-family:var(--sans);background:var(--surface)}
+.card{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13.5px;line-height:1.45;max-width:760px;background:var(--surface)}
+.card + .card{margin-top:6px}
+.card.block{border-left:3px solid var(--block)} .card.nonblock{border-left:3px solid var(--nonblock)}
+.card.question{border-left:3px solid var(--question)} .card.trace{border-left:3px solid var(--accent)}
+.card.comment{border-left:3px solid var(--muted)}
+.card span.t{flex:1 1 260px}
+.filenotes{padding:10px 14px;display:grid;gap:6px;border-bottom:1px solid var(--line);background:var(--surface)}
+.filenotes.bottom{border-bottom:0;border-top:1px solid var(--line)}
+.filenotes .label{margin-bottom:2px}
+.files{display:grid;gap:18px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--muted);align-items:center}
+
+.thread{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:grid;gap:8px}
+.thread .who{font-size:13px;color:var(--muted)}
+.thread blockquote{margin:0;padding-left:12px;border-left:2px solid var(--line);font-size:14px}
+.thread .analysis{font-size:14px}
+
+.hyg{display:grid;gap:8px}
+.hyg div{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+
+details.cands{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+details.cands summary{cursor:pointer;padding:12px 14px;font-weight:600}
+details.cands summary:focus-visible{outline:2px solid var(--accent)}
+details.cands .body{padding:0 14px 14px;display:grid;gap:10px}
+.hist{display:grid;gap:0;border-left:2px solid var(--line);margin-left:6px}
+.hist div{padding:0 0 14px 16px;position:relative;display:grid;gap:3px}
+.hist div::before{content:"";position:absolute;left:-7px;top:6px;width:12px;height:12px;border-radius:50%;background:var(--surface);border:2px solid var(--accent)}
+.tgl{display:flex;align-items:baseline;gap:10px;background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.tgl:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.chev{display:inline-block;flex:none;width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:translateY(-3px) rotate(45deg);transition:transform .15s}
+.tgl[aria-expanded="false"] > .chev{transform:translateY(-1px) rotate(-45deg)}
+.tgl .hint{font:500 12px var(--sans);color:var(--muted);display:none}
+.tgl[aria-expanded="false"] .hint{display:inline}
+section.collapsed > h2 .tgl{color:var(--muted)}
+.cbody{display:grid;gap:14px}
+.ftgl{flex:1 1 300px;align-items:center}
+.ftgl .chev{transform:rotate(45deg) translateY(-2px)}
+.ftgl[aria-expanded="false"] > .chev{transform:rotate(-45deg)}
+.file.collapsed .fileh{border-bottom:0}
+nav.bar li.all{margin-left:auto}
+nav.bar button{display:block;padding:4px 10px;border-radius:5px;color:var(--muted);background:none;border:0;font:13px var(--sans);cursor:pointer}
+nav.bar button:hover,nav.bar button:focus-visible{background:var(--sunk);color:var(--ink);outline:none}
+.suggest{position:relative;padding-right:44px}
+.copy{position:absolute;top:8px;right:8px;display:grid;place-items:center;width:30px;height:30px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer}
+.copy:hover{color:var(--ink);border-color:var(--accent)}
+.copy:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.copy.done{color:var(--met);border-color:var(--met)}
+.sbody{display:grid;gap:14px}
+.ghead{font-size:15px}
+.ghead .gcount{font:600 14px var(--sans);font-variant-numeric:tabular-nums;color:var(--muted)}
+.ghead .tgl{align-items:center}
+.group > .cb{display:grid;gap:10px}
+.group{gap:10px}
+.fhead h4{flex:1 1 280px;font-size:15px;font-weight:600;margin:0;line-height:1.35}
+.fhead h4 .tgl{align-items:center;gap:8px;width:100%}
+.finding.collapsed{padding-block:10px}
+.finding > .cb{display:grid;gap:10px}
+.thread > .cb{display:grid;gap:10px}
+.thread .fhead h4{font-weight:500;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+.thread .fhead h4 .tgl{width:auto}
+.thread .who b{color:var(--ink);font-weight:600}
+.thread .who{font-size:13.5px;color:var(--muted)}
+.msgs{display:grid;gap:10px}
+.msg{display:grid;gap:4px;padding-left:12px;border-left:2px solid var(--line)}
+.msg + .msg,.earlier + .msg{margin-left:20px}
+.msg .by{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
+.msg .by b{color:var(--ink);font-weight:600}
+.av{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--sunk);border:1px solid var(--line);font:600 10px var(--sans);color:var(--ink)}
+.msg .text{display:grid;gap:8px;font-size:14px}
+.msg .text.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.msg .text.clamp p + p{margin-top:8px}
+.more,.earlier{justify-self:start;background:none;border:0;padding:2px 0;font:500 13px var(--sans);color:var(--accent);cursor:pointer}
+.earlier{margin-left:20px}
+.more:focus-visible,.earlier:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+.landed{background:var(--sunk);border-radius:6px;padding:10px 12px;display:grid;gap:6px;font-size:14px}
+.landed .you{color:var(--ink)}
+table.grid tr.gh th{background:var(--surface);color:var(--accent);padding-top:14px;border-bottom:1px solid var(--line)}
+table.grid tr{scroll-margin-top:64px}
+.status.ready{background:var(--met-bg);border-color:color-mix(in srgb,var(--met) 35%,transparent)}
+.status.ready .ico{background:var(--met)}
+.counts a.count{color:var(--ink);text-decoration:none}
+.counts a.count:hover{border-color:var(--accent)}
+[data-v]{display:grid;gap:14px}
+a.jira{font-weight:500}
+.sevkey{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.sevkey div{display:grid;gap:2px;font-size:13.5px;color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+.rules{display:grid;gap:10px}
+.rule{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:grid;gap:6px;scroll-margin-top:64px}
+.rh{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rh .src{font-size:12.5px;color:var(--muted)}
+.rule .rt{font-size:14.5px}
+.wi{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:2px 0 0;font-size:14px}
+.wi dt{font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;padding-top:2px}
+.wi dd{margin:0;max-width:68ch}
+@media (max-width:560px){.wi{grid-template-columns:1fr}.wi dd{margin-bottom:4px}}
+.by2{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.thread,.group{scroll-margin-top:64px}
+:target{animation:flash 1.6s ease-out}
+@keyframes flash{0%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 3px transparent}}
+@media (max-width:560px){.msg + .msg,.earlier + .msg,.earlier{margin-left:8px}tr.note td{padding-left:12px}.status{grid-template-columns:1fr}.status .ico{display:none}.status ul{grid-column:1}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}.chev{transition:none}:target{animation:none}}
+html{scroll-behavior:smooth}
+/* Standalone page: the hidden attribute must always win (the published mockup got this from its host page). */
+[hidden]{display:none!important}
+/* Coverage: long test names wrap at underscores instead of widening the table. */
+.grid .refs .ref{white-space:normal;overflow-wrap:anywhere}
+.legend-text{font-size:13px;color:var(--muted)}
+.suggest .where{font-size:12.5px;color:var(--muted)}
+.suggest .where a{color:inherit}
+.grid td:nth-child(4) .ref{white-space:nowrap;overflow-wrap:normal}
+/* Issue gaps: neutral, not a severity color, since it isn't a finding. */
+.gaps{border:1px dashed var(--other);background:var(--other-bg);border-radius:8px;padding:12px 16px;margin-bottom:12px;display:grid;gap:4px}
+.gaps strong{font-size:15px}
+.gaps .why{color:var(--muted);font-size:13px}
+.gaps ul{margin:6px 0 0;padding-left:18px;display:grid;gap:6px}
+.chks{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.chks>summary{cursor:pointer;padding:10px 14px;font-weight:600}
+.chks .body{padding:0 14px 12px;display:grid;gap:10px}
+.chk{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start}
+.chk .src{color:var(--muted);font-size:13px}
+.chk blockquote{margin:4px 0 0;padding:6px 10px;border-left:3px solid var(--line);background:var(--sunk);font-size:13px}
+
+/* Re-review pieces: since markers, header facts, Dismiss, talk box, toast. */
+:root{--since:#6d45b8;--since-bg:#efe9fa}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--since:#b9a0ec;--since-bg:#2a2140}}
+:root[data-theme="dark"]{--since:#b9a0ec;--since-bg:#2a2140}
+.pill.since{color:var(--since);background:var(--since-bg)}
+.facts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.sinceline{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 0;font-size:14px}
+.sincebox{border:1px solid var(--line);border-left:4px solid var(--since);background:var(--surface);border-radius:8px;padding:12px 16px;display:grid;gap:6px;margin-bottom:14px}
+.sincebox ul{margin:0;padding-left:18px;display:grid;gap:4px}
+.sincebox .why{color:var(--muted);font-size:13px}
+tr.since td.ln.new{box-shadow:inset 3px 0 0 var(--since)}
+tr.since.hasnote td.ln.new{box-shadow:inset 3px 0 0 var(--since),inset -3px 0 0 var(--accent)}
+.legend .mark{display:inline-block;width:3px;height:14px;background:var(--since);vertical-align:middle;margin-right:4px}
+.fhead .acts{display:flex;gap:6px;align-items:center;margin-left:auto}
+.dismiss{font:500 12px var(--sans);color:var(--muted);background:none;border:1px solid var(--line);border-radius:6px;padding:2px 8px;cursor:pointer}
+.dismiss:hover,.dismiss:focus-visible{color:var(--ink);border-color:var(--muted)}
+.talk{border:1px dashed var(--line);border-radius:8px;padding:10px 14px;display:grid;gap:6px}
+.talk ul{margin:0;padding-left:18px;display:grid;gap:4px}
+.talk .label,.why-fixed b{font-weight:600}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--surface);padding:8px 14px;border-radius:8px;font-size:13.5px;max-width:min(92vw,520px);z-index:20}
+</style></head>
+<body data-state-key="FAC-roombook-412@9f8e7d6">
+<nav class="bar" aria-label="Sections"><ul><li><a href="#comments">Comments</a></li><li><a href="#history">History</a></li>
+<li class="all"><button type="button" data-all="open">Expand all</button></li><li><button type="button" data-all="close">Collapse all</button></li>
+</ul></nav>
+<div class="wrap">
+<header class="head">
+  <div class="label">Review guide</div>
+  <h1>FAC-318 Cancel a booking (back end)</h1>
+  <div class="meta">
+    <span>PR <a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">#412</a> by <b>Dana Whitfield</b></span>
+    <span><code>FAC-318</code> → <code>master</code></span>
+    <span>Task <a target="_blank" rel="noopener" href="https://jira.example.edu/browse/FAC-318" class="jira">FAC-318</a> (1 of 2) of story <a target="_blank" rel="noopener" href="https://jira.example.edu/browse/FAC-301" class="jira">FAC-301</a> Staff can cancel a room booking they made</span>
+    <span>Reviewed commit <code>9f8e7d6</code> · {TODAY}</span>
+  </div>
+  <div class="facts" aria-label="PR state"><span class="pill met">Build passed · 2 of 2</span><span class="pill met">No conflicts · can merge</span><span class="pill other">Approved by Marcus Ortiz · you haven&#x27;t approved</span><span class="pill since">Run 2 · re-reviewed since <code>a1b2c3d</code></span></div>
+</header><section id="comments"><h2><span class="n">2</span>Existing comments</h2><p class="trigger">All 2 comment threads on the PR, open or resolved, traced to what they concern. Each opens with where it landed; long threads show the first comment and the latest reply.</p><article class="thread" id="C1" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">C1</span><span class="who"><b>Sam Rivera</b></span></button><span class="who">Task on <code>BookingService.java</code> · 1 reply</span></h4><span class="acts"><span class="pill met">Resolved · fixed</span></span></div><div class="cb"><div class="landed"><span class="label">Where it landed</span><p>You asked for an owner check; Dana added it with a test in 9f8e7d6 (lines 64-66). Confirmed in the code.</p></div><div class="msgs"><div class="msg"><div class="by"><span class="av" aria-hidden="true">SR</span><b>Sam Rivera</b><span>Nov 22, 21:13</span></div><div class="text"><p>Does this check that the booking belongs to the caller? As written, anyone who knows the id can cancel it.</p></div></div><div class="msg"><div class="by"><span class="av" aria-hidden="true">DW</span><b>Dana Whitfield</b><span>Nov 23, 21:13</span></div><div class="text"><p>Good catch, added the owner check and a test in 9f8e7d6.</p></div></div></div></div></article><article class="thread" id="C2" data-c><div class="fhead"><h4><button type="button" class="tgl" aria-expanded="true"><span class="chev" aria-hidden="true"></span><span class="ref">C2</span><span class="who"><b>Marcus Ortiz</b></span></button><span class="who">on the PR · 1 reply</span></h4><span class="acts"><span class="pill since">New since your last review</span><span class="pill met">Open · answered since your last review</span></span></div><div class="cb"><div class="landed"><span class="label">Where it landed</span><p>Marcus asked for how-to-test steps. Dana added them to the description and replied; the thread is still open, waiting on Marcus to resolve it.</p><p class="you"><b>For you:</b> Nothing to do; this is Marcus&#x27;s thread.</p></div><div class="msgs"><div class="msg"><div class="by"><span class="av" aria-hidden="true">MO</span><b>Marcus Ortiz</b><span>Nov 22, 22:13</span></div><div class="text"><p>Can you add how-to-test steps to the description?</p></div></div><div class="msg"><div class="by"><span class="av" aria-hidden="true">DW</span><b>Dana Whitfield</b><span>Nov 26, 21:13</span></div><div class="text"><p>Added, see the description.</p></div></div></div></div></article></section><section id="history"><h2><span class="n">3</span>Run history</h2><p class="trigger">One line per run, newest first, from history.json in the PR folder.</p><div class="tablebox"><table class="grid"><thead><tr><th>Run</th><th>Date</th><th>Commit</th><th>Result</th><th>What changed</th></tr></thead><tbody><tr><td></td><td>2026-11-21</td><td></td><td></td><td>You dismissed <span class="ref">F3</span>: matches the existing doCreate and doUpdate helpers in this service.</td></tr><tr><td>1</td><td>2026-11-20</td><td><code>a1b2c3d</code></td><td>2 blocking · 1 non-blocking · 1 questions</td><td>First review. Opened F1 F2 F3 F4. New messages in <a class="ref" href="#C1">C1</a> <a class="ref" href="#C2">C2</a>.</td></tr></tbody></table></div></section>
+</div>
+<script>/* Guide behaviors: collapsing, link reveal, rule hover text, copy buttons, long comments. Extracted from guide-mockup.html v6. */
+/* Sections: wrap everything after the heading so the heading can collapse it. */
+document.querySelectorAll(".wrap > section[id]").forEach(sec=>{
+  const h=sec.querySelector(":scope > h2"); if(!h) return;
+  const body=document.createElement("div"); body.className="cb sbody";
+  while(h.nextSibling) body.appendChild(h.nextSibling);
+  sec.appendChild(body); sec.dataset.c="";
+  const btn=document.createElement("button"); btn.type="button"; btn.className="tgl"; btn.setAttribute("aria-expanded","true");
+  btn.innerHTML='<span class="chev" aria-hidden="true"></span>'+h.innerHTML+'<span class="hint">collapsed</span>';
+  h.innerHTML=""; h.appendChild(btn);
+});
+
+/* Collapsing: everything starts open except generated and lock files; what you collapse is remembered per PR and commit, so a new commit opens everything again. */
+const KEY="pr-review:v2:"+document.body.dataset.stateKey;
+let state={};
+try{state=JSON.parse(localStorage.getItem(KEY)||"{}")||{}}catch(e){}
+const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}};
+const parts=new Map();
+function setOpen(el,open,save=true){
+  const p=parts.get(el); if(!p) return;
+  p.body.hidden=!open; p.btn.setAttribute("aria-expanded",String(open)); el.classList.toggle("collapsed",!open);
+  if(save){state[el.id]=open; persist();}
+}
+document.querySelectorAll("[data-c]").forEach(el=>{
+  const body=el.querySelector(":scope > .cb"), btn=el.querySelector(".tgl"); if(!body||!btn) return;
+  body.id=el.id+"-body"; btn.setAttribute("aria-controls",body.id);
+  parts.set(el,{btn,body});
+  btn.addEventListener("click",e=>{ if(e.target.closest("a")) return; setOpen(el,btn.getAttribute("aria-expanded")==="false"); });
+  if(!(el.id in state ? state[el.id] : !("startClosed" in el.dataset))) setOpen(el,false,false);
+});
+/* Any link to something collapsed, or inside something collapsed, opens it first so the jump lands on visible content. */
+function reveal(t){ while(t){ if(parts.has(t)&&t.classList.contains("collapsed")) setOpen(t,true); t=t.parentElement; } }
+document.addEventListener("click",e=>{
+  const a=e.target.closest('a[href^="#"]'); if(!a||a.getAttribute("href").length<2) return;
+  const t=document.getElementById(a.getAttribute("href").slice(1)); if(!t) return;
+  reveal(t);
+  if(t.hidden) t.hidden=false;
+},true);
+document.querySelectorAll("[data-all]").forEach(b=>b.addEventListener("click",()=>{
+  const open=b.dataset.all==="open"; parts.forEach((_,el)=>setOpen(el,open));
+}));
+
+/* Rule tags show the rule's text on hover; the rules section has the full entry. */
+document.querySelectorAll('a.ref[href^="#rule-"]').forEach(a=>{
+  const r=document.querySelector(a.getAttribute("href")+" .rt"); if(r) a.title=r.textContent;
+});
+
+/* Copy icon on each suggested comment. */
+const ICON_COPY='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1" fill="none"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" fill="none"/></svg>';
+const ICON_DONE='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" fill="none"/></svg>';
+document.querySelectorAll(".suggest").forEach(s=>{
+  const b=document.createElement("button"); b.type="button"; b.className="copy"; b.innerHTML=ICON_COPY;
+  b.setAttribute("aria-label","Copy suggested comment"); b.title="Copy";
+  b.addEventListener("click",()=>{
+    const t=s.querySelector("p").textContent;
+    (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>{
+      b.innerHTML=ICON_DONE; b.classList.add("done"); b.title="Copied";
+      setTimeout(()=>{b.innerHTML=ICON_COPY; b.classList.remove("done"); b.title="Copy";},1500);
+    }).catch(()=>{b.title="Couldn't copy; select the text instead"});
+  });
+  s.appendChild(b);
+});
+
+/* Long comments clamp to a few lines; long threads hide the middle replies. */
+document.querySelectorAll(".msg .more").forEach(b=>b.addEventListener("click",()=>{
+  const t=b.previousElementSibling, open=t.classList.toggle("clamp")===false;
+  b.textContent=open?"Show less":"Show the full comment";
+}));
+document.querySelectorAll(".earlier").forEach(b=>b.addEventListener("click",()=>{
+  let n=b.nextElementSibling; while(n&&n.classList.contains("earlier-msg")){ n.hidden=false; n=n.nextElementSibling; }
+  b.remove();
+}));
+
+/* Dismiss and Undo copy a sentence to paste to Claude; review_dismiss writes the file. */
+document.querySelectorAll(".dismiss").forEach(b=>b.addEventListener("click",e=>{
+  e.stopPropagation();
+  const cmd=b.dataset.cmd, undo=cmd.startsWith("undo"), t=document.createElement("div");
+  t.className="toast"; t.setAttribute("role","status");
+  const show=(text,ms)=>{t.textContent=text; document.body.appendChild(t); setTimeout(()=>t.remove(),ms);};
+  (navigator.clipboard?navigator.clipboard.writeText(cmd):Promise.reject()).then(()=>
+    show(undo?"Copied. Paste it to Claude to bring the finding back.":"Copied “"+cmd.trim()+"”. Paste it to Claude and add your reason.",3200)
+  ).catch(()=>show("Tell Claude: "+cmd+(undo?"":"{your reason}"),6000));
+}));
+</script>
+</body></html>

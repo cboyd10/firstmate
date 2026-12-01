@@ -3,7 +3,8 @@
 
 Terms the shared skills define for every bucket: the people a skill
 serves; grilling, domain-modeling, and tdd; the planning loop and its libraries (planning-loop, code-breakdown,
-issue-content); the rulesets; review-checks; and pickups (pickup-loop).
+issue-content); the rulesets; review-checks and PR reviews (review-loop);
+and pickups (pickup-loop).
 
 ## Terms
 
@@ -53,9 +54,9 @@ only on facts recorded on the map; when none applies, the session reports
 and stops. Its **INVARIANT**s never change per **CONNECTOR**.
 
 **CONNECTOR**:
-A skill the user invokes that runs a shared loop, the **PLANNING LOOP** or
-the pickup loop, for one tracker or target by filling its **SLOT**s in its
-`connector.json`. It lives in its bucket; the loop never names it.
+A skill the user invokes that runs a shared loop, the **PLANNING LOOP**,
+the pickup loop, or the review loop, for one tracker or target by filling
+its **SLOT**s in its `connector.json`. It lives in its bucket; the loop never names it.
 _Avoid_: adapter, plugin, wrapper
 
 **SLOT**:
@@ -64,6 +65,8 @@ contract. Required or optional. In the **PLANNING LOOP**: what its
 **TICKET** is, breakdown, which questions GRILL may ask, write and lint,
 release, verify, intake sources, coverage checklist. In the pickup loop:
 intake, scope, approach, branch, stops, finish, sign-off, and the rest.
+In the review loop: the PR URL and folder, the archive root, setup, inbox,
+fetch, gone, skip rules, scope, facts, hygiene, and wording.
 
 **INVARIANT**:
 A part of the **PLANNING LOOP** no **CONNECTOR** may bend: rule order and
@@ -317,6 +320,28 @@ approach. It lives in the tracker's format skill, with the scope module
 that reads the issue for the **REVIEW BRIEF**; the reviewing skill names
 both.
 _Avoid_: scope (alone), review scope
+
+**REVIEW GUIDE**:
+The self-contained HTML page for one pull request, rendered by script from
+the review's review.json and threads.json: what the PR is for, criteria
+coverage, every changed line, findings with suggested comments, and every
+comment thread's **THREAD VERDICT**. Read by a reviewer or by the author;
+it never posts.
+_Avoid_: report, review page
+
+**PR BUNDLE**:
+A pull request's bundle.json, the only PR input the review loop reads: its
+metadata, changed files with hunks, and its threads in one shape for every
+tracker, written from the **CONNECTOR**'s fetch, with the linked issue
+passed through for the scope module.
+_Avoid_: PR data, pr.json
+
+**THREAD VERDICT**:
+Where one existing comment thread on a pull request stands against the
+current code: open, addressed, preference, or question, with the rules it
+concerns and where it landed. Written in threads.json; the thread's own
+open or resolved state doesn't decide it.
+_Avoid_: thread status
 
 ### Implementation: pickups
 

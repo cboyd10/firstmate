@@ -1,0 +1,5 @@
+# Bitbucket usernames whose PRs batch reviews skip. One username per line;
+# "#" starts a comment. A PR URL given directly is reviewed anyway.
+
+# Renovate: dependency and lock file updates.
+@renovate-bot

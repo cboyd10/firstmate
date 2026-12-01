@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""
+review_intake: gather everything a PR review needs, one folder per PR.
+
+Usage:
+  review_intake --connector NAME                     batch: your inbox as reviewer and as author
+  review_intake --connector NAME PR-URL [PR-URL ...] these PRs, no filters, always a full review
+  review_intake --connector NAME --comments PR-URL   this PR's comments only (the comments route)
+
+The connector (the review skill you invoked) supplies the commands: its
+inbox lists open PRs, its fetch prints one PR BUNDLE, and its gone records
+why a PR left the inbox (review-loop CONTRACT.md). This script never calls a
+tracker itself.
+
+Batch mode applies the connector's skip rules (drafts, bot authors, a PR
+with no linked issue), then routes each remaining PR against its folder's
+state.json:
+  full      no folder yet, or a new head commit
+  comments  same head commit, but new or changed comments
+  skip      nothing changed (or no linked issue, where the connector fetches
+            such a PR for the index without reviewing it)
+A folder whose PR left the inbox gets one gone lookup to record why.
+
+Writes, per PR folder ({connector root}/{folder from the PR URL}/):
+  bundle.json        the PR BUNDLE (every fetched PR)
+  brief.md           what the reviewer model reads (full route)
+  comments-brief.md  what the comments route reads (comments route)
+  run.json           what changed this run (every listed PR with a folder)
+and last-run.json in the root (batch mode). Prints the routing table to
+stdout.
+
+Settings: the connector's (its README, Setup); FIRSTMATE_HOME (default
+~/firstmate); FIRSTMATE_REPOS_ROOT (folder of local clones; without it
+reviews use the diff only). Read-only toward the tracker; the only local
+change is `git fetch` in a matching clone.
+"""
+
+import argparse
+import os
+import pathlib
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+# The firstmate-core library by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(HERE.parents[2].glob("*/firstmate-core/scripts"))))
+sys.path.insert(0, str(HERE))
+import firstmate_core  # noqa: E402
+import review_brief_pr  # noqa: E402
+import review_bundle  # noqa: E402
+import review_connector  # noqa: E402
+from review_brief_pr import (  # noqa: E402,F401  (re-exported: tests use these names here)
+    diff_text, git, has_commit, is_generated, layer_files, load, since_diff, trim_hunks)
+from review_bundle import messages, tid  # noqa: E402
+
+CLONE_SCAN_DEPTH = 4
+WORKERS = 4
+
+
+def log(message):
+    print(message, file=sys.stderr)
+
+
+def call(connector, slot, **values):
+    """A connector command's JSON (tests replace this to run the command in-process)."""
+    return connector.run(slot, **values)
+
+
+# ---------- local clones ----------
+
+def find_clones(root):
+    """Map 'project/repo' (lowercase) to a local clone, from origin URLs."""
+    clones = {}
+    if not root or not pathlib.Path(root).expanduser().is_dir():
+        return clones
+    root = pathlib.Path(root).expanduser()
+    for dirpath, dirnames, _ in os.walk(root):
+        here = pathlib.Path(dirpath)
+        depth = len(here.relative_to(root).parts)
+        if (here / ".git").exists() or ((here / "HEAD").is_file() and (here / "objects").is_dir()):
+            url = git(here, "config", "--get", "remote.origin.url").stdout.strip().lower()
+            parts = url.removesuffix(".git").rstrip("/").split("/")
+            if len(parts) >= 2:
+                clones.setdefault(f"{parts[-2]}/{parts[-1]}", here)
+            dirnames[:] = []
+        elif depth >= CLONE_SCAN_DEPTH:
+            dirnames[:] = []
+        else:
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "node_modules"]
+    return clones
+
+
+def prepare_clone(clone, branch, commit):
+    """Fetch the PR branch; True when the head commit is readable."""
+    git(clone, "fetch", "--quiet", "origin", branch)
+    return has_commit(clone, commit)
+
+
+# ---------- run facts ----------
+
+def counts_from(pr):
+    files = [f for f in pr.get("files", []) if not f.get("generated")]
+    added = sum(1 for f in files for h in f["hunks"] for l in h["lines"] if l["type"] == "ADDED")
+    removed = sum(1 for f in files for h in f["hunks"] for l in h["lines"] if l["type"] == "REMOVED")
+    return len(files), added, removed
+
+
+def new_messages_for(pr, runner, seen):
+    """Unseen messages by someone else in a thread the runner started, replied in, or was mentioned in."""
+    if not seen or not runner:
+        return []
+    seen = {tid(s) for s in seen}
+    found = []
+    for t in pr.get("threads", []):
+        msgs = messages(t)
+        involved = any(m["author"].get("name") == runner for m in msgs) or any(f"@{runner}" in (m.get("text") or "") for m in msgs)
+        if involved:
+            found += [m["id"] for m in msgs if tid(m["id"]) not in seen and m["author"].get("name") != runner]
+    return found
+
+
+def run_record(route, reason, item, pr, state, runner):
+    seen = {tid(s) for s in state.get("seen_comment_ids", [])}
+    pr = pr or {}
+    files, added, removed = counts_from(pr)
+    new_tasks = sum(1 for t in pr.get("threads", []) if t.get("task") and t.get("state") == "open" and t["id"] not in seen) if seen else 0
+    listing = (item.get("tracker") or {}).get("listing") or (pr.get("tracker") or {}).get("listing") or {}
+    return {
+        "at": None, "route": route, "reason": reason,
+        "changes": {"new_commits": route == "full" and bool(state.get("reviewed_commit")) and state.get("reviewed_commit") != (item.get("head_commit") or pr.get("head_commit")),
+                    "new_messages_for_you": new_messages_for(pr, runner, seen), "new_tasks": new_tasks},
+        "listing": {"role": item.get("role", "reviewer"), **listing,
+                    "updated": item.get("updated", pr.get("updated")),
+                    "files": files, "added": added, "removed": removed},
+    }
+
+
+def route_for(item, state):
+    if not state.get("reviewed_commit"):
+        return "full", "first review"
+    if item["head_commit"] != state["reviewed_commit"]:
+        return "full", "new commits"
+    if item.get("updated") != state.get("updated") or item.get("comment_count") != state.get("comment_count"):
+        return "comments", "new or changed comments"
+    return "skip", "no change"
+
+
+def skip_reason(connector, item, bots):
+    rules = connector.skip()
+    if rules.get("draft") and item.get("draft"):
+        return "draft"
+    if item.get("bot") or (item.get("author") or {}).get("name") in bots:
+        return "bot"
+    if not item.get("issue_keys") and rules.get("no_issue") == "skip":
+        return "no-key"
+    return None
+
+
+def gone_lookup(connector, folders, listed):
+    """Record why a reviewed PR left the inbox (one lookup per PR, once)."""
+    for folder in folders:
+        state = load(folder / "state.json", {}) or {}
+        if folder.name in listed or not state or state.get("gone"):
+            continue
+        url = ((review_bundle.load(folder) or {}).get("pr") or {}).get("url")
+        if not url:
+            continue
+        try:
+            state["gone"] = call(connector, "gone", url=url)
+        except review_connector.ConnectorError as error:
+            log(f"  {folder.name}: {error}")
+            state["gone"] = {"state": "UNKNOWN", "date": None}
+        firstmate_core.write_json(folder / "state.json", state)
+        log(f"  {folder.name}: left your inbox ({state['gone']['state']})")
+
+
+def fetch_one(connector, url):
+    got = call(connector, "fetch", url=url)
+    problems = review_bundle.problems(got)
+    if problems:
+        raise review_connector.ConnectorError(f"{connector.name} fetch of {url} isn't a PR bundle: " + "; ".join(problems[:5]))
+    return got
+
+
+# ---------- main ----------
+
+def main():
+    parser = argparse.ArgumentParser(description="Gather what a PR review needs, one folder per PR")
+    parser.add_argument("--connector", required=True, help="the review connector, e.g. the skill you invoked")
+    parser.add_argument("urls", nargs="*", help="PR URLs (default: your inbox)")
+    parser.add_argument("--comments", action="store_true", help="comments route for the given PR URL")
+    args = parser.parse_args()
+    if args.comments and len(args.urls) != 1:
+        parser.error("--comments takes exactly one PR URL")
+    try:
+        connector = review_connector.Connector.named(args.connector)
+    except review_connector.ConnectorError as error:
+        sys.exit(str(error))
+
+    started = time.monotonic()
+    root = connector.root()
+    root.mkdir(parents=True, exist_ok=True)
+    bots = set(connector.bots())
+    patterns = review_brief_pr.rules(connector).read_list("generated-files.txt")
+    now = firstmate_core.now()
+
+    plan = []          # (item, route, reason)
+    skipped = []
+    fetch_only = set()
+    runner = None
+    try:
+        if args.urls:
+            for url in args.urls:
+                parsed = connector.parse_url(url)
+                if not parsed:
+                    sys.exit(f"Cannot parse PR URL: {url!r} (a {connector.wording('tracker')} PR URL looks like "
+                             f"{connector.value('url')['example']})")
+                item = {"url": parsed["url"], "folder": parsed["folder"]}
+                plan.append((item, "comments" if args.comments else "full", "comments only" if args.comments else "requested by URL"))
+        else:
+            inbox = call(connector, "inbox")
+            runner = inbox.get("runner")
+            seen_ids = set()
+            for item in inbox.get("prs", []):
+                parsed = connector.parse_url(item.get("url"))
+                if not parsed:
+                    log(f"  skipped an inbox item whose URL doesn't parse: {item.get('url')!r}")
+                    continue
+                item = {**item, "folder": parsed["folder"]}
+                if item["folder"] in seen_ids:
+                    continue
+                seen_ids.add(item["folder"])
+                reason = skip_reason(connector, item, bots)
+                if reason:
+                    skipped.append({k: item.get(k) for k in ("repo", "repo_path", "id", "url", "title", "role")} | {"reason": reason})
+                    continue
+                if not item.get("issue_keys"):
+                    plan.append((item, "skip", "no linked issue"))
+                    fetch_only.add(item["folder"])
+                    continue
+                state = load(root / item["folder"] / "state.json", {}) or {}
+                route, why = route_for(item, state)
+                plan.append((item, route, why))
+            gone_lookup(connector, [p for p in root.iterdir() if p.is_dir()], seen_ids)
+
+        fetch = [(item, route, why) for item, route, why in plan if route != "skip" or item["folder"] in fetch_only]
+        log(f"Fetching {len(fetch)} {('PR' if len(fetch) == 1 else 'PRs')}…")
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            fetched = list(pool.map(lambda p: fetch_one(connector, p[0]["url"]), fetch))
+    except review_connector.ConnectorError as error:
+        sys.exit(str(error))
+    runner = runner or next((f.get("runner") for f in fetched if f.get("runner")), None)
+
+    repos_root = os.environ.get("FIRSTMATE_REPOS_ROOT")
+    clones = find_clones(repos_root) if fetched else {}
+    by_folder = {item["folder"]: got for (item, _, _), got in zip(fetch, fetched)}
+    table = []
+    for item, route, why in plan:
+        folder = root / item["folder"]
+        state = load(folder / "state.json", {}) or {}
+        got = by_folder.get(item["folder"])
+        if got is None:
+            if folder.exists():
+                record = run_record(route, why, item, ((review_bundle.load(folder) or {}).get("pr")), state, runner)
+                record["at"] = now
+                firstmate_core.write_json(folder / "run.json", record)
+            table.append((route, why, folder))
+            continue
+        pr, issue = got["pr"], got.get("issue")
+        folder.mkdir(exist_ok=True)
+        for field in ("comment_count", "updated"):
+            if item.get(field) is not None:
+                pr[field] = item[field]
+        if item.get("tracker"):
+            pr["tracker"] = {**(pr.get("tracker") or {}), **item["tracker"]}
+        role = item.get("role") or ("author" if pr["author"]["name"] == runner else "reviewer")
+        item = {**item, "role": role}
+        for f in pr["files"]:
+            f["generated"] = is_generated(f["path"], patterns)
+        clone = clones.get(pr["repo_path"].lower())
+        if clone and prepare_clone(clone, pr["branches"]["from"], pr["head_commit"]):
+            pr["clone"] = str(clone)
+            note = f"local clone `{clone}`; read files with `git -C {clone} show {pr['head_commit'][:12]}:PATH`"
+        else:
+            note = "reviewed from the diff only (no local clone found)" if not clone else f"reviewed from the diff only (couldn't fetch the head commit into `{clone}`)"
+            clone = None
+        previous = load(folder / "review.json")
+        dismissed = load(folder / "dismissed.json", {}) or {}
+        history = load(folder / "history.json", []) or []
+        run_no = (history[-1]["run"] + 1) if history else 1
+        since, since_text = None, None
+        old = state.get("reviewed_commit")
+        if route == "full" and previous and old and old != pr["head_commit"]:
+            since, since_text = since_diff(clone, old, pr["head_commit"])
+        bundle = {"connector": connector.name, "fetched_at": now, "runner": runner, "pr": pr, "since": since, "issue": issue}
+        firstmate_core.write_json(folder / "bundle.json", bundle)
+        if route == "full":
+            (folder / "brief.md").write_text(review_brief_pr.brief(connector, pr, issue, role, clone, note, run_no, previous, dismissed, since, since_text))
+            size = (folder / "brief.md").stat().st_size
+            why = f"{why} · brief {size // 1024} KB"
+        elif route == "comments":
+            (folder / "comments-brief.md").write_text(review_brief_pr.comments_brief(connector, pr, role, note, run_no, load(folder / "threads.json")))
+        record = run_record(route, why, item, pr, state, runner)
+        record["at"] = now
+        firstmate_core.write_json(folder / "run.json", record)
+        table.append((route, why, folder))
+
+    if not args.urls:
+        last = load(root / "last-run.json", {}) or {}
+        firstmate_core.write_json(root / "last-run.json", {"at": now, "previous_at": last.get("at"), "runner": runner,
+                                                           "connector": connector.name,
+                                                           "inbox": len(plan) + len(skipped), "skipped": skipped})
+    if fetched and not repos_root:
+        log("Hint: set FIRSTMATE_REPOS_ROOT to your clones folder for reviews that read surrounding code.")
+    for route, why, folder in table:
+        print(f"{route:<9} {why:<40} {folder}")
+    for s in skipped:
+        print(f"{'skipped':<9} {s['reason']:<40} {s['repo']} #{s['id']} {s['title']}")
+    log(f"Done in {time.monotonic() - started:.1f}s.")
+
+
+if __name__ == "__main__":
+    main()

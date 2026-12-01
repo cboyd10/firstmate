@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""
+render_index: build index.html for one connector's reviews folder. No network calls.
+
+Usage:
+  render_index --connector NAME [REVIEWS-DIR]   default: the connector's root under
+                                                $FIRSTMATE_HOME (~/firstmate)
+
+Reads every PR folder's bundle.json, state.json, run.json, review.json, and
+dismissed.json, plus last-run.json:
+  {"at": "...", "previous_at": "... or null", "inbox": 16,
+   "skipped": [{"repo", "id", "url", "title", "role", "reason"}]}
+
+Each PR from the latest run lands in exactly one group, checked top to
+bottom; the connector's facts module holds the groups, the rule table
+printed on the page, the chips, and the skip reasons. Below the groups: PRs
+that left the inbox, PRs not in the latest run, and the skip list.
+"""
+
+import argparse
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+sys.path.insert(0, str(HERE))
+import review_bundle  # noqa: E402
+import review_connector  # noqa: E402
+from review_html import display_name, esc, plural, when_long as when  # noqa: E402,F401  (re-exported for tests)
+
+
+def load(path, default=None):
+    return review_bundle.read(path, default)
+
+
+class Pr:
+    def __init__(self, folder, connector):
+        self.folder = folder
+        self.connector = connector
+        self.facts = connector.facts()
+        self.bundle = review_bundle.load(folder) or {}
+        self.pr = self.bundle.get("pr", {})
+        self.state = load(folder / "state.json", {}) or {}
+        self.run = load(folder / "run.json")
+        self.review = load(folder / "review.json")
+        self.dismissed = load(folder / "dismissed.json", {}) or {}
+        self.history = load(folder / "history.json", []) or []
+        listing = (self.run or {}).get("listing", {})
+        self.role = listing.get("role") or self.state.get("role") or "reviewer"
+        findings = (self.review or {}).get("findings", [])
+        self.open = [f for f in findings if f.get("status") == "open" and f["id"] not in self.dismissed]
+        self.blocking = [f for f in self.open if f["severity"] == "block"]
+        self.not_met = [c for c in (self.review or {}).get("criteria", []) if c.get("status") == "not_met"]
+
+    # Facts the groups read.
+    @property
+    def changes(self):
+        return (self.run or {}).get("changes", {})
+
+    @property
+    def listing(self):
+        return (self.run or {}).get("listing", {})
+
+    def reviewed(self):
+        """A finished review of the PR's current head commit."""
+        return self.review is not None and bool(self.pr.get("head_commit")) and \
+            self.state.get("reviewed_commit") == self.pr.get("head_commit")
+
+    def failed(self):
+        """The run fetched this PR, but no finish recorded it."""
+        return bool(self.run and self.run.get("route") in ("full", "comments")
+                    and self.state.get("updated") != self.listing.get("updated", self.pr.get("updated")))
+
+    def group(self):
+        return self.facts.index_group(self)
+
+    def status(self):
+        if self.review is None:
+            return "Not reviewed yet"
+        n = len(self.blocking) + len(self.not_met)
+        return f"{n} {plural(n, 'thing')} in the way" if n else "Nothing blocks approval"
+
+    def ident(self):
+        return f'{self.pr.get("repo", self.folder.name)} #{self.pr.get("id", "")}'
+
+    def guide(self):
+        return f"{self.folder.name}/guide.html"
+
+    def chips(self):
+        return self.facts.index_chips(self)
+
+    def change_chips(self):
+        """A failed review, new commits, and new messages: the chips every index row starts with."""
+        out, c = [], self.changes
+        if self.failed():
+            out.append(("c-fail", "Review failed this run; retried next run"))
+        if len(self.history) <= 1 and c.get("new_commits") and (self.run or {}).get("route") == "full" and not self.state.get("reviewed_commit"):
+            out.append(("c-other", "New: first review"))
+        elif c.get("new_commits"):
+            out.append(("c-other", "New commits"))
+        msgs = len(c.get("new_messages_for_you") or [])
+        if msgs:
+            out.append(("c-other", f"{msgs} new {plural(msgs, 'message')} for you"))
+        return out
+
+    def review_chips(self):
+        """What the review found: blocking, not met, questions, non-blocking, fixed, dismissed."""
+        out = []
+        if self.blocking:
+            out.append(("c-block", f"{len(self.blocking)} blocking {plural(len(self.blocking), 'finding')}"))
+        if self.not_met:
+            out.append(("c-block", f"{len(self.not_met)} {plural(len(self.not_met), 'criterion', 'criteria')} not met"))
+        qs = [f for f in self.open if f["severity"] == "question"]
+        if qs:
+            talk = " · raise in person" if any(f.get("talk") for f in qs) else ""
+            out.append(("c-q", f"{len(qs)} {plural(len(qs), 'question')}{talk}"))
+        nb = [f for f in self.open if f["severity"] == "nonblock"]
+        if nb:
+            out.append(("c-nb", f"{len(nb)} non-blocking"))
+        fixed = (self.history[-1].get("fixed") if self.history else []) or []
+        if fixed:
+            out.append(("c-met", f"{len(fixed)} fixed"))
+        if self.dismissed:
+            out.append(("c-other", f"{len(self.dismissed)} dismissed"))
+        return out
+
+    def size_chips(self):
+        """The PR's size and any issue gap: the chips every index row ends with."""
+        out = []
+        files = [f for f in self.pr.get("files", []) if not f.get("generated")]
+        if files:
+            added = sum(1 for f in files for h in f["hunks"] for x in h["lines"] if x["type"] == "ADDED")
+            removed = sum(1 for f in files for h in f["hunks"] for x in h["lines"] if x["type"] == "REMOVED")
+            out.append(("c-size", f"{len(files)} {plural(len(files), 'file')} · +{added} −{removed}"))
+        gaps = [k for k, ch in ((self.review or {}).get("issue_checks") or {}).items() if not ch.get("pass")]
+        if gaps:
+            names = {"what": "no what", "why": "no why", "criteria": "no criteria"}
+            out.append(("c-gap", "Issue gap: " + ", ".join(names.get(g, g) for g in gaps)))
+        return out
+
+    def sub(self):
+        bits = []
+        if self.role == "author":
+            names = [display_name(r.get("display") or r.get("name", "")) for r in self.pr.get("reviewers", [])]
+            bits.append("reviewers: " + (", ".join(names) or "none yet"))
+        else:
+            author = self.pr.get("author") or {}
+            bits.append("by " + display_name(author.get("display") or ""))
+        issue = self.facts.index_issue(self)
+        if issue:
+            bits.append(issue)
+        reviewed = self.state.get("reviewed_commit")
+        head = self.pr.get("head_commit", "")
+        if reviewed and head and reviewed != head:
+            bits.append(f"reviewed at <code>{esc(reviewed[:7])}</code>, now <code>{esc(head[:7])}</code>")
+        return "".join(f"<span>{b if '<code>' in b else esc(b)}</span>" for b in bits)
+
+    def row(self, extra_class=""):
+        chips = "".join(f'<span class="chip {c}">{esc(t)}</span>' for c, t in self.chips())
+        status = f'<span class="chip c-other">{esc(self.status())}</span>'
+        return (f'<article class="row{extra_class}"><div class="title"><span class="id">{esc(self.ident())}</span>{esc(self.pr.get("title", ""))}</div>'
+                f'<a class="open" href="{esc(self.guide())}">Open guide</a><div class="sub">{self.sub()}'
+                f'<span><a href="{esc(self.pr.get("url", "#"))}">{self.connector.wording("tracker")}</a></span></div><div class="chips">{status}{chips}</div></article>')
+
+    def lite(self, why):
+        return (f'<div class="lite"><span><span class="mono">{esc(self.ident())}</span> {esc(self.pr.get("title", ""))}</span>'
+                f'<a href="{esc(self.guide())}">Open guide</a><span class="why">{why}</span></div>')
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build index.html for one connector's reviews folder")
+    parser.add_argument("--connector", required=True, help="the review connector, e.g. the skill you invoked")
+    parser.add_argument("root", nargs="?", help="the reviews folder (default: the connector's root)")
+    args = parser.parse_args()
+    try:
+        connector = review_connector.Connector.named(args.connector)
+    except review_connector.ConnectorError as error:
+        sys.exit(str(error))
+    facts = connector.facts()
+    root = pathlib.Path(args.root).expanduser() if args.root else connector.root()
+    if not root.is_dir():
+        sys.exit(f"No reviews folder at {root}.")
+    last = load(root / "last-run.json", {}) or {}
+    prs = [Pr(p, connector) for p in sorted(root.iterdir()) if p.is_dir() and (p / "bundle.json").exists()]
+    since = last.get("at") or ""
+    current = [p for p in prs if p.run and not p.state.get("gone") and (p.run.get("at") or "") >= since]
+    gone = [p for p in prs if p.state.get("gone")]
+    stale = [p for p in prs if p not in current and p not in gone]
+
+    groups = facts.GROUPS
+    buckets = {g["id"]: [] for g in groups} | {"unchanged": []}
+    mine = []
+    for p in current:
+        (mine if p.role == "author" else buckets[p.group()]).append(p)
+
+    sections, tally, n = [], [], 0
+    tone = {g["id"]: g["cls"] for g in groups} | {"unchanged": "unchanged"}
+
+    def mine_section():
+        nonlocal n
+        n += 1
+        mine_rows = "".join(p.row(f" t-{tone[p.group()]}") for p in mine) or '<p class="empty">None.</p>'
+        sections.append(f'<section id="mine" class="mine"><h2><span class="n">{n}</span>Your PRs</h2><p class="hint">PRs you wrote, grouped by the same rules: '
+                        f'red needs you, green is ready to merge.</p><div class="rows">{mine_rows}</div></section>')
+        tally.append(f'<a href="#mine"><span class="dot" style="background:var(--accent)"></span>Your PRs <b>{len(mine)}</b></a>')
+    mine_done = False
+    for g in groups:
+        if g.get("after_mine") and not mine_done:
+            mine_section()
+            mine_done = True
+        n += 1
+        rows = "".join(p.row() for p in buckets[g["id"]]) or '<p class="empty">None.</p>'
+        sections.append(f'<section id="{g["id"]}" class="{g["cls"]}"><h2><span class="n">{n}</span>{g["title"]}</h2><p class="hint">{g["hint"]}</p><div class="rows">{rows}</div></section>')
+        tally.append(f'<a href="#{g["id"]}"><span class="dot" style="background:{g["color"]}"></span>{g["title"]} <b>{len(buckets[g["id"]])}</b></a>')
+    if not mine_done:
+        mine_section()
+    unchanged = buckets["unchanged"]
+    lites = "".join(p.lite(f'Reviewed at <code>{esc((p.state.get("reviewed_commit") or "")[:7])}</code>. {esc(p.status())}.') for p in unchanged)
+    sections.append(f'<section id="unchanged"><details class="group"><summary>No change since last run<span class="n">{len(unchanged)}</span></summary>'
+                    f'<div class="body">{lites or "<p class=empty>None.</p>"}</div></details></section>')
+    tally.append(f'<a href="#unchanged"><span class="dot" style="background:var(--other)"></span>No change <b>{len(unchanged)}</b></a>')
+
+    tracker = connector.wording("tracker")
+    if gone:
+        n += 1
+        words = facts.GONE["words"]
+        lites = "".join(p.lite(f'{words.get(p.state["gone"].get("state"), "Left the inbox")} {esc(when(p.state["gone"].get("date")))}. '
+                               f'Last reviewed at <code>{esc((p.state.get("reviewed_commit") or "")[:7])}</code>.') for p in gone)
+        sections.append(f'<section id="gone"><h2><span class="n">{n}</span>No longer in your inbox</h2><p class="hint">{facts.GONE["hint"]} '
+                        f'Guides stay until you delete the folder.</p><details class="group"><summary>Left the inbox<span class="n">{len(gone)}</span></summary><div class="body">{lites}</div></details></section>')
+    if stale:
+        n += 1
+        lites = "".join(p.lite(f'Last run {esc(when((p.run or {}).get("at")))}. {esc(p.status())}.') for p in stale)
+        sections.append(f'<section id="stale"><h2><span class="n">{n}</span>Not in the latest run</h2><p class="hint">Reviewed by URL, or not listed by the latest batch run.</p>'
+                        f'<details class="group"><summary>Earlier guides<span class="n">{len(stale)}</span></summary><div class="body">{lites}</div></details></section>')
+    skipped = last.get("skipped") or []
+    if skipped:
+        n += 1
+        skip_groups = []
+        for reason, title, why in facts.SKIP_REASONS:
+            items = [s for s in skipped if s.get("reason") == reason]
+            if items:
+                lines = "".join(f'<div class="lite"><span><span class="mono">{esc(s.get("repo", ""))} #{esc(s.get("id", ""))}</span> {esc(s.get("title", ""))}'
+                                f'{" (yours)" if s.get("role") == "author" else ""}</span><a href="{esc(s.get("url", "#"))}">{tracker}</a>'
+                                f'{f"<span class=why>{esc(why)}</span>" if why else ""}</div>' for s in items)
+                skip_groups.append(f'<div class="skipgrp"><h3>{title}</h3>{lines}</div>')
+        sections.append(f'<section id="skipped"><h2><span class="n">{n}</span>Skipped this run</h2><details class="group"><summary>Not reviewed, with the reason'
+                        f'<span class="n">{len(skipped)}</span></summary><div class="body">{"".join(skip_groups)}</div></details></section>')
+    rule_rows = "\n".join(f"<tr><th>{th}</th><td>{td}</td></tr>" for th, td in facts.RULE_ROWS)
+    sections.append(f'''<section id="grouping" class="rules"><details class="group"><summary>How PRs are grouped</summary><div class="body">
+<p class="hint">Each PR lands in one group, checked top to bottom. A script decides from what {tracker} reports and what the review found; Claude never picks the group.</p>
+<div class="tbox"><table><tbody>
+{rule_rows}
+</tbody></table></div>
+<p class="hint">Edited or deleted comments refresh the guide's comments section but don't count as new messages.</p></div></details></section>''')
+
+    meta = [f"This run: {esc(when(last.get('at')))}" if last.get("at") else "No batch run yet"]
+    if last.get("previous_at"):
+        meta.append(f"Previous run: {esc(when(last['previous_at']))}")
+    if last.get("inbox") is not None:
+        meta.append(f'{last["inbox"]} PRs in your inbox · {len(skipped)} skipped')
+    css = (HERE / "index/index.css").read_text()
+    page = f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{esc(connector.wording("index_title"))}</title><style>{css}</style></head>
+<body><div class="wrap">
+<header><div class="label">{esc(connector.wording("index_title"))}</div><h1>What changed since your last run</h1>
+<div class="meta">{"".join(f"<span>{m}</span>" for m in meta)}</div>
+<nav class="tally" aria-label="Groups">{"".join(tally)}</nav></header>
+{"".join(sections)}
+</div></body></html>
+'''
+    page = page.replace('<a href="http', '<a target="_blank" rel="noopener" href="http')
+    (root / "index.html").write_text(page)
+    counts = ", ".join([f"{len(buckets[g['id']])} {g['count']}" for g in groups] + [f"{len(unchanged)} unchanged"])
+    print(f"Index: {counts}, {len(mine)} yours, {len(gone)} gone, {len(skipped)} skipped · {root / 'index.html'}")
+
+
+if __name__ == "__main__":
+    main()

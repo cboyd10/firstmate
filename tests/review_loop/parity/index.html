@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PR reviews</title><style>/* Index page: one reading column; groups in the order you act on them; each PR a row with its reasons as chips. Same tokens as the review guide. From the approved mockup. */
+:root{
+  --ground:#f5f7f8; --surface:#ffffff; --sunk:#eef1f3; --ink:#1b2328; --muted:#5b6870; --line:#d9dfe3;
+  --accent:#1f6f78;
+  --block:#b42318; --block-bg:#fdecea; --nonblock:#9a6700; --nonblock-bg:#fff4d6;
+  --question:#1d5fb8; --question-bg:#e8f0fc; --met:#1e7a46; --met-bg:#e5f4ea; --other:#5b6870; --other-bg:#eceff1;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  color-scheme:dark;
+  --ground:#12171a; --surface:#192024; --sunk:#141a1d; --ink:#e3e9ec; --muted:#9aa8b0; --line:#2c363c;
+  --accent:#5fb7c0;
+  --block:#ff8a80; --block-bg:#3a1d1b; --nonblock:#f0c060; --nonblock-bg:#33290f; --question:#8db8f5; --question-bg:#16263d;
+  --met:#7fd3a0; --met-bg:#15301f; --other:#9aa8b0; --other-bg:#232c31;
+}}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ground:#12171a; --surface:#192024; --sunk:#141a1d; --ink:#e3e9ec; --muted:#9aa8b0; --line:#2c363c;
+  --accent:#5fb7c0;
+  --block:#ff8a80; --block-bg:#3a1d1b; --nonblock:#f0c060; --nonblock-bg:#33290f; --question:#8db8f5; --question-bg:#16263d;
+  --met:#7fd3a0; --met-bg:#15301f; --other:#9aa8b0; --other-bg:#232c31;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.5}
+.wrap{max-width:900px;margin:0 auto;padding-block:24px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:28px}
+a{color:var(--accent)}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+code,.mono{font-family:var(--mono);font-size:13px}
+header{display:grid;gap:6px}
+.label{text-transform:uppercase;letter-spacing:.08em;font-size:12px;font-weight:600;color:var(--muted)}
+h1{margin:0;font-size:26px;line-height:1.2;text-wrap:balance}
+.meta{color:var(--muted);font-size:14px;display:flex;flex-wrap:wrap;gap:4px 16px}
+.tally{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.tally a{display:flex;align-items:center;gap:8px;text-decoration:none;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px 12px 4px 6px;font-size:14px}
+.tally b{font-variant-numeric:tabular-nums}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;margin-left:4px}
+section{display:grid;gap:10px}
+h2{margin:0;font-size:18px;display:flex;align-items:baseline;gap:10px}
+h2 .n{font-variant-numeric:tabular-nums;color:var(--muted);font-weight:500;font-size:15px}
+.hint{margin:0;color:var(--muted);font-size:14px;max-width:65ch}
+.rows{display:grid;gap:8px}
+.row{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:12px 14px;display:grid;grid-template-columns:1fr auto;gap:6px 16px;align-items:start}
+.attn .row{border-left-color:var(--block)}
+.ready .row{border-left-color:var(--met)}
+.wait .row{border-left-color:var(--other)}
+.mine .row.t-attn{border-left-color:var(--block)}
+.mine .row.t-ready{border-left-color:var(--met)}
+.mine .row.t-wait,.mine .row.t-unchanged{border-left-color:var(--other)}
+.title{font-weight:600;line-height:1.35}
+.title .id{font-family:var(--mono);font-weight:500;font-size:13px;color:var(--muted);margin-right:6px}
+.sub{grid-column:1;color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;gap:2px 12px}
+.chips{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:12.5px;border-radius:999px;padding:2px 10px;border:1px solid transparent;white-space:nowrap}
+.c-block{background:var(--block-bg);color:var(--block)}
+.c-q{background:var(--question-bg);color:var(--question)}
+.c-nb{background:var(--nonblock-bg);color:var(--nonblock)}
+.c-met{background:var(--met-bg);color:var(--met)}
+.c-other{background:var(--other-bg);color:var(--other)}
+.c-build{background:var(--met-bg);color:var(--met)}
+.c-fail{background:var(--block-bg);color:var(--block)}
+.c-size{background:transparent;color:var(--muted);border:1px solid var(--line)}
+.c-gap{background:transparent;color:var(--other);border:1px dashed var(--other)}
+.rules{font-size:13.5px}
+.rules table{border-collapse:collapse;width:100%}
+.rules td,.rules th{text-align:left;vertical-align:top;padding:6px 8px;border-top:1px solid var(--line)}
+.tbox{overflow-x:auto}
+.open{grid-column:2;grid-row:1;font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
+.open::after{content:" →"}
+details.group{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+details.group>summary{cursor:pointer;padding:12px 14px;font-weight:600;list-style-position:inside}
+details.group>summary .n{color:var(--muted);font-weight:500;margin-left:6px;font-variant-numeric:tabular-nums}
+details.group .body{padding:0 14px 14px;display:grid;gap:8px}
+.lite{display:grid;grid-template-columns:1fr auto;gap:2px 16px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.lite:first-child{border-top:0}
+.lite .why{grid-column:1/-1;color:var(--muted);font-size:13px}
+.skipgrp{display:grid;gap:4px}
+.skipgrp h3{margin:8px 0 0;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.empty{color:var(--muted);font-size:14px;margin:0}
+@media (max-width:560px){
+  .row{grid-template-columns:1fr}
+  .open{grid-column:1;grid-row:auto}
+  .lite{grid-template-columns:1fr}
+}
+</style></head>
+<body><div class="wrap">
+<header><div class="label">PR reviews</div><h1>What changed since your last run</h1>
+<div class="meta"><span>This run: Wed Nov 25, 9:00 AM</span><span>Previous run: Tue Nov 24, 9:00 AM</span><span>9 PRs in your inbox · 3 skipped</span></div>
+<nav class="tally" aria-label="Groups"><a href="#attention"><span class="dot" style="background:var(--block)"></span>Needs your attention <b>2</b></a><a href="#ready"><span class="dot" style="background:var(--met)"></span>Ready to merge <b>1</b></a><a href="#mine"><span class="dot" style="background:var(--accent)"></span>Your PRs <b>2</b></a><a href="#waiting"><span class="dot" style="background:var(--nonblock)"></span>Waiting <b>1</b></a><a href="#unchanged"><span class="dot" style="background:var(--other)"></span>No change <b>1</b></a></nav></header>
+<section id="attention" class="attn"><h2><span class="n">1</span>Needs your attention</h2><p class="hint">New commits since your review, a new message in a thread you started, replied in, or were mentioned in, or blocking findings you haven't dismissed.</p><div class="rows"><article class="row"><div class="title"><span class="id">roombook #412</span>FAC-318 Cancel a booking (back end)</div><a class="open" href="FAC-roombook-1/guide.html">Open guide</a><div class="sub"><span>by Dana Whitfield</span><span>task FAC-318 of story FAC-301</span><span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">Bitbucket</a></span></div><div class="chips"><span class="chip c-other">1 thing in the way</span><span class="chip c-other">1 new message for you</span><span class="chip c-block">1 new task</span><span class="chip c-block">1 blocking finding</span><span class="chip c-q">1 question · raise in person</span><span class="chip c-other">1 dismissed</span><span class="chip c-met">Approved by 1</span><span class="chip c-build">Build passed</span><span class="chip c-build">Can merge</span><span class="chip c-size">4 files · +43 −0</span></div></article><article class="row"><div class="title"><span class="id">roombook #412</span>FAC-318 Cancel a booking (back end)</div><a class="open" href="FAC-roombook-11/guide.html">Open guide</a><div class="sub"><span>by Dana Whitfield</span><span>task FAC-318 of story FAC-301</span><span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">Bitbucket</a></span></div><div class="chips"><span class="chip c-other">1 thing in the way</span><span class="chip c-fail">Review failed this run; retried next run</span><span class="chip c-other">New commits</span><span class="chip c-block">1 blocking finding</span><span class="chip c-q">1 question · raise in person</span><span class="chip c-other">1 dismissed</span><span class="chip c-met">Approved by 1</span><span class="chip c-build">Build passed</span><span class="chip c-build">Can merge</span><span class="chip c-size">4 files · +43 −0</span></div></article></div></section><section id="ready" class="ready"><h2><span class="n">2</span>Ready to merge</h2><p class="hint">Build green, at least one approval and no Needs work, no open tasks, Bitbucket says it can merge (no conflicts, merge checks pass), and a finished review of the latest commit with no blocking findings you haven't dismissed.</p><div class="rows"><article class="row"><div class="title"><span class="id">roombook #412</span>FAC-318 Cancel a booking (back end)</div><a class="open" href="FAC-roombook-2/guide.html">Open guide</a><div class="sub"><span>by Dana Whitfield</span><span>task FAC-318 of story FAC-301</span><span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">Bitbucket</a></span></div><div class="chips"><span class="chip c-other">Nothing blocks approval</span><span class="chip c-q">1 question · raise in person</span><span class="chip c-other">2 dismissed</span><span class="chip c-met">Approved by 1</span><span class="chip c-build">Build passed</span><span class="chip c-build">Can merge</span><span class="chip c-size">4 files · +43 −0</span></div></article></div></section><section id="mine" class="mine"><h2><span class="n">3</span>Your PRs</h2><p class="hint">PRs you wrote, grouped by the same rules: red needs you, green is ready to merge.</p><div class="rows"><article class="row t-attn"><div class="title"><span class="id">roombook #412</span>FAC-318 Cancel a booking (back end)</div><a class="open" href="FAC-roombook-5/guide.html">Open guide</a><div class="sub"><span>reviewers: Sam Rivera, Marcus Ortiz</span><span>task FAC-318 of story FAC-301</span><span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">Bitbucket</a></span></div><div class="chips"><span class="chip c-other">1 thing in the way</span><span class="chip c-nb">2 open tasks</span><span class="chip c-block">1 blocking finding</span><span class="chip c-q">1 question · raise in person</span><span class="chip c-other">1 dismissed</span><span class="chip c-block">Needs work</span><span class="chip c-met">Approved by 1</span><span class="chip c-build">Build passed</span><span class="chip c-fail">Conflicts with master</span><span class="chip c-size">4 files · +43 −0</span></div></article><article class="row t-ready"><div class="title"><span class="id">roombook #412</span>&lt;b&gt;bold&lt;/b&gt; &amp; more</div><a class="open" href="FAC-roombook-6/guide.html">Open guide</a><div class="sub"><span>reviewers: Sam Rivera, Marcus Ortiz</span><span>task FAC-318 of story FAC-301</span><span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">Bitbucket</a></span></div><div class="chips"><span class="chip c-other">Nothing blocks approval</span><span class="chip c-q">1 question · raise in person</span><span class="chip c-other">2 dismissed</span><span class="chip c-met">Approved by 1</span><span class="chip c-build">Build passed</span><span class="chip c-build">Can merge</span><span class="chip c-size">4 files · +43 −0</span></div></article></div></section><section id="waiting" class="wait"><h2><span class="n">4</span>Waiting</h2><p class="hint">Something changed, but nothing is waiting on you.</p><div class="rows"><article class="row"><div class="title"><span class="id">roombook #412</span>FAC-318 Cancel a booking (back end)</div><a class="open" href="FAC-roombook-3/guide.html">Open guide</a><div class="sub"><span>by Dana Whitfield</span><span>task FAC-318 of story FAC-301</span><span><a target="_blank" rel="noopener" href="https://bitbucket.example.edu/projects/FAC/repos/roombook/pull-requests/412">Bitbucket</a></span></div><div class="chips"><span class="chip c-other">Nothing blocks approval</span><span class="chip c-q">1 question · raise in person</span><span class="chip c-other">2 dismissed</span><span class="chip c-other">Build running</span><span class="chip c-build">Can merge</span><span class="chip c-size">4 files · +43 −0</span></div></article></div></section><section id="unchanged"><details class="group"><summary>No change since last run<span class="n">1</span></summary><div class="body"><div class="lite"><span><span class="mono">roombook #412</span> FAC-318 Cancel a booking (back end)</span><a href="FAC-roombook-4/guide.html">Open guide</a><span class="why">Reviewed at <code>9f8e7d6</code>. Nothing blocks approval.</span></div></div></details></section><section id="gone"><h2><span class="n">5</span>No longer in your inbox</h2><p class="hint">Merged, declined, or you were removed as reviewer. Guides stay until you delete the folder.</p><details class="group"><summary>Left the inbox<span class="n">2</span></summary><div class="body"><div class="lite"><span><span class="mono">roombook #412</span> FAC-318 Cancel a booking (back end)</span><a href="FAC-roombook-7/guide.html">Open guide</a><span class="why">Merged Tue Nov 24, 10:00 AM. Last reviewed at <code>9f8e7d6</code>.</span></div><div class="lite"><span><span class="mono">roombook #412</span> FAC-318 Cancel a booking (back end)</span><a href="FAC-roombook-8/guide.html">Open guide</a><span class="why">You were removed as a reviewer . Last reviewed at <code>9f8e7d6</code>.</span></div></div></details></section><section id="stale"><h2><span class="n">6</span>Not in the latest run</h2><p class="hint">Reviewed by URL, or not listed by the latest batch run.</p><details class="group"><summary>Earlier guides<span class="n">2</span></summary><div class="body"><div class="lite"><span><span class="mono">roombook #412</span> FAC-318 Cancel a booking (back end)</span><a href="FAC-roombook-10/guide.html">Open guide</a><span class="why">Last run . 1 thing in the way.</span></div><div class="lite"><span><span class="mono">roombook #412</span> FAC-318 Cancel a booking (back end)</span><a href="FAC-roombook-9/guide.html">Open guide</a><span class="why">Last run Sun Nov 1, 9:00 AM. 1 thing in the way.</span></div></div></details></section><section id="skipped"><h2><span class="n">7</span>Skipped this run</h2><details class="group"><summary>Not reviewed, with the reason<span class="n">3</span></summary><div class="body"><div class="skipgrp"><h3>Draft</h3><div class="lite"><span><span class="mono">roombook #70</span> WIP (yours)</span><a target="_blank" rel="noopener" href="https://bb.test/70">Bitbucket</a><span class=why>Review by URL when you want an early look.</span></div></div><div class="skipgrp"><h3>Bot authors</h3><div class="lite"><span><span class="mono">roombook #80</span> Bump</span><a target="_blank" rel="noopener" href="https://bb.test/80">Bitbucket</a></div></div><div class="skipgrp"><h3>No Jira key in the title</h3><div class="lite"><span><span class="mono">roombook #90</span> Tidy</span><a target="_blank" rel="noopener" href="https://bb.test/90">Bitbucket</a><span class=why>Review by URL to get a guide without Purpose or Coverage.</span></div></div></div></details></section><section id="grouping" class="rules"><details class="group"><summary>How PRs are grouped</summary><div class="body">
+<p class="hint">Each PR lands in one group, checked top to bottom. A script decides from what Bitbucket reports and what the review found; Claude never picks the group.</p>
+<div class="tbox"><table><tbody>
+<tr><th>Needs your attention</th><td>A new message from someone else in a thread you started, replied in, or were mentioned in. As reviewer: new commits since your review, or blocking findings you haven't dismissed. As author: Needs work, open tasks, failing build, or conflicts.</td></tr>
+<tr><th>Ready to merge</th><td>Build green, at least one approval and no Needs work, no open tasks, Bitbucket's merge check passes (no conflicts, no vetoes), and the latest commit has a finished review with no blocking findings you haven't dismissed. A PR whose review failed or hasn't run waits.</td></tr>
+<tr><th>No change</th><td>Nothing above changed since the last run.</td></tr>
+<tr><th>Waiting</th><td>Everything else: waiting on other reviewers or on the author.</td></tr>
+</tbody></table></div>
+<p class="hint">Edited or deleted comments refresh the guide's comments section but don't count as new messages.</p></div></details></section>
+</div></body></html>
