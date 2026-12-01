@@ -1,0 +1,32 @@
+{
+  "contract": 1,
+  "loop": "review-loop",
+  "name": "review-github-pr",
+  "tracker": "GitHub",
+  "slots": {
+    "url":     {"value": {"pattern": "https://github\\.com/(?P<owner>[\\w.-]+)/(?P<repo>[\\w.-]+)/pull/(?P<number>\\d+)",
+                          "example": "https://github.com/lead/recipes/pull/57",
+                          "folder": "{owner}-{repo}-{number}"}},
+    "root":    {"value": "gh-pr-reviews"},
+    "setup":   {"file": "README.md#Setup (once)"},
+    "inbox":   {"run": "gh_open_prs --inbox"},
+    "fetch":   {"run": "gh_pr_fetch {url}"},
+    "gone":    {"run": "gh_pr_fetch --gone {url}"},
+    "skip":    {"value": {"draft": true, "bots": "bot-authors.txt", "no_issue": "fetch"}},
+    "scope":   {"file": "~/.agents/skills/github-formats/REVIEW-SCOPE.md",
+                "value": {"module": "~/.agents/skills/github-formats/scripts/gh_review_scope.py",
+                          "rulesets": ["shared-ruleset", "personal-ruleset"]}},
+    "facts":   {"value": {"module": "scripts/gh_review_facts.py"}},
+    "hygiene": {"file": "SKILL.md#Hygiene"},
+    "wording": {"value": {"tracker": "GitHub",
+                          "file_url": "{pr_url}/files#diff-{file_sha256}",
+                          "issue_url": "https://github.com/{repo}/issues/{number}",
+                          "issue_key": "(?P<repo>[\\w.-]+/[\\w.-]+)#(?P<number>\\d+)",
+                          "issue_class": "issue",
+                          "diff_tab": "in the Files changed tab",
+                          "pr_comment": "the Conversation tab's comment box",
+                          "open_in": "Open in GitHub",
+                          "truncated": "truncated by GitHub",
+                          "index_title": "GitHub PR reviews"}}
+  }
+}

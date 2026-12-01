@@ -300,4 +300,6 @@ front end, infra (the repo names none)".
 reviewed: the whole issue, its binding sections, and how a departure from
 the planned approach is judged. pickup-github-issue hands review-checks
 `scripts/gh_review_scope.py`, which reads the issue into the brief's Issue
-section and its criteria rows. Not needed when writing an issue.
+section and its criteria rows; review-github-pr hands it to review-loop.
+`scripts/gh_threads.py` reads a pull request's comment threads for both.
+Not needed when writing an issue.

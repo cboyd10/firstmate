@@ -1,7 +1,8 @@
 """A fake `gh` on PATH for the GitHub connectors' script tests: a small simulated GitHub kept in a JSON file, so gh_release's
 writes are what gh_intake reads back, and a pickup's pull request is what its next command reads.
 
-It answers only the commands gh_release, gh_intake, gh_pickup_start, and gh_pickup_pr run, records every call,
+It answers only the commands gh_release, gh_intake, gh_pickup_start, gh_pickup_pr, and review-github-pr's
+scripts run, records every call,
 and fails (exit 99) on anything else, so a script that starts running a new
 command fails its test until the fake learns it on purpose.
 
@@ -12,8 +13,10 @@ command fails its test until the fake learns it on purpose.
     fake.calls      # every argv, in order
     fake.issue("lead/recipes", 41)
     fake.add_pr("lead/recipes", 57, head="issue-12")      # a pull request; .pr(repo, n) reads it back
+    fake.add_pr("ann/tools", 8, head="fix", author="ann", review_requests=["lead"], diff=DIFF)  # a PR to review
 """
 
+import fcntl
 import json
 import os
 import pathlib
@@ -77,13 +80,25 @@ class FakeGh:
         self.update(change)
         return self
 
-    def add_pr(self, repo, number, head, base="main", title="", draft=False, state="OPEN", checks=None, threads=()):
+    def add_pr(self, repo, number, head, base="main", title="", draft=False, state="OPEN", checks=None, threads=(),
+               author=None, body="", head_oid=None, updated="2026-11-30T09:00:00Z", merge_state="CLEAN",
+               review_decision=None, review_requests=(), reviews=(), comments=(), closing=(), diff="", files=(),
+               closed_at=None):
         """checks: None (no checks reported) or [{"name", "state": pass|fail|pending, "url"}].
-        threads: [{"id", "path", "line", "isResolved", "comments": [{"author", "body"}]}]."""
+        threads: [{"id", "path", "line", "isResolved", "comments": [{"author", "body", "id"?, "at"?}],
+        "isOutdated"?, "diffSide"?, "originalLine"?}]. author: a login (default the signed-in user);
+        "app/name" is a bot. reviews: [{"author", "state", "body"?, "at"?}]; comments: [{"author", "body",
+        "id"?, "at"?}]; closing: ["owner/repo#N"]; diff: what `gh pr diff` prints (None: too large);
+        files: [{"path", "changeType"}]."""
         def change(s):
             r = s["repos"][repo]
-            r["prs"][str(number)] = {"number": number, "head": head, "base": base, "title": title, "body": "",
-                                     "draft": draft, "state": state, "checks": checks, "threads": list(threads)}
+            r["prs"][str(number)] = {"number": number, "head": head, "base": base, "title": title, "body": body,
+                                     "draft": draft, "state": state, "checks": checks, "threads": list(threads),
+                                     "author": author or s["user"], "head_oid": head_oid or f"{head}-oid",
+                                     "updated": updated, "merge_state": merge_state, "review_decision": review_decision,
+                                     "review_requests": list(review_requests), "reviews": list(reviews),
+                                     "comments": list(comments), "closing": list(closing), "diff": diff,
+                                     "files": list(files), "closed_at": closed_at}
             r["next"] = max(r["next"], number + 1)
         self.update(change)
         return self
@@ -204,9 +219,12 @@ def run(state, args):
     if args[:2] == ["issue", "view"]:
         pos, opts = _opts(args[2:])
         issue = repo_of(opts["--repo"])["issues"].get(pos[0])
-        if issue is None or opts.get("--json") != "labels":
+        if issue is None or opts.get("--json") not in ("labels", "number,title,body,url,state,labels"):
             raise Fail(f"GraphQL: Could not resolve to an issue or pull request with the number of {pos[0]}.")
-        return json.dumps({"labels": [{"name": l} for l in issue["labels"]]})
+        full = {"number": issue["number"], "title": issue["title"], "body": issue["body"], "state": issue["state"],
+                "url": f"https://github.com/{opts['--repo']}/issues/{issue['number']}",
+                "labels": [{"name": l} for l in issue["labels"]]}
+        return json.dumps({k: full[k] for k in opts["--json"].split(",")})
     if args[:2] == ["issue", "edit"]:
         pos, opts = _opts(args[2:])
         r = repo_of(opts["--repo"])
@@ -257,7 +275,7 @@ def pr_command(state, args, repo_of):
         r["next"] += 1
         r["prs"][str(number)] = {"number": number, "head": opts["--head"], "base": opts["--base"], "title": opts["--title"],
                                  "body": pathlib.Path(opts["--body-file"]).read_text(), "draft": "--draft" in args,
-                                 "state": "OPEN", "checks": None, "threads": []}
+                                 "state": "OPEN", "checks": None, "threads": [], "author": state["user"]}
         return f"https://github.com/{opts['--repo']}/pull/{number}\n"
     pr = r["prs"].get(pos[0]) if pos else None
     if pr is None:
@@ -268,6 +286,16 @@ def pr_command(state, args, repo_of):
     if args[0] == "ready":
         pr["draft"] = False
         return ""
+    if args[0] == "view":
+        if opts.get("--json") != "state,closedAt,mergedAt":
+            raise Fail("fake gh: unexpected pr view fields", 99)
+        closed = pr.get("closed_at")
+        return json.dumps({"state": pr["state"], "closedAt": closed, "mergedAt": closed if pr["state"] == "MERGED" else None})
+    if args[0] == "diff":
+        if pr.get("diff") is None:
+            raise Fail("could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of "
+                       "files (300). Consider using 'List pull requests files' API or locally cloning the repository instead.")
+        return pr.get("diff", "")
     if args[0] == "checks":
         if pr["checks"] is None:
             raise Fail(f"no checks reported on the '{pr['head']}' branch")
@@ -338,12 +366,17 @@ def graphql(state, opts, repo_of):
                             t["isResolved"] = True
                         return json.dumps({"data": {}})
         raise Fail(f"Could not resolve to a node with the global id of '{fields['thread']}'")
+    if "search(query:" in query:
+        nodes = [_pr_node(state, name, pr) for name, r in state["repos"].items() for pr in r["prs"].values()
+                 if _matches(state, name, pr, strings.get("q") or fields.get("q", ""))]
+        return json.dumps({"data": {"search": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}})
     if "pullRequest(number:" in query:
-        pr = repo_of(f"{fields['owner']}/{fields['name']}")["prs"][fields["number"]]
-        nodes = [{"id": t["id"], "isResolved": t["isResolved"], "path": t.get("path"), "line": t.get("line"),
-                  "comments": {"nodes": [{"author": {"login": c["author"]}, "body": c["body"]} for c in t["comments"]]}}
-                 for t in pr["threads"]]
-        return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}})
+        name = f"{fields['owner']}/{fields['name']}"
+        pr = repo_of(name)["prs"].get(fields["number"])
+        if pr is None:
+            return json.dumps({"data": {"repository": {"pullRequest": None}},
+                               "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest"}]}), 1
+        return json.dumps({"data": {"repository": {"pullRequest": _pr_node(state, name, pr)}}})
     name = f"{fields['owner']}/{fields['name']}"
     if name not in state["repos"]:
         return json.dumps({"data": {"repository": None},
@@ -370,8 +403,90 @@ def graphql(state, opts, repo_of):
     return json.dumps(out)
 
 
+def _author(login):
+    if login is None:
+        return None
+    if login.startswith("app/"):
+        return {"__typename": "Bot", "login": login[4:]}
+    return {"__typename": "User", "login": login, "name": login.title()}
+
+
+def _pr_node(state, repo_name, pr):
+    """Every field any GitHub script selects on a pull request: callers read what they asked for."""
+    n = [0]
+
+    def nid(prefix, given):
+        n[0] += 1
+        return given or f"{prefix}_{pr['number']}_{n[0]}"
+    checks = pr.get("checks")
+    rollup = None if checks is None else {"state": "FAILURE" if any(c["state"] == "fail" for c in checks) else
+                                          "PENDING" if any(c["state"] == "pending" for c in checks) else "SUCCESS"}
+    threads = [{"id": t["id"], "isResolved": t["isResolved"], "isOutdated": t.get("isOutdated", False),
+                "path": t.get("path"), "line": t.get("line"), "originalLine": t.get("originalLine", t.get("line")),
+                "diffSide": t.get("diffSide", "RIGHT"),
+                "comments": {"nodes": [{"id": nid("PRRC", c.get("id")), "author": _author(c["author"]),
+                                        "createdAt": c.get("at", "2026-11-30T10:00:00Z"), "body": c["body"]}
+                                       for c in t["comments"]]}} for t in pr.get("threads", [])]
+    comments = [{"id": nid("IC", c.get("id")), "author": _author(c["author"]), "createdAt": c.get("at", "2026-11-30T10:00:00Z"),
+                 "body": c["body"]} for c in pr.get("comments", [])]
+    reviews = [{"id": nid("PRR", r.get("id")), "author": _author(r["author"]), "submittedAt": r.get("at", "2026-11-30T10:00:00Z"),
+                "body": r.get("body", ""), "state": r["state"]} for r in pr.get("reviews", [])]
+    latest = {}
+    for r in pr.get("reviews", []):
+        latest[r["author"]] = r
+    total = len(comments) + sum(len(t["comments"]["nodes"]) for t in threads) + sum(1 for r in reviews if r["body"])
+    return {
+        "number": pr["number"], "url": f"https://github.com/{repo_name}/pull/{pr['number']}", "title": pr["title"],
+        "body": pr.get("body", ""), "isDraft": pr["draft"], "state": pr["state"], "updatedAt": pr.get("updated"),
+        "totalCommentsCount": total, "headRefName": pr["head"], "baseRefName": pr["base"],
+        "headRefOid": pr.get("head_oid") or f"{pr['head']}-oid",
+        "repository": {"nameWithOwner": repo_name, "name": repo_name.split("/")[1]},
+        "author": _author(pr.get("author", state["user"])), "reviewDecision": pr.get("review_decision"),
+        "mergeStateStatus": pr.get("merge_state", "CLEAN"),
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]},
+        "closingIssuesReferences": {"nodes": [{"number": int(ref.split("#")[1]),
+                                               "repository": {"nameWithOwner": ref.split("#")[0]}}
+                                              for ref in pr.get("closing", [])]},
+        "reviewRequests": {"nodes": [{"requestedReviewer": {"login": l, "name": l.title()}}
+                                     for l in pr.get("review_requests", [])]},
+        "latestReviews": {"nodes": [{"author": _author(a), "state": r["state"]} for a, r in latest.items()]},
+        "files": {"nodes": [dict(f) for f in pr.get("files", [])]},
+        "reviewThreads": {"nodes": threads}, "comments": {"nodes": comments}, "reviews": {"nodes": reviews},
+    }
+
+
+def _matches(state, repo_name, pr, q):
+    """The search qualifiers GitHub scripts use: is:pr is:open archived:false, author:, -author:,
+    review-requested:, reviewed-by:."""
+    for term in q.split():
+        key, _, value = term.partition(":")
+        if term in ("is:pr", "archived:false"):
+            continue
+        if term == "is:open":
+            if pr["state"] != "OPEN":
+                return False
+        elif key == "author":
+            if pr.get("author", state["user"]) != value:
+                return False
+        elif key == "-author":
+            if pr.get("author", state["user"]) == value:
+                return False
+        elif key == "review-requested":
+            if value not in pr.get("review_requests", []):
+                return False
+        elif key == "reviewed-by":
+            if not any(r["author"] == value for r in pr.get("reviews", [])):
+                return False
+        else:
+            raise Fail(f"fake gh: unexpected search term {term!r}", 99)
+    return True
+
+
 def main(argv):
     path = pathlib.Path(argv[1])
+    # review_intake fetches in parallel: one call at a time reads and writes the state file.
+    lock = open(path.with_suffix(".lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
     state = json.loads(path.read_text())
     args = argv[2:]
     state["calls"].append(args)

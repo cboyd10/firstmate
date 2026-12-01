@@ -71,3 +71,22 @@ class IssueLinesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PullRequestTest(unittest.TestCase):
+    """A pull request review hands the linked issues as a list (review-github-pr's bundle)."""
+
+    def test_no_linked_issue_is_the_no_issue_section(self):
+        lines = scope.issue_lines([], [], this="this PR")
+        self.assertEqual(lines[0], "## Issue")
+        self.assertIn("No linked issue: Purpose and Coverage are omitted.", lines[2])
+        self.assertEqual(scope.issue_corpus([]), "")
+        self.assertFalse(scope.has_planned_criteria([]))
+
+    def test_a_linked_issue_says_how_it_is_linked(self):
+        linked = {**issue(), "linked": "closing reference"}
+        lines = scope.issue_lines([linked], ["lead/recipes#41"], this="this PR")
+        self.assertTrue(lines[0].startswith("## Issue lead/recipes#41 (OPEN, afk): "))
+        self.assertIn("The whole issue holds this PR. Linked by its closing reference. Binding:", lines[2])
+        self.assertEqual(lines, scope.issue_lines(linked, ["lead/recipes#41"], this="this PR"))
+        self.assertNotIn("Linked by", scope.issue_lines(issue(), ["issue-41"])[2])

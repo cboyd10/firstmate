@@ -51,7 +51,7 @@ STATUS = {"met": ("met", "Met"), "not_met": ("block", "Not met"), "cant_tell": (
           "elsewhere": ("other", "Another task"), "na": ("other", "n/a")}
 VERDICT_TONE = {"addressed": "met", "preference": "other", "question": "question"}
 CLAMP_CHARS = 420
-ID_TOKEN = re.compile(r"\{([A-Za-z][\w.:-]*)\}")
+ID_TOKEN = re.compile(r"\{([A-Za-z][\w.:/#-]*)\}")  # an issue key may hold / and # (owner/repo#12)
 
 
 # ---------- format checks, one per file ----------
@@ -194,7 +194,7 @@ def inline(ctx, text, where, strict=True):
     """Text with {ID} links and `code`. strict=False (history, comments-only
     guides) shows an unresolved ID as plain text instead of failing."""
     out, pos = [], 0
-    for m in re.finditer(r"\{([A-Za-z][\w.:-]*)\}|`([^`]+)`", text or ""):
+    for m in re.finditer(ID_TOKEN.pattern + r"|`([^`]+)`", text or ""):
         out.append(esc(text[pos:m.start()]))
         out.append(ctx.refs.link(m.group(1), where, strict) if m.group(1) else f"<code>{esc(m.group(2))}</code>")
         pos = m.end()
@@ -319,7 +319,7 @@ class Ctx:
             return None
 
     def issue_url(self, key):
-        return self.connector.fill("issue_url", key=key)
+        return self.connector.issue_url(key)
 
     def issue_link(self, key, text=None):
         cls = self.connector.wording("issue_class")

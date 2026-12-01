@@ -33,6 +33,7 @@ WORDING = ("tracker", "file_url", "issue_url", "issue_key", "issue_class", "diff
 FACTS = ("chips", "issue_header", "subtask_label", "index_issue", "index_chips", "index_group",
          "GROUPS", "RULE_ROWS", "SKIP_REASONS", "GONE")
 NO_ISSUE = ("skip", "fetch")
+URL_FILLS = {"pr_url", "file", "file_sha256"}
 ENV_VAR = re.compile(r"\{([A-Z][A-Z0-9_]+)\}")
 
 
@@ -192,6 +193,12 @@ class Connector:
             return got.rstrip("/")
         template = ENV_VAR.sub(env, self.wording(wording_key))
         return re.sub(r"\{(\w+)\}", lambda m: str(values[m.group(1)]), template)
+
+    def issue_url(self, key):
+        """An issue's link: issue_url filled with {key} and the issue_key pattern's named groups
+        (a key like owner/repo#12 gives {repo} and {number})."""
+        m = re.fullmatch(self.wording("issue_key"), key)
+        return self.fill("issue_url", **(m.groupdict() if m else {}), key=key)
 
     # -- paths and commands
 
@@ -385,9 +392,15 @@ class Connector:
             if len(set(ENV_VAR.findall(str(v.get(key, ""))))) > 1:
                 p.append(f"value.{key} may name one environment variable")
         try:
-            re.compile(str(v.get("issue_key", "")))
+            groups = set(re.compile(str(v.get("issue_key", ""))).groupindex)
         except re.error as error:
             p.append(f"value.issue_key doesn't compile: {error}")
+            groups = set()
+        for key, allowed in (("file_url", URL_FILLS), ("issue_url", {"key"} | groups)):
+            for name in re.findall(r"\{(\w+)\}", str(v.get(key, ""))):
+                if name not in allowed and not ENV_VAR.fullmatch(f"{{{name}}}"):
+                    p.append(f"value.{key} uses {{{name}}}; it may use " + ", ".join(sorted(allowed))
+                             + " and one environment variable")
         return p
 
 

@@ -91,7 +91,8 @@ Rules:
 - `facts.value.module` is a `.py` file that imports and has every name in
   The facts module below.
 - `wording.value` has every key in The wording below; `issue_key`
-  compiles; a URL template names at most one environment variable.
+  compiles; a URL template uses only its placeholders in The wording and
+  at most one environment variable.
 
 ## The inbox item
 
@@ -104,7 +105,9 @@ reviewer items first. An ITEM:
      "reviewers": [{"name", "display", "status"}],
      "tracker": {"listing": {...}, ...}}
 
-A PR in both roles is listed once per role; the loop keeps the first.
+An item may add `"bot": true` when the tracker marks its author as an app
+or bot; a batch skips it as the bots file's authors are skipped. A PR in
+both roles is listed once per role; the loop keeps the first.
 `updated` and `comment_count` route the PR (a change in either is the
 comments route), so they must change when a comment is added, edited, or
 deleted. `tracker.listing` is copied into run.json's `listing` for the
@@ -204,7 +207,7 @@ written.
 |---|---|
 | `tracker` | the tracker's name in running text |
 | `file_url` | a changed file's link: `{pr_url}`, `{file}`, `{file_sha256}` |
-| `issue_url` | an issue's link: `{key}` |
+| `issue_url` | an issue's link: `{key}`, and any named group of `issue_key` (`{repo}`, `{number}` for a key like `owner/repo#12`) |
 | `issue_key` | a regular expression matching an issue key in review text, linked to `issue_url` |
 | `issue_class` | the CSS class on issue links |
 | `diff_tab` | where an inline comment is posted ("in the Files tab") |

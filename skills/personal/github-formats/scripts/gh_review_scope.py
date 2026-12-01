@@ -14,10 +14,14 @@ can't know itself:
 
 An issue record is one dict: {"repo": "owner/repo", "number": 41, "title",
 "body" (the posted body, github-formats' sections), "url", "state",
-"labels"}. Sections are parsed with github-formats' gh_tables, so a
+"labels"}, and from review-github-pr's fetch also "linked" (closing
+reference, or issue-N branch). A pull request review hands issue_lines,
+issue_corpus, and has_planned_criteria a list of them, empty without a
+linked issue. Sections are parsed with github-formats' gh_tables, so a
 missing section gives nothing, never an exception.
 
-As a module only: pickup-github-issue hands it to review-checks.
+As a module only: pickup-github-issue hands it to review-checks, and
+review-github-pr to review-loop.
 """
 
 import pathlib
@@ -48,10 +52,17 @@ def summary(issue, key):
 
 
 def issue_lines(issue, keys, this="this pickup"):
-    """The brief's Issue section: the whole posted body, which is the plan (REVIEW-SCOPE.md, Scope)."""
+    """The brief's Issue section: the whole posted body, which is the plan (REVIEW-SCOPE.md, Scope). A pull
+    request review hands a list, its linked issues: none gives the no-issue section."""
+    if isinstance(issue, list):
+        if not issue:
+            return ["## Issue", "", "No linked issue: Purpose and Coverage are omitted. Write a no-issue review "
+                    "(REVIEW-SCOPE.md, Scope).", ""]
+        return [line for i in issue for line in issue_lines(i, keys, this)]
     labels = ", ".join(issue.get("labels", [])) or "no labels"
+    linked = f" Linked by its {issue['linked']}." if issue.get("linked") else ""
     return [f"## Issue {issue['repo']}{ref(issue)} ({issue.get('state', 'OPEN')}, {labels}): {issue['title']}", "",
-            f"The whole issue holds {this}. Binding: {', '.join(BINDING)}. The rest is the planned approach "
+            f"The whole issue holds {this}.{linked} Binding: {', '.join(BINDING)}. The rest is the planned approach "
             "(REVIEW-SCOPE.md).", "", issue.get("body", "").strip(), ""]
 
 

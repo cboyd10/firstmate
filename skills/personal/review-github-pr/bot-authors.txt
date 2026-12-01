@@ -1,0 +1,3 @@
+# GitHub logins whose pull requests a batch review skips, one per line.
+# GitHub Apps (dependabot, renovate, and any login GitHub shows as name[bot]
+# or app/name) are skipped without being listed here.

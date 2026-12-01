@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""
+gh_pr_fetch: fetch one GitHub pull request and its linked issue as a PR
+BUNDLE's fetch part (review-loop CONTRACT.md), or record why it left the
+inbox.
+
+Usage:
+  gh_pr_fetch PR-URL          {"runner", "pr", "issue"}
+  gh_pr_fetch --gone PR-URL   {"state": "MERGED|CLOSED|OPEN|DELETED|UNKNOWN", "date"}
+
+The pr part: the inbox item's fields (gh_review_lib), the description,
+every thread (github-formats' gh_threads), and the changed files with diff
+hunks from `gh pr diff` (3 lines of context). When GitHub won't give the
+diff (over 300 files or 20,000 lines), the files are listed without hunks
+and diff_truncated is true. GitHub's own facts go under pr.tracker: state
+and the listing. issue is the linked issues as gh_review_scope's records,
+with how each is linked; empty when the PR links none. Three gh calls, plus
+one per linked issue.
+
+Settings: gh signed in (`gh auth login`). Read-only. A summary goes to stderr.
+"""
+
+import json
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gh_review_lib as lib  # noqa: E402
+
+PR_URL = re.compile(r"https://github\.com/(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)/pull/(?P<number>\d+)")
+QUERY = ("query($owner: String!, $name: String!, $number: Int!) {\n"
+         "  repository(owner: $owner, name: $name) {\n    pullRequest(number: $number) {"
+         + lib.PR_FIELDS + "\n      body files(first: 100) { nodes { path changeType } }"
+         + lib.gh_threads.FIELDS + "\n    }\n  }\n}")
+CHANGE = {"ADDED": "ADD", "DELETED": "DELETE", "RENAMED": "MOVE", "COPIED": "COPY"}
+HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def parse(url):
+    m = PR_URL.match((url or "").strip())
+    if not m:
+        sys.exit(f"Cannot parse PR URL: {url!r} (a GitHub PR URL looks like https://github.com/owner/repo/pull/12)")
+    return f'{m["owner"]}/{m["repo"]}', int(m["number"])
+
+
+# ---------- the diff ----------
+
+def _path(text):
+    """A diff header path without its a/ or b/ prefix and any quoting; None for /dev/null."""
+    text = text.strip().strip('"')
+    if text == "/dev/null":
+        return None
+    return text[2:] if text[:2] in ("a/", "b/") else text
+
+
+def diff_files(text):
+    """`gh pr diff` output as the bundle's FILEs, in the diff's order."""
+    files, f, hunk, old, new = [], None, None, 0, 0
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            a, _, b = line[len("diff --git "):].rpartition(" b/")
+            f = {"path": b, "old_path": None, "change": "MODIFY", "binary": False, "truncated": False,
+                 "generated": False, "hunks": []}
+            f["_a"] = _path(a)
+            files.append(f)
+            hunk = None
+        elif f is None:
+            continue
+        elif hunk is None and line.startswith("new file mode"):
+            f["change"] = "ADD"
+        elif hunk is None and line.startswith("deleted file mode"):
+            f["change"] = "DELETE"
+        elif hunk is None and line.startswith("rename from "):
+            f["change"], f["old_path"] = "MOVE", line[len("rename from "):]
+        elif hunk is None and line.startswith("rename to "):
+            f["path"] = line[len("rename to "):]
+        elif hunk is None and (line.startswith("Binary files ") or line == "GIT binary patch"):
+            f["binary"] = True
+        elif hunk is None and line.startswith("--- "):
+            continue
+        elif hunk is None and line.startswith("+++ "):
+            f["path"] = _path(line[4:]) or f["_a"] or f["path"]
+        elif line.startswith("@@"):
+            m = HUNK.match(line)
+            old, new = int(m[1]), int(m[3])
+            hunk = {"old_start": old, "old_span": int(m[2] if m[2] is not None else 1),
+                    "new_start": new, "new_span": int(m[4] if m[4] is not None else 1), "truncated": False, "lines": []}
+            f["hunks"].append(hunk)
+        elif hunk is not None and line[:1] in ("+", "-", " ", ""):
+            kind = {"+": "ADDED", "-": "REMOVED"}.get(line[:1], "CONTEXT")
+            hunk["lines"].append({"type": kind, "old": None if kind == "ADDED" else old,
+                                  "new": None if kind == "REMOVED" else new, "text": line[1:]})
+            old += kind != "ADDED"
+            new += kind != "REMOVED"
+    for f in files:
+        if f["change"] == "DELETE":
+            f["path"] = f["_a"] or f["path"]
+        del f["_a"]
+    return files
+
+
+def listed_files(node):
+    """The files GitHub lists when it won't give the diff: no hunks, each truncated."""
+    return [{"path": n["path"], "old_path": None, "change": CHANGE.get(n.get("changeType"), "MODIFY"), "binary": False,
+             "truncated": True, "generated": False, "hunks": []} for n in (node.get("files") or {}).get("nodes") or []]
+
+
+# ---------- the fetch ----------
+
+def issue_for(keys, how, run=None):
+    """gh_review_scope's records for the linked issues, with how they're linked ([] with none)."""
+    run = run or lib.gh_cli.gh
+    out = []
+    for key in keys:
+        repo, _, number = key.partition("#")
+        data = run("issue", "view", number, "--repo", repo, "--json", "number,title,body,url,state,labels", json_out=True)
+        out.append({"repo": repo, "number": data["number"], "title": data["title"], "body": data.get("body") or "",
+                    "url": data["url"], "state": data["state"], "labels": [l["name"] for l in data.get("labels") or []],
+                    "linked": how})
+    return out
+
+
+def fetch(url, run=None):
+    """{"pr", "issue"}: the bundle's pr part and the linked issues, for one PR URL."""
+    run = run or lib.gh_cli.gh
+    repo, number = parse(url)
+    owner, name = repo.split("/", 1)
+    data = run("api", "graphql", "-f", f"query={QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
+               "-F", f"number={number}", json_out=True, not_found_ok=True)
+    node = ((data.get("data") or {}).get("repository") or {}).get("pullRequest")
+    if not node:
+        raise lib.GhError(f"no pull request {repo}#{number}")
+    threads = lib.gh_threads.parse(node)
+    pr = lib.item(node, None, unresolved=lib.gh_threads.unresolved(threads))
+    del pr["role"], pr["bot"]
+    try:
+        files, truncated = diff_files(run("pr", "diff", str(number), "--repo", repo)), False
+    except lib.GhError as error:
+        if "406" not in str(error) and "too large" not in str(error).lower():
+            raise
+        files, truncated = listed_files(node), True
+    pr.update(description=node.get("body") or "", clone=None, diff_truncated=truncated, threads=threads, files=files)
+    keys, how = lib.linked(node)
+    return {"pr": pr, "issue": issue_for(keys, how, run)}
+
+
+def gone(url, run=None):
+    """Why a PR left the inbox: its state and when it closed, from one call."""
+    run = run or lib.gh_cli.gh
+    repo, number = parse(url)
+    try:
+        data = run("pr", "view", str(number), "--repo", repo, "--json", "state,closedAt,mergedAt", json_out=True)
+    except lib.GhError as error:
+        return {"state": "DELETED" if "Could not resolve" in str(error) else "UNKNOWN", "date": None}
+    return {"state": data.get("state", "OPEN"), "date": lib.gh_threads.iso(data.get("mergedAt") or data.get("closedAt"))}
+
+
+def main():
+    args = sys.argv[1:]
+    if args in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    gone_mode = args[:1] == ["--gone"]
+    args = args[1:] if gone_mode else args
+    if len(args) != 1:
+        sys.exit("Usage: gh_pr_fetch [--gone] PR-URL")
+    try:
+        if gone_mode:
+            result = gone(args[0])
+            print(f"{args[0]}: {result['state']}.", file=sys.stderr)
+        else:
+            got = fetch(args[0])
+            pr = got["pr"]
+            result = {"runner": lib.gh_cli.signed_in(), **got}
+            hunks = sum(len(f["hunks"]) for f in pr["files"])
+            print(f"{pr['repo_path']}#{pr['id']}: {len(pr['files'])} files, {hunks} hunks, {len(pr['threads'])} threads, "
+                  f"checks {pr['tracker']['listing']['checks']}, merge {pr['tracker']['listing']['merge_state']}, "
+                  f"{len(got['issue'])} linked {'issue' if len(got['issue']) == 1 else 'issues'}.", file=sys.stderr)
+    except lib.GhError as error:
+        sys.exit(str(error))
+    json.dump(result, sys.stdout, indent=2)
+    print()
+
+
+if __name__ == "__main__":
+    main()

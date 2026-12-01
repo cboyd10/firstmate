@@ -39,6 +39,7 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gh_pickup_lib as gl  # noqa: E402
+import gh_threads  # noqa: E402  (github-formats, on the path gh_pickup_lib set)
 
 pl, scope, gh_tables = gl.pl, gl.scope, gl.gh_tables
 HITL_STATUSES = ("checked", "you confirm")
@@ -150,31 +151,17 @@ def ready(rec, state):
     print(f"next: pickup_status {state['key']} for the report (LOOP.md 8)")
 
 
-THREADS = """query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      reviewThreads(first: 100) { nodes { id isResolved path line
-        comments(first: 20) { nodes { author { login } body } } } }
-    }
-  }
-}"""
-
-
 def threads(rec, state):
+    """Open review threads as feedback items, from github-formats' gh_threads (the one GitHub thread reader)."""
     info = gl.pr_info(rec)
     if not info.get("number"):
         return
-    owner, name = state["github"].split("/", 1)
-    data = gl.gh("api", "graphql", "-f", f"query={THREADS}", "-F", f"owner={owner}", "-F", f"name={name}",
-                 "-F", f"number={info['number']}", cwd=rec, json_out=True)
-    nodes = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
-    for t in nodes:
-        if t["isResolved"]:
+    for t in gh_threads.fetch(state["github"], info["number"], cwd=rec, run=gl.gh):
+        if t["kind"] != "inline" or t["state"] != "open":
             continue
-        comments = t["comments"]["nodes"]
-        text = " / ".join(f"{(c.get('author') or {}).get('login', '')}: {c['body'].strip()}" for c in comments)
-        print(json.dumps({"source": "thread", "text": text, "thread_id": t["id"], "path": t.get("path"),
-                          "line": t.get("line")}))
+        text = " / ".join(f"{m['author']['name']}: {m['text'].strip()}" for m in gh_threads.walk(t))
+        print(json.dumps({"source": "thread", "text": text, "thread_id": t["id"], "path": t["file"],
+                          "line": t["line"]}))
 
 
 REPLY = "mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }"

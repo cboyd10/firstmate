@@ -1,4 +1,4 @@
-<!-- Audience: agent. The GitHub scope file: what a github-formats issue holds a change to. Read after review-checks' CHECKS.md by pickup-github-issue's reviewer. -->
+<!-- Audience: agent. The GitHub scope file: what a github-formats issue holds a change to. Read after review-checks' CHECKS.md by pickup-github-issue's reviewer and by review-github-pr's reviews (review-loop's REVIEWING.md). -->
 # Review scope: GitHub issues
 
 review-checks' `CHECKS.md` says how to judge a change; this file says what a
@@ -10,6 +10,12 @@ that gives rows with IDs already applies them.
 
 The whole issue: one issue is one pickup, with no tasks. The pickup's id
 (`issue-41`) names it.
+
+A pull request review (review-github-pr) is held to its linked issue: the
+one its closing reference names, else the one its `issue-N` branch names.
+The brief's Issue section says which. With no linked issue, write a
+no-issue review: leave `purpose` and `criteria` empty and set every issue
+check to a gap saying there's no linked issue.
 
 ## Rows
 
@@ -42,3 +48,6 @@ released. A departure is judged against the brief's choices (trace.json):
 
 A file outside Files to change, in a listed layer, is a departure like any
 other, not a stop line.
+
+A pull request review has no trace.json: a departure the PR description
+explains, with its reason, counts as recorded.

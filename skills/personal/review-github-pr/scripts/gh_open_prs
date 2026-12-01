@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""
+gh_open_prs: list the open GitHub pull requests in your review inbox as
+JSON, one inbox item each (review-loop CONTRACT.md, inbox slot).
+
+Usage:
+  gh_open_prs --inbox     {"runner", "prs": [...]}: as reviewer, then as author
+
+As reviewer: open PRs in any repo you can see that ask for your review
+(review-requested) or that you've reviewed (reviewed-by), not your own.
+As author: your open PRs. Three GitHub searches, one GraphQL call each per
+100 PRs. An item: url, repo, repo_path (owner/repo), id, title, role,
+issue_keys (owner/repo#N, from the closing references, else an issue-N
+branch; empty when none), author {name, display}, bot (a GitHub App),
+draft, branches, head_commit, updated, comment_count (every comment and
+review comment), reviewers [{name, display, status}], and tracker {state,
+listing: {checks, merge_state, review_decision, unresolved, approvals,
+changes_requested}}.
+
+Settings: gh signed in (`gh auth login`). Read-only. A summary goes to stderr.
+"""
+
+import json
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True  # keep the skills folder free of __pycache__
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gh_review_lib as lib  # noqa: E402
+
+SEARCH = ("query($q: String!, $after: String) {\n"
+          "  search(query: $q, type: ISSUE, first: 100, after: $after) {\n"
+          "    pageInfo { hasNextPage endCursor }\n"
+          "    nodes { ... on PullRequest {" + lib.PR_FIELDS + "\n    } }\n  }\n}")
+
+
+def search(q, run=None):
+    """Every pull request a search query finds, following the pages."""
+    run = run or lib.gh_cli.gh
+    nodes, after = [], None
+    while True:
+        args = ["api", "graphql", "-f", f"query={SEARCH}", "-f", f"q={q}"] + (["-f", f"after={after}"] if after else [])
+        found = run(*args, json_out=True)["data"]["search"]
+        nodes += [n for n in found["nodes"] if n.get("number")]
+        if not found["pageInfo"]["hasNextPage"]:
+            return nodes
+        after = found["pageInfo"]["endCursor"]
+
+
+def inbox(runner, run=None):
+    """Reviewer items first, then author items; a PR found twice for one role is listed once."""
+    base = "is:pr is:open archived:false"
+    queries = [("reviewer", f"{base} review-requested:{runner}"),
+               ("reviewer", f"{base} reviewed-by:{runner} -author:{runner}"),
+               ("author", f"{base} author:{runner}")]
+    prs, seen = [], set()
+    for role, q in queries:
+        for node in search(q, run):
+            if (role, node["url"]) not in seen:
+                seen.add((role, node["url"]))
+                prs.append(lib.item(node, role))
+    return prs
+
+
+def main():
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
+    if sys.argv[1:] != ["--inbox"]:
+        sys.exit("Usage: gh_open_prs --inbox")
+    try:
+        runner = lib.gh_cli.signed_in()
+        prs = inbox(runner)
+    except lib.GhError as error:
+        sys.exit(str(error))
+    linked = sum(1 for pr in prs if pr["issue_keys"])
+    print(f"{len(prs)} open PRs as reviewer and author; {linked} with a linked issue; runner {runner}.", file=sys.stderr)
+    json.dump({"runner": runner, "prs": prs}, sys.stdout, indent=2)
+    print()
+
+
+if __name__ == "__main__":
+    main()

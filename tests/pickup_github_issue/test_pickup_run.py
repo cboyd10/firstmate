@@ -315,7 +315,9 @@ class RunTest(GhPickupBase):
 
         self.fake.update_pr(REPO, 42, threads=[{"id": "T1", "path": "src/recipes/service.py", "line": 5, "isResolved": False,
                                                 "comments": [{"author": "lead", "body": "Name it archive_recipe"}]},
-                                               {"id": "T2", "path": "x", "line": 1, "isResolved": True, "comments": []}])
+                                               {"id": "T2", "path": "x", "line": 1, "isResolved": True,
+                                                "comments": [{"author": "lead", "body": "Settled"}]}],
+                            comments=[{"author": "lead", "body": "Looks close"}])  # a PR comment isn't feedback
         out = self.ok(self.loop("pickup_status", "41", "--feedback"))
         self.assertIn("1 feedback item for round 3", out)
         item = json.loads((self.rec / "round-3/feedback.json").read_text())["items"][0]

@@ -18,6 +18,7 @@ rc = support.load_script("shared/review-loop/scripts/review_connector.py")
 planning = support.load_script("shared/planning-loop/scripts/connector.py")
 pickup = support.load_script("shared/pickup-loop/scripts/pickup_connector.py")
 BITBUCKET = support.SKILLS / "work" / "review-bitbucket-pr"
+GITHUB = support.SKILLS / "personal" / "review-github-pr"
 
 
 def problems_of(change):
@@ -32,6 +33,7 @@ class EveryConnector(unittest.TestCase):
     def test_every_review_connector_follows_the_contract(self):
         found = rc.every()
         self.assertIn(BITBUCKET / "connector.json", found)
+        self.assertIn(GITHUB / "connector.json", found)
         for path in found:
             with self.subTest(connector=path.parent.name):
                 self.assertEqual(rc.Connector(path.parent).problems(), [])
@@ -50,10 +52,12 @@ class EveryConnector(unittest.TestCase):
         self.assertNotIn(BITBUCKET / "connector.json", planning.every())
         self.assertNotIn(BITBUCKET / "connector.json", pickup.every())
         self.assertTrue(all(rc.is_review(p) for p in rc.every()))
-        with self.assertRaises(planning.ConnectorError):
-            planning.find("review-bitbucket-pr")
-        with self.assertRaises(pickup.ConnectorError):
-            pickup.find("review-bitbucket-pr")
+        for name in ("review-bitbucket-pr", "review-github-pr"):
+            with self.subTest(name=name):
+                with self.assertRaises(planning.ConnectorError):
+                    planning.find(name)
+                with self.assertRaises(pickup.ConnectorError):
+                    pickup.find(name)
         for other in ("plan-jira-issues", "pickup-jira-issue", "nope", "../x"):
             with self.subTest(name=other), self.assertRaises(rc.ConnectorError):
                 rc.find(other)
@@ -134,6 +138,13 @@ class Rules(unittest.TestCase):
         self.assertProblem(lambda d: words(d).update(open_in=""), "value needs open_in")
         self.assertProblem(lambda d: words(d).update(issue_key="("), "issue_key doesn't compile")
         self.assertProblem(lambda d: words(d).update(issue_url="{A_URL}/{B_URL}/{key}"), "one environment variable")
+        self.assertProblem(lambda d: words(d).update(issue_url="https://x/{repo}/{key}"),
+                           "value.issue_url uses {repo}; it may use key and one environment variable")
+        self.assertProblem(lambda d: words(d).update(file_url="{pr_url}/{path}"),
+                           "value.file_url uses {path}; it may use file, file_sha256, pr_url")
+        ok = problems_of(lambda d: words(d).update(issue_key="(?P<repo>[a-z]+)#(?P<number>\\d+)",
+                                                   issue_url="https://x/{repo}/issues/{number}?k={key}"))
+        self.assertEqual([p for p in ok if "wording" in p], [])
 
 
 class BitbucketValues(unittest.TestCase):
@@ -179,6 +190,35 @@ class BitbucketValues(unittest.TestCase):
             self.c.fill("issue_url", key="FAC-1")
         self.assertIn("FIRSTMATE_JIRA_BASE_URL is not set", str(caught.exception))
         self.assertIn("README.md#Setup (once)", str(caught.exception))
+
+
+class GitHubValues(unittest.TestCase):
+    def setUp(self):
+        self.c = rc.Connector.named("review-github-pr")
+
+    def test_url_folder_and_root(self):
+        parsed = self.c.parse_url("https://github.com/lead/my.recipes/pull/57")
+        self.assertEqual(parsed["folder"], "lead-my.recipes-57")
+        self.assertIsNone(self.c.parse_url("https://github.com/lead/recipes/issues/57"))
+        with mock.patch.dict(os.environ, {"FIRSTMATE_HOME": "/fm"}):
+            self.assertEqual(self.c.root(), pathlib.Path("/fm/gh-pr-reviews"))
+            self.assertEqual(self.c.candidates_file(), pathlib.Path("/fm/pr-reviews/candidates.json"))
+        self.assertEqual(self.c.bots(), [])
+        self.assertEqual(self.c.skip(), {"draft": True, "bots": "bot-authors.txt", "no_issue": "fetch"})
+
+    def test_scope_facts_and_files(self):
+        self.assertEqual(self.c.rulesets(), ("shared-ruleset", "personal-ruleset"))
+        self.assertEqual(self.c.scope_module().__name__, "gh_review_scope")
+        self.assertEqual(self.c.scope_file(), "~/.agents/skills/github-formats/REVIEW-SCOPE.md")
+        self.assertEqual(self.c.hygiene_file(), "~/.agents/skills/review-github-pr/SKILL.md#Hygiene")
+        self.assertEqual(self.c.setup_file(), "~/.agents/skills/review-github-pr/README.md#Setup (once)")
+
+    def test_commands_and_links(self):
+        url = "https://github.com/lead/recipes/pull/57"
+        self.assertTrue(self.c.command("inbox")[0].endswith("review-github-pr/scripts/gh_open_prs"))
+        self.assertEqual(self.c.command("gone", url=url)[1:], ["--gone", url])
+        self.assertEqual(self.c.issue_url("ann/tools#3"), "https://github.com/ann/tools/issues/3")
+        self.assertEqual(self.c.fill("file_url", pr_url=url, file="a.py", file_sha256="abc"), f"{url}/files#diff-abc")
 
 
 class CommandRun(unittest.TestCase):
