@@ -12,8 +12,8 @@
   `disable-model-invocation: true`, `user-invocable: false`, and a
   description starting "Reference files only, never a task." Something one
   skill uses lives in that skill.
-- `scripts/`: repo tools only (`link-skills.sh`, `session_cost`,
-  `issue_trace`). Skill-called scripts live in their skill or library.
+- `scripts/`: repo tools only (`link-skills.sh`, `run_tests`,
+  `session_cost`, `issue_trace`). Skill-called scripts live in their skill or library.
 - A file moves only when these rules name a better home for it.
 
 ## Guard rules
@@ -43,7 +43,9 @@
    fail safe in other tools.
 
 ## Checks
-- Tests: `python3 -m unittest discover -s tests` (stdlib only).
+- Tests: `scripts/run_tests` (parallel; name a test package or module to
+  run only those). `python3 -m unittest discover -s tests` runs the same
+  tests one at a time (stdlib only).
 - Once per clone: `git config core.hooksPath scripts/hooks`. The pre-commit
   hook runs the tests when `skills/`, `scripts/`, or `tests/` change;
   `--no-verify` skips it for a deliberate WIP commit.

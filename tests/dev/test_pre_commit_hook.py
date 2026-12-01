@@ -49,7 +49,7 @@ class HookTest(unittest.TestCase):
     def test_hook_unsets_local_git_env_before_running_tests(self):
         text = HOOK.read_text()
         self.assertTrue(os.access(HOOK, os.X_OK))
-        self.assertLess(text.index("unset $(git rev-parse --local-env-vars)"), text.index("unittest discover"))
+        self.assertLess(text.index("unset $(git rev-parse --local-env-vars)"), text.index("scripts/run_tests"))
 
     def test_hook_runs_only_for_code_paths(self):
         self.assertIn("^(skills|scripts|tests)/", HOOK.read_text())

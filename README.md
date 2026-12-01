@@ -51,6 +51,6 @@ tokens.
 | `skills/personal/` | The lead's own: plan-github-issues, github-formats, and library personal-ruleset (`--all` links it) |
 | `skills/shared/` | Skills any bucket uses: grilling, domain-modeling, grill-with-docs, tdd, and libraries planning-loop, issue-content, code-breakdown, review-checks, shared-ruleset, and worktree-conventions |
 | `scripts/` | `link-skills.sh` and maintainer tools |
-| `tests/` | `python3 -m unittest discover -s tests` |
+| `tests/` | `scripts/run_tests` (parallel; or `python3 -m unittest discover -s tests`) |
 
 Rules for changing this repo are in `CLAUDE.md`.
