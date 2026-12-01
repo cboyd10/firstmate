@@ -4,7 +4,8 @@
 Terms the shared skills define for every bucket: the people a skill
 serves; grilling, domain-modeling, and tdd; the planning loop and its libraries (planning-loop, code-breakdown,
 issue-content); the rulesets; review-checks and PR reviews (review-loop);
-pickups (pickup-loop); and a bug's root cause.
+pickups (pickup-loop); and debugging (debug-loop): a bug's diagnosis and
+root cause.
 
 ## Terms
 
@@ -45,6 +46,19 @@ _Avoid_: seam (alone)
 
 ### Bugs
 
+**DIAGNOSIS**:
+An effort's `attachments/DIAGNOSIS.md`, written by a debug connector: the
+problem statement, the reproduction, the **HYPOTHESIS LEDGER**, the user's
+observations, and the user's confirmation of the **ROOT CAUSE**. Kept with
+the effort, never released.
+_Avoid_: investigation log
+
+**HYPOTHESIS LEDGER**:
+The **DIAGNOSIS**'s record of every suspected mechanism: its falsifier
+(the result that would kill it), the check run, the result, and its state
+(under test, killed, survived, or rejected by the user). One is under test
+at a time; a killed one is never re-tested. It carries across sessions.
+
 **ROOT CAUSE**:
 The mechanism behind a bug, confirmed by the user: demonstrated (it explains
 every symptom, and a discriminating check came back positive, ideally a
@@ -65,7 +79,7 @@ and stops. Its **INVARIANT**s never change per **CONNECTOR**.
 
 **CONNECTOR**:
 A skill the user invokes that runs a shared loop, the **PLANNING LOOP**,
-the pickup loop, or the review loop, for one tracker or target by filling
+the pickup loop, the review loop, or the debug loop, for one tracker or target by filling
 its **SLOT**s in its `connector.json`. It lives in its bucket; the loop never names it.
 _Avoid_: adapter, plugin, wrapper
 
@@ -76,7 +90,9 @@ contract. Required or optional. In the **PLANNING LOOP**: what its
 release, verify, intake sources, coverage checklist. In the pickup loop:
 intake, scope, approach, branch, stops, finish, sign-off, and the rest.
 In the review loop: the PR URL and folder, the archive root, setup, inbox,
-fetch, gone, skip rules, scope, facts, hygiene, and wording.
+fetch, gone, skip rules, scope, facts, hygiene, and wording. In the debug
+loop: intake, the planning connector, stack notes, route, evidence
+sources, reply, and wording.
 
 **INVARIANT**:
 A part of the **PLANNING LOOP** no **CONNECTOR** may bend: rule order and

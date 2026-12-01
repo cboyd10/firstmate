@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""
+diagnosis: check an effort's attachments/DIAGNOSIS.md and print the debug
+loop's next rule (LOOP.md, The loop), as effort_map check does for a map.
+
+Usage (run from inside the repo):
+  diagnosis <effort folder> check
+  diagnosis <effort folder> confirm
+
+check prints each problem with DIAGNOSIS.md's format (DIAGNOSIS-FORMAT.md,
+Rules), or `Diagnosis OK`, then `Next: {RULE}` with its target, a `Read:`
+line naming LOOP.md's section and the debug connector's files that rule
+reads, and a `Run:` line for a command it needs (HAND OFF: the planning
+connector's status command on a reserved id). Exit 1 when it found a
+problem.
+
+confirm refuses (exit 1) unless check finds no problem and the
+Confirmation section is complete; the user's yes is recorded in the text,
+and this only checks it's all there. Read-only: the model writes
+DIAGNOSIS.md, this checks it.
+
+The debug connector is the one the map's `**Diagnosed by:**` line names;
+the planning connector is the one its `**Connector:**` line names.
+"""
+
+import pathlib
+import re
+import shlex
+import sys
+
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# planning-loop's connector module by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(HERE.parents[2].glob("*/planning-loop/scripts"))))
+import connector as planning_connector  # noqa: E402
+import debug_connector  # noqa: E402
+
+LOOP = debug_connector.LINK_ROOT + "debug-loop/LOOP.md"
+SECTIONS = ("Problem statement", "Evidence sources", "Reproduction", "Ledger", "Observations")
+INCIDENT = re.compile(r"no|yes, triage open|yes, stabilized \d{4}-\d{2}-\d{2}|yes, no mitigation worked")
+SOURCE_STATE = re.compile(r"asked \(O(\d+)\)|skipped: \S.*|not yet")
+REPRO = ("not yet", "reproduced", "impossible")
+STATES = ("under test", "killed", "survived", "rejected")
+FOR = re.compile(r"for (?:H(\d+)|reproduction|triage|STATE)")
+CONFIDENCE = ("demonstrated", "evidence only, not reproduced")
+KEPT = ("yes", "no", "R line")
+CLOSING = ("not a bug, no change", "not diagnosed")
+HANDED = ("one cause", "several causes", "not a bug, change wanted")
+DATE = r"\d{4}-\d{2}-\d{2}"
+# rule: (LOOP.md section, the debug connector slots whose files it reads)
+RULES = {
+    "INTAKE": ("1 · INTAKE", []),
+    "OUTCOME": ("2 · OUTCOME", ["reply", "route"]),
+    "TRIAGE": ("3 · TRIAGE", ["evidence"]),
+    "STATE": ("4 · STATE", ["route", "evidence"]),
+    "HAND OFF": ("5 · HAND OFF", ["route"]),
+    "WORKTREE": ("6 · WORKTREE", []),
+    "REPRODUCE": ("7 · REPRODUCE", ["stack", "evidence"]),
+    "TEST": ("8 · TEST H{n}", ["stack", "evidence"]),
+    "CONFIRM": ("9 · CONFIRM", ["evidence"]),
+    "HYPOTHESIZE": ("10 · HYPOTHESIZE", ["stack"]),
+}
+
+
+class Refused(Exception):
+    pass
+
+
+def sections(text):
+    """{heading: body} for each `## ` section."""
+    out = {}
+    for block in re.split(r"(?m)^## ", text)[1:]:
+        heading, _, body = block.partition("\n")
+        out[heading.strip()] = body.strip("\n")
+    return out
+
+
+def line(body, name):
+    m = re.search(rf"(?m)^{re.escape(name)}:[ \t]*(.*)$", body or "")
+    return m.group(1).strip() if m else None
+
+
+def entries(body, mark):
+    """[(number, title, body)] for each `### {mark}{n} · title` entry."""
+    out = []
+    for block in re.split(r"(?m)^### ", body or "")[1:]:
+        head, _, rest = block.partition("\n")
+        m = re.match(rf"{mark}(\d+)\s*·\s*(.*)", head.strip())
+        out.append((int(m.group(1)) if m else None, (m.group(2) if m else head).strip(), rest))
+    return out
+
+
+class Diagnosis:
+    def __init__(self, folder):
+        self.folder = pathlib.Path(folder)
+        self.map_path = self.folder / "MAP.md"
+        self.path = self.folder / "attachments" / "DIAGNOSIS.md"
+        if not self.map_path.is_file():
+            raise Refused(f"{self.folder} has no MAP.md: not an effort folder.")
+        self.map = self.map_path.read_text(encoding="utf-8")
+        self.exists = self.path.is_file()
+        self.text = self.path.read_text(encoding="utf-8") if self.exists else ""
+        self.s = sections(self.text)
+
+    # -- the map
+
+    def header(self, name):
+        m = re.search(rf"\*\*{re.escape(name)}:\*\*\s*([^·\n]*)", self.map)
+        return m.group(1).strip() if m else ""
+
+    @property
+    def status(self):
+        return self.header("Status")
+
+    def reserved(self):
+        m = re.search(r"\|\s*1\s*\|[^\n]*?\|\s*(\S+) \(reserved\)\s*\|", self.map)
+        return m.group(1) if m else None
+
+    def debug(self):
+        name = self.header("Diagnosed by")
+        if not name:
+            return None
+        try:
+            return debug_connector.Connector.named(name)
+        except debug_connector.ConnectorError:
+            return None
+
+    def planning(self):
+        try:
+            return planning_connector.Connector.named(self.header("Connector"))
+        except planning_connector.ConnectorError:
+            return None
+
+    # -- DIAGNOSIS.md
+
+    def head(self, name):
+        m = re.search(rf"\*\*{re.escape(name)}:\*\*\s*([^·\n]*)", self.text)
+        return m.group(1).strip() if m else None
+
+    def symptoms(self):
+        return re.findall(r"(?m)^- (S\d+):", self.s.get("Problem statement", ""))
+
+    def hypotheses(self):
+        out = []
+        for n, title, body in entries(self.s.get("Ledger"), "H"):
+            out.append({"n": n, "title": title, "state": line(body, "State"), "falsifier": line(body, "Falsifier"),
+                        "result": line(body, "Result"), "explains": line(body, "Explains"), "body": body})
+        return out
+
+    def observations(self):
+        out = []
+        for n, title, body in entries(self.s.get("Observations"), "O"):
+            out.append({"n": n, "for": title, "answer": line(body, "Answer"), "request": line(body, "Request")})
+        return out
+
+    def sources(self):
+        out = []
+        for raw in (self.s.get("Evidence sources") or "").splitlines():
+            m = re.match(r"- (.+?):\s*(.*)$", raw)
+            if m:
+                out.append((m.group(1).strip(), m.group(2).strip()))
+        return out
+
+    def not_yet(self):
+        return [name for name, state in self.sources() if state == "not yet"]
+
+    def confirmation(self):
+        body = self.s.get("Confirmation", "")
+        return body if line(body, "Confirmed by the user") is not None else ""
+
+    def outcome(self):
+        body = self.s.get("Outcome", "").strip()
+        if not body:
+            return None
+        first = body.splitlines()[0]
+        return re.sub(rf"\s*·\s*{DATE}\s*$", "", first).strip()
+
+    def explained(self):
+        """Every symptom explained by survived hypotheses taken together."""
+        found = set()
+        for h in self.hypotheses():
+            if h["state"] == "survived" and h["explains"]:
+                if h["explains"].strip().lower() == "all":
+                    return True
+                found |= set(re.findall(r"S\d+", h["explains"]))
+        symptoms = set(self.symptoms())
+        return bool(symptoms) and symptoms <= found
+
+    # -- the checks
+
+    def problems(self):
+        if not self.exists:
+            return []
+        p = []
+        if not re.search(r"(?m)^# Diagnosis · ", self.text):
+            p.append("DIAGNOSIS.md has no `# Diagnosis · NNN-name` title.")
+        if self.head("Base commit") is None or self.head("Worktree") is None:
+            p.append("The header needs **Base commit:** and **Worktree:**.")
+        p += [f"No `## {name}` section." for name in SECTIONS if name not in self.s]
+        p += self._statement_problems()
+        p += self._source_problems()
+        repro = line(self.s.get("Reproduction"), "Status")
+        if "Reproduction" in self.s and repro not in REPRO:
+            p.append(f"Reproduction Status is {repro!r}; it's one of " + ", ".join(REPRO) + ".")
+        p += self._ledger_problems()
+        p += self._observation_problems()
+        p += self._confirmation_problems()
+        p += self._candidate_problems()
+        out = self.outcome()
+        if out is not None and out not in CLOSING + HANDED and not self._route_outcome(out):
+            p.append(f"Outcome {out!r} isn't one of LOOP.md's outcomes.")
+        return p
+
+    def _route_outcome(self, out):
+        c = self.debug()
+        return bool(c and c.filled("route") and out)
+
+    def _statement_problems(self):
+        body = self.s.get("Problem statement")
+        if body is None:
+            return []
+        p = []
+        if line(body, "Confirmed") not in ("yes", "no"):
+            p.append("Problem statement needs `Confirmed: yes` or `Confirmed: no`.")
+        if line(body, "Confirmed") == "yes" and not self.symptoms():
+            p.append("A confirmed Problem statement needs at least an S1 line.")
+        incident = re.search(r"(?m)^- Incident:\s*(.*)$", body)
+        if incident and not INCIDENT.fullmatch(incident.group(1).strip()):
+            p.append(f"Incident is {incident.group(1).strip()!r}; DIAGNOSIS-FORMAT.md lists its values.")
+        return p
+
+    def _source_problems(self):
+        observed = {o["n"] for o in self.observations()}
+        p = []
+        for name, state in self.sources():
+            m = SOURCE_STATE.fullmatch(state)
+            if not m:
+                p.append(f"Evidence source {name!r} is {state!r}: asked (O{{n}}), skipped: {{reason}}, or not yet.")
+            elif m.group(1) and int(m.group(1)) not in observed:
+                p.append(f"Evidence source {name!r} names O{m.group(1)}, which isn't in Observations.")
+        return p
+
+    def _ledger_problems(self):
+        p = []
+        hs = self.hypotheses()
+        symptoms = set(self.symptoms())
+        if sum(h["state"] == "under test" for h in hs) > 1:
+            p.append("More than one hypothesis is under test; test one at a time.")
+        for h in hs:
+            name = f"H{h['n']}" if h["n"] else f"Ledger entry {h['title']!r}"
+            if h["n"] is None:
+                p.append(f"{name} needs a `### H{{n}} · {{mechanism}}` heading.")
+                continue
+            if h["state"] not in STATES:
+                p.append(f"{name} State is {h['state']!r}; it's one of " + ", ".join(STATES) + ".")
+                continue
+            if not h["falsifier"]:
+                p.append(f"{name} has no Falsifier.")
+            if h["state"] != "under test" and not h["result"]:
+                p.append(f"{name} is {h['state']} but has no Result.")
+            if h["state"] == "survived":
+                if not h["explains"]:
+                    p.append(f"{name} survived but has no Explains line.")
+                elif h["explains"].lower() != "all":
+                    named = re.findall(r"S\d+", h["explains"])
+                    unknown = sorted(set(named) - symptoms)
+                    if unknown or not named:
+                        shown = ", ".join(unknown) if unknown else repr(h["explains"])
+                        p.append(f"{name} Explains names {shown}, not symptoms in the Problem statement.")
+            if h["state"] == "rejected" and "Rejected by the user" not in h["body"]:
+                p.append(f"{name} is rejected but its Result doesn't say `Rejected by the user {{date}}: {{reason}}`.")
+        nums = [h["n"] for h in hs if h["n"]]
+        if len(nums) != len(set(nums)):
+            p.append("Two hypotheses share a number.")
+        return p
+
+    def _observation_problems(self):
+        p = []
+        hs = {h["n"] for h in self.hypotheses()}
+        os_ = self.observations()
+        if sum((o["answer"] or "").lower() == "waiting" for o in os_) > 1:
+            p.append("More than one observation is waiting; send one at a time.")
+        for o in os_:
+            name = f"O{o['n']}" if o["n"] else f"Observation {o['for']!r}"
+            if o["n"] is None:
+                p.append(f"{name} needs a `### O{{n}} · for ...` heading.")
+                continue
+            m = FOR.fullmatch(o["for"])
+            if not m:
+                p.append(f"{name} is {o['for']!r}: for H{{n}}, reproduction, triage, or STATE.")
+            elif m.group(1) and int(m.group(1)) not in hs:
+                p.append(f"{name} is for H{m.group(1)}, which isn't in the Ledger.")
+            if not o["request"]:
+                p.append(f"{name} has no Request.")
+            if not o["answer"]:
+                p.append(f"{name} needs an Answer, or `Answer: waiting`.")
+        return p
+
+    def _confirmation_problems(self):
+        body = self.confirmation()
+        if not body:
+            return []
+        p = []
+        if not re.fullmatch(DATE, line(body, "Confirmed by the user") or ""):
+            p.append("Confirmation: `Confirmed by the user:` needs the date.")
+        if not line(body, "Cause"):
+            p.append("Confirmation has no Cause.")
+        evidence = re.search(r"(?ms)^Evidence:\s*\n((?:- .*\n?)+)", body + "\n")
+        if not evidence or not re.search(r"\S+:\d+", evidence.group(1)):
+            p.append("Confirmation: Evidence needs bullets citing file:line.")
+        confidence = line(body, "Confidence")
+        if confidence not in CONFIDENCE:
+            p.append("Confirmation: Confidence is `demonstrated` or `evidence only, not reproduced`.")
+        test = line(body, "Reproduction test")
+        has_code = bool(re.search(r"(?m)^Reproduction test:\s*\n\s*\n?(?:    |```)", body))
+        repro = line(self.s.get("Reproduction"), "Status")
+        if confidence == "demonstrated":
+            if repro != "reproduced":
+                p.append("Confirmation is demonstrated, but Reproduction isn't `reproduced`.")
+            if not has_code and test != "none (manual steps above)":
+                p.append("A demonstrated Confirmation needs the reproduction test's code "
+                         "(or `Reproduction test: none (manual steps above)`).")
+        elif confidence == CONFIDENCE[1]:
+            if self.not_yet():
+                p.append("An evidence-only Confirmation needs every evidence source asked or skipped; "
+                         "not yet: " + ", ".join(self.not_yet()) + ".")
+            if test != "none" or has_code:
+                p.append("An evidence-only Confirmation has `Reproduction test: none`.")
+        return p
+
+    def _candidate_problems(self):
+        p = []
+        for raw in re.split(r"(?m)^- ", self.s.get("Monitoring candidates", ""))[1:]:
+            item = " ".join(raw.split())
+            if not re.match(r"\*\*.+ in .+:\*\*", item):
+                p.append(f"Monitoring candidate {item[:40]!r} needs `**{{panel or alert}} in {{tool}}:**`.")
+            if not re.search(r"Why: \S", item):
+                p.append(f"Monitoring candidate {item[:40]!r} has no Why.")
+            kept = re.search(r"Kept: (.+?)\.?$", item)
+            if not kept or kept.group(1) not in KEPT:
+                p.append(f"Monitoring candidate {item[:40]!r} needs `Kept: yes | no | R line`.")
+        return p
+
+    # -- the next rule
+
+    def next_rule(self):
+        status = self.status
+        nnn = self.folder.name[:3]
+        if not status.upper().startswith("DIAGNOSING"):
+            if status.upper().startswith(("OPEN", "PLANNED")):
+                return f"none (handed to planning: run /{self.header('Connector')} {nnn})"
+            if "(not diagnosed)" in status:
+                c = self.debug()
+                cmd = c.command_name() if c else f"/{self.header('Diagnosed by')}"
+                return f"none ({status}; `{cmd} {nnn}` reopens it)"
+            return f"none ({status or 'no Status on the map'})"
+        if not self.exists:
+            return "INTAKE (write attachments/DIAGNOSIS.md)"
+        out = self.outcome()
+        if out in CLOSING or (out and out not in HANDED):
+            return f"OUTCOME ({out})"
+        statement = self.s.get("Problem statement", "")
+        incident = re.search(r"(?m)^- Incident:\s*(.*)$", statement)
+        if incident and incident.group(1).strip() == "yes, triage open":
+            return "TRIAGE"
+        if line(statement, "Confirmed") != "yes":
+            return "STATE"
+        if self.confirmation() or out == "not a bug, change wanted":
+            return "HAND OFF"
+        if (self.head("Worktree") or "none") == "none":
+            return "WORKTREE"
+        waiting = [o for o in self.observations() if (o["answer"] or "").lower() == "waiting"]
+        if line(self.s.get("Reproduction"), "Status") in (None, "not yet"):
+            return "REPRODUCE" + "".join(f" (O{o['n']} waiting)" for o in waiting[:1])
+        under = [h for h in self.hypotheses() if h["state"] == "under test"]
+        if under:
+            note = "".join(f", O{o['n']} waiting" for o in waiting[:1])
+            return f"TEST H{under[0]['n']} ({under[0]['title']}{note})"
+        if self.explained():
+            gate = self.not_yet() if line(self.s.get("Reproduction"), "Status") != "reproduced" else []
+            return "CONFIRM" + (f" (evidence gate: ask or skip {', '.join(gate)} first)" if gate else "")
+        return "HYPOTHESIZE"
+
+    def dispatch(self, rule):
+        name = "HAND OFF" if rule.startswith("HAND OFF") else rule.split()[0]
+        if name not in RULES:
+            return []
+        section, slots = RULES[name]
+        out = [f"Read: {LOOP} ({section})"]
+        c = self.debug()
+        files = []
+        if c:
+            for slot in slots:
+                if c.filled(slot) and "file" in c.slots[slot]:
+                    ref = c.file_line(slot)
+                    files += [ref] if ref not in files else []
+        if name == "HAND OFF":
+            files.insert(0, planning_connector.LINK_ROOT + "planning-loop/MAP-FORMAT.md")
+        if files:
+            out.append("Read: " + "; ".join(files))
+        if name == "HAND OFF" and self.reserved():
+            p = self.planning()
+            if p and p.filled("status"):
+                out.append("Run: " + shown_command(p, "status", effort=str(self.folder), ids=self.reserved()))
+                if p.filled("reopen") and "file" in p.slots["reopen"]:
+                    path, heading = p.shown(p.slots["reopen"]["file"])
+                    out.append(f"Read: {path}" + (f" ({heading})" if heading else "") + ", if it's not started")
+        return out
+
+
+def shown_command(c, slot, **values):
+    """A planning connector slot's `run` as the session types it: ~/.agents/skills/... and placeholders filled."""
+    tokens = shlex.split(c.slots[slot]["run"])
+    first = tokens[0] if tokens[0].startswith(planning_connector.LINK_ROOT) \
+        else f"{planning_connector.LINK_ROOT}{c.name}/scripts/{tokens[0]}"
+    rest = [re.sub(r"\{(\w+)\}", lambda m: str(values[m.group(1)]), t) for t in tokens[1:]]
+    return " ".join(shlex.quote(t) if t != first else t for t in [first] + rest)
+
+
+def check(folder):
+    d = Diagnosis(folder)
+    problems = d.problems()
+    if d.status.upper().startswith("DIAGNOSING") and not d.header("Diagnosed by"):
+        problems.insert(0, "The map is DIAGNOSING but has no Diagnosed by line.")
+    out = problems or (["Diagnosis OK"] if d.exists else [])
+    rule = d.next_rule()
+    out.append(f"Next: {rule}")
+    out += d.dispatch(rule)
+    return out, 1 if problems else 0
+
+
+def confirm(folder):
+    d = Diagnosis(folder)
+    if not d.exists:
+        raise Refused("No attachments/DIAGNOSIS.md yet.")
+    problems = d.problems()
+    if problems:
+        raise Refused("Not confirmed; fix these first:\n" + "\n".join(problems))
+    if not d.confirmation():
+        raise Refused("The Confirmation section isn't written yet: write it after the user's yes "
+                      "(DIAGNOSIS-FORMAT.md, Confirmation).")
+    body = d.confirmation()
+    return [f"Confirmation complete: {line(body, 'Confidence')}, confirmed by the user "
+            f"{line(body, 'Confirmed by the user')}.", f"Next: {d.next_rule()}"]
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1] not in ("check", "confirm"):
+        print(__doc__.strip())
+        return 0 if argv[:1] in (["-h"], ["--help"]) else 2
+    try:
+        if argv[1] == "check":
+            out, code = check(argv[0])
+        else:
+            out, code = confirm(argv[0]), 0
+    except (Refused, debug_connector.ConnectorError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    print("\n".join(out))
+    return code
+
+
+if __name__ == "__main__":
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__.strip())
+        sys.exit(0)
+    sys.exit(main(sys.argv[1:]))

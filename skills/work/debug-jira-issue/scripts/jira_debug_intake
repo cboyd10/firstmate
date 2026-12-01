@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+jira_debug_intake: read one debug input and print debug-loop's intake JSON
+(its CONTRACT.md, The intake JSON).
+
+Usage:
+  jira_debug_intake KEY       a Jira key (any case): the issue as JSON
+  jira_debug_intake TEXT ...  anything else: {"kind": "text"}
+
+The issue comes from atlassian-client's jira_fetch (type, status, summary,
+description, attachment names, and the parent of a sub-task) and nothing
+else: the team doesn't use Jira comments, so `comments` is [] and
+`assignee` null. `started` follows jira-formats' Statuses. A sub-task's
+text is its own description and `parent` is its parent's key; a parent
+issue's text is its description, h3. headings kept.
+
+Exit codes: 0 printed; 2 no such issue; 3 Jira unreachable (ask the user
+to paste the issue's text). Settings: FIRSTMATE_JIRA_TOKEN,
+FIRSTMATE_JIRA_BASE_URL. Read-only toward Jira.
+"""
+
+import json
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+# atlassian-client's library by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+import firstmate_issue  # noqa: E402
+
+KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")
+
+
+class Stop(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def description(record):
+    """A parent record's description, rebuilt from jira_fetch's sections."""
+    parts = []
+    for heading, text in record.get("sections", {}).items():
+        parts.append(text if heading == "_intro" else f"h3. {heading}\n{text}")
+    return "\n\n".join(p.strip() for p in parts if p.strip())
+
+
+def locate(records, key):
+    """(the issue's own fields, its parent's key or None) from jira_fetch's parent records."""
+    for r in records:
+        if r["key"] == key:
+            return {"type": r.get("type"), "status": r.get("status"), "title": r.get("summary"),
+                    "text": description(r), "attachments": list(r.get("attachments") or []),
+                    "url": r.get("url")}, None
+        for group in r.get("subtasks", {}).values():
+            for s in group:
+                if s.get("key") == key:
+                    url = re.sub(r"/browse/[^/]+$", f"/browse/{key}", r.get("url") or "")
+                    return {"type": s.get("type"), "status": s.get("status"), "title": s.get("summary"),
+                            "text": s.get("description") or "", "attachments": [], "url": url}, r["key"]
+    return None, None
+
+
+def intake(given):
+    key = given.strip().upper()
+    if not KEY_RE.fullmatch(key):
+        return {"kind": "text"}
+    try:
+        records = firstmate_http.load_jira_fetch().fetch([key])
+        found, parent = locate(records, key)
+        if found is None:
+            raise Stop(f"{key} isn't in Jira (or this account can't see it).", 2)
+    except (OSError, firstmate_http.HttpError) as error:
+        if isinstance(error, firstmate_http.HttpError) and error.status == 404:
+            raise Stop(f"{key} isn't in Jira (or this account can't see it).", 2)
+        raise Stop(f"Jira unreachable ({error}). Ask the user to paste {key}'s text, and go on as text.", 3)
+    return {"kind": "issue", "id": key, "url": found["url"], "type": found["type"], "status": found["status"],
+            "started": found["status"] in firstmate_issue.STARTED, "assignee": None,
+            "title": found["title"], "text": found["text"], "comments": [],
+            "attachments": found["attachments"], "parent": parent}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    try:
+        out = intake(" ".join(argv))
+    except Stop as stop:
+        print(stop, file=sys.stderr)
+        return stop.code
+    print(json.dumps(out, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,15 @@
+{
+  "contract": 1,
+  "loop": "debug-loop",
+  "name": "debug-jira-issue",
+  "tracker": "Jira",
+  "slots": {
+    "intake":   {"run": "jira_debug_intake {input}"},
+    "planning": {"value": "plan-jira-issues"},
+    "stack":    {"file": "STACK.md"},
+    "route":    {"file": "ROUTE.md"},
+    "evidence": {"file": "EVIDENCE.md"},
+    "reply":    {"file": "SKILL.md#Reply"},
+    "wording":  {"value": {"tracker": "Jira", "id_example": "SEC-12", "command": "/debug-jira-issue"}}
+  }
+}

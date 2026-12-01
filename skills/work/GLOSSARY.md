@@ -48,7 +48,8 @@ changed as described. Usually smaller than a story, but size is not the rule.
 **BUG**:
 A **PARENT ISSUE** correcting incorrect behavior observable in production:
 the parent issue that was meant to implement the behavior correctly has
-already been deployed.
+already been deployed. debug-jira-issue diagnoses one; plan-jira-issues
+writes it from the confirmed **ROOT CAUSE**.
 _Avoid_: defect (see **DEFECT**)
 
 **DEFECT**:
@@ -56,6 +57,8 @@ A Jira sub-task recording incorrect behavior that is not observable in
 production: either a parent issue's **ACCEPTANCE CRITERION** proves untrue
 during testing, or a not-yet-deployed parent issue's change broke existing
 behavior. Lives under the responsible, undeployed parent issue.
+debug-jira-issue diagnoses one and writes it itself, from jira-formats'
+Defect template; it never goes through planning.
 _Avoid_: bug (see **BUG**)
 
 **SUB-TASK**:
