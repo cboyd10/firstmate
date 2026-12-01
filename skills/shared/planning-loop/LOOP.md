@@ -42,6 +42,9 @@ Run once per session, in order:
    line belongs to that connector: say "Effort 004 belongs to {name}; run
    `/{name} 004`." and stop. A map with no Connector line gets this
    connector's: run `effort_map <effort folder> connect <connector>`.
+   An effort whose status is DIAGNOSING belongs to the debug connector
+   its `**Diagnosed by:**` line names: say "Diagnosis isn't confirmed;
+   run `/{Diagnosed by} 004`." and stop.
 2. **Load the skills.** Load the `grilling` skill, then the
    `domain-modeling` skill: use the Skill tool if you have one; otherwise
    read `~/.agents/skills/<skill>/SKILL.md` and follow it. Both, every
@@ -93,6 +96,8 @@ state, id, Size, or Rests on, or the Ready to release list:
 - `fingerprint <n>`: records ticket #n's fingerprint as the target holds
   it now.
 - `connect <connector>`: writes the Connector line on a map that has none.
+- `create` and `status`: a debug connector's commands for a map it
+  creates (MAP-FORMAT.md, Status); planning never runs them.
 
 Each command prints one line, or only the problems it found.
 

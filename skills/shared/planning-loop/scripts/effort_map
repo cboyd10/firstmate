@@ -14,6 +14,10 @@ Usage:
   effort_map <effort folder> drift
   effort_map <effort folder> fingerprint <n>
   effort_map <effort folder> connect <connector>
+  effort_map <efforts dir> create <name> --connector <planning connector>
+             --diagnosed-by <debug connector> --home <repo>
+             [--reserved <id> --title <title> --kind <kind>]
+  effort_map <effort folder> status <DIAGNOSING|OPEN|CLOSED> [--reason <text>]
 
 The map's `**Connector:**` line names the connector; its connector.json,
 found by name under the skills root, gives the id pattern, the tickets
@@ -54,6 +58,25 @@ fingerprint
          target edit RECONCILE has applied, or a cosmetic one).
 connect  writes `**Connector:** <connector> · ` before `**Started:**` on a
          map with no Connector line; refuses a different name.
+create   a debug connector's new effort: takes the next NNN in <efforts dir>
+         (made if missing), makes NNN-<name>/ with MAP.md (MAP-FORMAT.md's
+         skeleton: Status DIAGNOSING, the connector's container line as
+         `none`, Connector, Diagnosed by, Destination `none yet`),
+         DECISIONS.md, SESSION.md, and attachments/, and prints the effort
+         folder first. <name> is two to four kebab-case words. With
+         --reserved it adds ticket #1 under `### Other`: the title, the
+         kind (one of the connector's kinds), CANDIDATE, and the id marked
+         `(reserved)` (it must match the connector's id pattern).
+status   a debug connector's status moves, and no others: DIAGNOSING -> OPEN
+         (refused until the map has a Destination, an R line, a ticket row,
+         and, when the connector fills `source_drift`, a Code checked hash);
+         DIAGNOSING -> CLOSED, with --reason (`CLOSED {date} ({reason})`);
+         and `CLOSED {date} (not diagnosed)` -> DIAGNOSING, a reopen.
+         Planning's own status changes are hand edits by LOOP.md.
+
+A map whose Status is DIAGNOSING belongs to the debug connector its
+`**Diagnosed by:**` line names: check prints `Next: DIAGNOSING (run
+/{that connector} NNN)` and no Read lines.
 
 connect, drift, and fingerprint don't touch the Updated date: session start
 asks what's new since it, and a fingerprint isn't a planning change.
@@ -893,10 +916,123 @@ def cmd_gather(m, num):
     return out
 
 
+# ---------------------------------------------------------------- create and status
+
+NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
+NO_DESTINATION = "none yet"
+NOT_DIAGNOSED = "not diagnosed"
+SKELETON_SECTIONS = ("Planning rules", "Requirements", "Coverage", None, "Open questions",
+                     "Unknowns", "Decisions", "Out of scope", "Related repos")
+
+
+def cmd_create(efforts, name, planning, debug, home, reserved=None, title="", kind=""):
+    efforts = pathlib.Path(efforts)
+    if not NAME_RE.fullmatch(name):
+        raise Refused(f"{name!r} isn't two to four kebab-case words.")
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", debug):
+        raise Refused(f"--diagnosed-by {debug!r} isn't a skill name.")
+    if not home or "·" in home or "|" in home:
+        raise Refused("--home needs the home repo's name.")
+    try:
+        c = connector.Connector.named(planning)
+    except connector.ConnectorError as error:
+        raise Refused(f"{error}.")
+    rows = []
+    if reserved is not None:
+        key = reserved.upper() if not c.id_re.fullmatch(reserved) else reserved
+        if not c.id_re.fullmatch(key):
+            raise Refused(f"{reserved} isn't a {c.target} id (like {c.id_example}).")
+        kinds = [k.lower() for k in c.ticket.get("kinds", {})]
+        if kind.lower() not in kinds:
+            raise Refused(f"--kind {kind!r} isn't one of {planning}'s kinds ({', '.join(kinds)}).")
+        title = " ".join(title.split())
+        if not title or "|" in title:
+            raise Refused("--title needs the ticket's title, with no `|`.")
+        header = ["#", "Title", "Kind", "State", "Key", "Blocked by", "Waits on", "Rests on", "Size"]
+        rows = ["### Other", "", join_row(header), "|" + "---|" * len(header),
+                join_row(["1", title, kind.lower(), "CANDIDATE", f"{key} (reserved)", "—", "—", "—", ""])]
+    taken = [int(p.name[:3]) for p in efforts.glob("[0-9][0-9][0-9]-*") if p.is_dir()] if efforts.is_dir() else []
+    slug = f"{max(taken, default=0) + 1:03d}-{name}"
+    folder = efforts / slug
+    date = today()
+    container = c.slots.get("container", {})
+    label = container.get("value", {}).get("label", "") if c.filled("container") else ""
+    status = f"**Status:** DIAGNOSING · **Home repo:** {home}" + (f" · **{label}:** none" if label else "")
+    lines = ["<!-- Audience: human. The one file to open to see where this effort stands. -->",
+             f"# {slug[:3]} · {name}", "",
+             f"**Destination:** {NO_DESTINATION}", "",
+             status,
+             f"**Connector:** {planning} · **Diagnosed by:** {debug} · **Started:** {date} · **Updated:** {date}",
+             "", f"## {READY_NAMES[0]}", "", "Nothing yet.", ""]
+    for section in SKELETON_SECTIONS:
+        lines += [f"## {section or c.map_heading}", ""]
+        if section is None and rows:
+            lines += rows
+        elif section == "Decisions":
+            lines.append("Details in [DECISIONS.md](DECISIONS.md).")
+        else:
+            lines.append("None.")
+        lines.append("")
+    (folder / "attachments").mkdir(parents=True)
+    (folder / "MAP.md").write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    (folder / "DECISIONS.md").write_text(
+        "<!-- Audience: human. Append-only: a reversed decision is marked superseded, never rewritten. -->\n"
+        f"# {slug[:3]} · {name} · decisions\n", encoding="utf-8")
+    (folder / "SESSION.md").write_text(
+        f"<!-- Audience: agent. Rewritten whole at every checkpoint. -->\n# SESSION · {slug}\n\n"
+        f"last: {date} · next rule: DIAGNOSING\n", encoding="utf-8")
+    out = [str(folder), f"  created {slug}/MAP.md, DECISIONS.md, SESSION.md, attachments/"]
+    if rows:
+        out.append(f"  #1 {title}: {kind.lower()}, CANDIDATE, {key} (reserved)")
+    return out
+
+
+def cmd_status(m, new, reason):
+    current = m.header_field("Status")
+    status = current.split()[0].upper() if current else ""
+    held = re.search(r"\(([^)]*)\)\s*$", current)
+    if new != "CLOSED" and reason:
+        raise Refused("--reason goes only with CLOSED.")
+    if status == "DIAGNOSING" and new == "OPEN":
+        missing = []
+        if m.header_field("Destination").lower() in ("", NO_DESTINATION):
+            missing.append("a Destination")
+        if not m.r_lines:
+            missing.append("an R line")
+        if not m.rows:
+            missing.append("a ticket row")
+        if m.need_connector().filled("source_drift") and not re.fullmatch(r"[0-9a-f]{7,40}",
+                                                                          m.header_field("Code checked")):
+            missing.append("a Code checked hash")
+        if missing:
+            raise Refused("The map isn't ready for planning; it needs " + ", ".join(missing) + ".")
+        text = "OPEN"
+    elif status == "DIAGNOSING" and new == "CLOSED":
+        reason = " ".join((reason or "").split())
+        if not reason or "·" in reason or ")" in reason:
+            raise Refused("Closing a diagnosis needs --reason, such as `not diagnosed` or `not a bug`.")
+        text = f"CLOSED {today()} ({reason})"
+    elif status == "CLOSED" and new == "DIAGNOSING" and held and held.group(1) == NOT_DIAGNOSED:
+        text = "DIAGNOSING"
+    else:
+        raise Refused(f"status moves only DIAGNOSING to OPEN or CLOSED, and CLOSED ({NOT_DIAGNOSED}) "
+                      f"to DIAGNOSING; the map is {current or 'missing its Status'}. "
+                      "Planning's own status changes are hand edits (LOOP.md).")
+    for i, line in enumerate(m.lines[:20]):
+        if "**Status:**" in line:
+            edit = Edit(m.path, m.lines)
+            edit.replace(i, line.replace(f"**Status:** {current}", f"**Status:** {text}", 1))
+            set_updated(m, edit)
+            return [f"Status: {text}"] + edit.apply()
+    raise Refused("The map has no **Status:** line.")
+
+
 # ---------------------------------------------------------------- check
 
 def check_problems(m):
     problems = [m.connector_problem] if m.connector_problem else []
+    if m.status == "DIAGNOSING" and not m.header_field("Diagnosed by"):
+        problems.append("The map is DIAGNOSING but has no Diagnosed by line.")
     by_num, open_qs = m.by_num, m.open_qs
     r_nums = {r["num"] for r in m.r_lines}
 
@@ -981,6 +1117,9 @@ def fmt_nums(nums):
 
 
 def next_rule(m, deferred):
+    if m.status == "DIAGNOSING":
+        debug = m.header_field("Diagnosed by")
+        return f"DIAGNOSING (run /{debug} {m.dir.name[:3]})" if debug else "DIAGNOSING (no Diagnosed by line)"
     rows, by_num, open_qs = m.rows, m.by_num, m.open_qs
     by_key = m.by_key
     ready = [r for r in rows if r.state == "READY"]
@@ -1123,6 +1262,18 @@ def dispatch_lines(m, next_text):
 
 # ---------------------------------------------------------------- CLI
 
+def create_args(efforts, rest):
+    """cmd_create from `<name> --connector c --diagnosed-by d --home r [--reserved id --title t --kind k]`."""
+    if not rest or rest[0].startswith("--") or len(rest) % 2 != 1:
+        raise ValueError
+    opts = dict(zip(rest[1::2], rest[2::2]))
+    need, extra = {"--connector", "--diagnosed-by", "--home"}, {"--reserved", "--title", "--kind"}
+    if not need <= set(opts) or set(opts) - need - extra or (set(opts) & extra and not extra <= set(opts)):
+        raise ValueError
+    return cmd_create(efforts, rest[0], opts["--connector"], opts["--diagnosed-by"], opts["--home"],
+                      opts.get("--reserved"), opts.get("--title", ""), opts.get("--kind", ""))
+
+
 def main(argv):
     if argv[1:] in (["-h"], ["--help"]):
         print(__doc__.strip())
@@ -1133,6 +1284,9 @@ def main(argv):
         return 2
     folder, command, rest = args[0], args[1], args[2:]
     try:
+        if command == "create":
+            print("\n".join(create_args(folder, rest)))
+            return 0
         m = Map(folder)
         if command == "check":
             deferred = set()
@@ -1159,6 +1313,9 @@ def main(argv):
             out, code = cmd_fingerprint(m, int(rest[0].lstrip("#"))), 0
         elif command == "connect" and len(rest) == 1:
             out, code = cmd_connect(m, rest[0]), 0
+        elif command == "status" and len(rest) in (1, 3) and rest[0] in ("DIAGNOSING", "OPEN", "CLOSED") \
+                and (len(rest) == 1 or rest[1] == "--reason"):
+            out, code = cmd_status(m, rest[0], rest[2] if len(rest) == 3 else ""), 0
         else:
             raise ValueError
     except Refused as refusal:

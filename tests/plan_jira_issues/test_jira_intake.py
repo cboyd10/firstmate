@@ -150,6 +150,43 @@ class OnTheMap(IntakeTest):
         self.assertEqual(self.section(out, "On the map"), "3 keyed issues match")
 
 
+class DiagnosedBug(IntakeTest):
+    """A map debug handed off: no epic, one reserved key for the reported Bug (spec R8, R9)."""
+
+    BUG_MAP = textwrap.dedent("""\
+        # 012 · wrong-hold-date
+
+        **Status:** OPEN · **Home repo:** app · **Epic:** none
+
+        ## Issues
+
+        ### Other
+
+        | # | Title | Kind | State | Key | Blocked by | Waits on | Rests on | Size |
+        |---|---|---|---|---|---|---|---|---|
+        | 1 | Fix the hold date | fix | CANDIDATE | PROJ-40 (reserved) | — | — | D1 | |
+        """)
+
+    def setUp(self):
+        super().setUp()
+        (self.effort / "MAP.md").write_text(self.BUG_MAP)
+        self.jira.add("PROJ-40", "Bug", "Open", "Hold date is wrong", epic="PROJ-1",
+                      description="h3. Current behavior\n# Place a hold\n# The date is a day early")
+
+    def test_a_bug_under_an_epic_is_no_finding_on_a_no_epic_map(self):
+        out = self.intake.report(self.effort)
+        self.assertEqual(self.section(out, "On the map"), "1 keyed issues match")
+        self.assertIn("## Under the epic (no epic on the map), not on the map\n\nNone.", out)
+
+    def test_the_reserved_key_syncs_and_prints_its_description(self):
+        self.intake.report(self.effort)
+        self.jira.fail = unreachable()
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            code = self.intake.main(["x", str(self.effort), "--description", "PROJ-40"])
+        self.assertEqual((code, out.getvalue()),
+                         (0, "h3. Current behavior\n# Place a hold\n# The date is a day early\n"))
+
+
 class Status(IntakeTest):
     def status(self, *keys):
         return self.intake.status(self.effort, list(keys))

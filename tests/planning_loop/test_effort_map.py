@@ -506,3 +506,142 @@ class GitHubConnector(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Diagnosing(unittest.TestCase):
+    """create and status, a debug connector's commands, and a DIAGNOSING map in check."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.efforts = pathlib.Path(self.tmp.name) / "efforts"
+        self.em = support.load_script("shared/planning-loop/scripts/effort_map")
+        env = mock.patch.dict(os.environ, {"FIRSTMATE_JIRA_CACHE_DIR": str(pathlib.Path(self.tmp.name) / "cache"),
+                                           "FIRSTMATE_JIRA_BASE_URL": "https://jira.test"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_em(self, folder, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = self.em.main(["effort_map", str(folder), *args])
+        return code, out.getvalue()
+
+    def create(self, name="wrong-hold-date", *extra, connector="plan-jira-issues"):
+        return self.run_em(self.efforts, "create", name, "--connector", connector,
+                           "--diagnosed-by", "debug-jira-issue", "--home", "app", *extra)
+
+    def reserved(self):
+        code, out = self.create("wrong-hold-date", "--reserved", "proj-4", "--title", "Fix the hold date",
+                                "--kind", "fix")
+        self.assertEqual(code, 0, out)
+        return self.efforts / "001-wrong-hold-date"
+
+    def map_text(self, folder):
+        return (folder / "MAP.md").read_text()
+
+    def edit_map(self, folder, old, new):
+        text = self.map_text(folder)
+        self.assertIn(old, text)
+        (folder / "MAP.md").write_text(text.replace(old, new, 1))
+
+    def handed_off(self, folder):
+        """The map as HAND OFF leaves it, before `status OPEN`."""
+        self.edit_map(folder, "**Destination:** none yet", "**Destination:** Holds show the date they were placed.")
+        self.edit_map(folder, "## Requirements\n\nNone.", "## Requirements\n\n- R1 · Holds show their placed date → #1")
+        self.edit_map(folder, "**Updated:**", "**Updated:** 2026-11-01\n**Code checked:** abc1234 ·")
+
+    def test_create_numbers_and_skeleton(self):
+        (self.efforts / "004-older-effort").mkdir(parents=True)
+        code, out = self.create()
+        self.assertEqual(code, 0, out)
+        folder = self.efforts / "005-wrong-hold-date"
+        self.assertEqual(out.splitlines()[0], str(folder))
+        self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                         ["DECISIONS.md", "MAP.md", "SESSION.md", "attachments"])
+        text = self.map_text(folder)
+        today = datetime.date.today().isoformat()
+        self.assertIn("**Status:** DIAGNOSING · **Home repo:** app · **Epic:** none\n", text)
+        self.assertIn(f"**Connector:** plan-jira-issues · **Diagnosed by:** debug-jira-issue · "
+                      f"**Started:** {today} · **Updated:** {today}", text)
+        self.assertIn("## Ready to release\n\nNothing yet.", text)
+        self.assertIn("## Issues\n\nNone.", text)
+        self.assertTrue((folder / "DECISIONS.md").read_text().startswith("<!-- Audience: human. Append-only"))
+
+    def test_create_with_a_reserved_id(self):
+        folder = self.reserved()
+        self.assertIn("### Other\n\n| # | Title | Kind | State | Key | Blocked by | Waits on | Rests on | Size |\n"
+                      "|---|---|---|---|---|---|---|---|---|\n"
+                      "| 1 | Fix the hold date | fix | CANDIDATE | PROJ-4 (reserved) | — | — | — | |",
+                      self.map_text(folder))
+        self.assertEqual(self.run_em(folder, "check")[0], 0)
+
+    def test_create_uses_the_connectors_container_label(self):
+        self.create(connector="plan-github-issues")
+        self.assertIn("**Status:** DIAGNOSING · **Home repo:** app · **Milestone:** none\n",
+                      self.map_text(self.efforts / "001-wrong-hold-date"))
+
+    def test_create_refusals(self):
+        self.assertIn("isn't two to four kebab-case words", self.create("holds")[1])
+        self.assertIn("no connector named 'plan-nothing'", self.create(connector="plan-nothing")[1])
+        self.assertIn("isn't a Jira id", self.create("wrong-hold-date", "--reserved", "#4", "--title", "t",
+                                                     "--kind", "fix")[1])
+        self.assertIn("isn't one of plan-jira-issues's kinds",
+                      self.create("wrong-hold-date", "--reserved", "PROJ-4", "--title", "t", "--kind", "bug")[1])
+        self.assertEqual(self.create("wrong-hold-date", "--reserved", "PROJ-4")[0], 2)
+        self.assertFalse(self.efforts.exists() and any(self.efforts.iterdir()))
+
+    def test_check_names_the_debug_connector(self):
+        folder = self.reserved()
+        code, out = self.run_em(folder, "check")
+        self.assertEqual(out, "Map OK\nNext: DIAGNOSING (run /debug-jira-issue 001)\n")
+        self.edit_map(folder, "**Diagnosed by:** debug-jira-issue · ", "")
+        code, out = self.run_em(folder, "check")
+        self.assertEqual(code, 1)
+        self.assertIn("The map is DIAGNOSING but has no Diagnosed by line.", out)
+
+    def test_open_needs_chart_work(self):
+        folder = self.reserved()
+        code, out = self.run_em(folder, "status", "OPEN")
+        self.assertEqual(code, 1)
+        self.assertIn("it needs a Destination, an R line, a Code checked hash.", out)
+        self.handed_off(folder)
+        code, out = self.run_em(folder, "status", "OPEN")
+        self.assertEqual(code, 0, out)
+        self.assertIn("**Status:** OPEN · **Home repo:** app", self.map_text(folder))
+        self.assertIn("**Diagnosed by:** debug-jira-issue", self.map_text(folder))
+        self.assertIn("Next: WRITE #1", self.run_em(folder, "check")[1])
+
+    def test_close_and_reopen(self):
+        folder = self.reserved()
+        self.assertIn("needs --reason", self.run_em(folder, "status", "CLOSED")[1])
+        code, out = self.run_em(folder, "status", "CLOSED", "--reason", "not diagnosed")
+        self.assertEqual(code, 0, out)
+        today = datetime.date.today().isoformat()
+        self.assertIn(f"**Status:** CLOSED {today} (not diagnosed) · **Home repo:**", self.map_text(folder))
+        self.assertEqual(self.run_em(folder, "status", "DIAGNOSING")[0], 0)
+        self.assertIn("**Status:** DIAGNOSING ·", self.map_text(folder))
+        self.run_em(folder, "status", "CLOSED", "--reason", "not a bug")
+        self.assertIn("Refused: status moves only", self.run_em(folder, "status", "DIAGNOSING")[1])
+
+    def test_planning_statuses_are_refused(self):
+        folder = self.reserved()
+        self.handed_off(folder)
+        self.run_em(folder, "status", "OPEN")
+        for args in (["CLOSED", "--reason", "done"], ["DIAGNOSING"], ["OPEN"]):
+            self.assertIn("Planning's own status changes are hand edits", self.run_em(folder, "status", *args)[1])
+        self.assertIn("--reason goes only with CLOSED", self.run_em(folder, "status", "OPEN", "--reason", "x")[1])
+
+    def test_a_created_reserved_row_releases_under_its_key(self):
+        folder = self.reserved()
+        self.handed_off(folder)
+        self.run_em(folder, "status", "OPEN")
+        (folder / "issues").mkdir()
+        (folder / "issues" / "1-fix-the-hold-date.md").write_text("# Fix the hold date\n")
+        self.edit_map(folder, "| CANDIDATE |", "| READY |")
+        self.edit_map(folder, "## Ready to release\n\nNothing yet.",
+                      "## Ready to release\n\n- #1 Fix the hold date (issues/1-fix-the-hold-date.md)")
+        self.assertIn("reserves PROJ-4", self.run_em(folder, "release", "1", "PROJ-9")[1])
+        code, out = self.run_em(folder, "release", "1", "PROJ-4")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 1 | Fix the hold date | fix | RELEASED | PROJ-4 |", self.map_text(folder))

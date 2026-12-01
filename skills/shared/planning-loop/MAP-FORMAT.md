@@ -26,7 +26,10 @@ Line one of each file is an audience comment. Each fact has one home.
   number (`issues/7-release-a-hold.md`).
 - **Attachments:** named for what they show (`hold-list-mockup.png`), never
   for a ticket number, since the name goes to the target with the ticket. The owning ticket's
-  `## Attachments` lists them; that list is what RELEASE deletes.
+  `## Attachments` lists them; that list is what RELEASE deletes. A map
+  with a Diagnosed by line also holds the debug connector's
+  `attachments/DIAGNOSIS.md` and `attachments/evidence/`. No ticket lists
+  them, so RELEASE never deletes them.
 - **Answerer lists:** the list file an answerer in the connector's
   `answerers` names, under `attachments/`, written only
   when the planner asks and regenerated whole from the map each time (format
@@ -113,7 +116,19 @@ Details in [DECISIONS.md](DECISIONS.md).
 
 Rules:
 
-- **Status** is `OPEN`, `PLANNED {date}`, or `CLOSED {date}`.
+- **Status** is `DIAGNOSING`, `OPEN`, `PLANNED {date}`, or `CLOSED {date}`.
+  DIAGNOSING is a debug connector's: the map exists, but the bug's cause
+  isn't confirmed yet. A debug connector closes a map it doesn't hand to
+  planning with a reason: `CLOSED {date} (not diagnosed)`, `(not a bug)`,
+  or `(Defect {id})`. `effort_map create` and `status` make these
+  changes. Planning's own changes (to PLANNED, to CLOSED) are hand
+  edits by LOOP.md.
+- **Diagnosed by** names the debug connector that created the map
+  (`effort_map create --diagnosed-by`), written between Connector and
+  Started: `**Connector:** {connector} · **Diagnosed by:** {debug
+  connector} · **Started:**`. It stays after OPEN, so a planning session
+  knows the map came from a diagnosis and which skill reopens it. A map
+  CHART writes has none.
 - **Container label** is the connector's `container` label.
   When the connector waives `container`, the line ends after Home repo.
 - **Connector** names the connector that plans the effort. CHART writes it,
