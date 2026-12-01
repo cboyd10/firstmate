@@ -215,7 +215,11 @@ html{scroll-behavior:smooth}
 .legend-text{font-size:13px;color:var(--muted)}
 .suggest .where{font-size:12.5px;color:var(--muted)}
 .suggest .where a{color:inherit}
-.grid td:nth-child(4) .ref{white-space:nowrap;overflow-wrap:normal}
+/* Coverage: cap the status and code columns so the tests column keeps room to read. */
+#coverage .grid td:nth-child(3) .pill{white-space:normal;max-width:180px;border-radius:8px;line-height:1.35}
+#coverage .grid td:nth-child(4) .refs{max-width:240px}
+#coverage .grid td:nth-child(4) .ref{white-space:normal;overflow-wrap:break-word}
+#coverage .grid td:nth-child(5) .refs{min-width:200px}
 /* Issue gaps: neutral, not a severity color, since it isn't a finding. */
 .gaps{border:1px dashed var(--other);background:var(--other-bg);border-radius:8px;padding:12px 16px;margin-bottom:12px;display:grid;gap:4px}
 .gaps strong{font-size:15px}
