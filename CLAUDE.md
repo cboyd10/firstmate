@@ -50,4 +50,6 @@
   hook runs the tests when `skills/`, `scripts/`, or `tests/` change;
   `--no-verify` skips it for a deliberate WIP commit.
 - After adding, removing, or moving a skill: `scripts/link-skills.sh --all`.
-- Skill-file edits need the lead's approval of the exact text first.
+- Skill-file edits need the lead's approval of the exact text first. A
+  pickup's pull request counts: the lead approves the text by reviewing and
+  merging it.
