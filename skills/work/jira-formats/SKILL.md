@@ -291,9 +291,13 @@ Planning reads these and never sets them.
 - **Ready For Development:** final and released; any developer may pick
   it up.
 - **Started:** the parent or any of its technical tasks is past Ready For
-  Development (In Progress, In Review, Ready For Testing, Resolved). A
-  started issue is never revised; a change becomes a new issue for the
-  difference.
+  Development (In Progress, In Review, Ready For Testing, In Testing,
+  Resolved). A started issue is never revised; a change becomes a new
+  issue for the difference.
+- **Parent status:** a parent with technical tasks moves to In Progress
+  with its first task and to Ready For Testing once every task is past In
+  Review. Its status can lag, so planning decides Started from the tasks
+  too.
 - **Resolved:** finished and accepted; the only done status.
 
 ## Estimates

@@ -2,8 +2,8 @@
 # Glossary: work skills
 
 The vocabulary of the work planning, implementation, and review skills: the
-team's Jira structure and statuses, the Jira connector's own planning
-terms, and the team ruleset. Effort, ticket, planning loop, breakdown,
+team's Jira structure and statuses, the team board's flags, the Jira
+connector's own planning terms, and the team ruleset. Effort, ticket, planning loop, breakdown,
 ruleset, review brief, and pickup terms are shared:
 `skills/shared/GLOSSARY.md`.
 
@@ -111,15 +111,45 @@ _Avoid_: ready, released (in Jira; RELEASED is the effort map's state)
 **STARTED**:
 A **PARENT ISSUE** is started when it or any of its **TECHNICAL TASK**s is in
 a status past **READY FOR DEVELOPMENT** (In Progress, In Review, Ready For
-Testing, Resolved). Developers sometimes move only the technical tasks, so the
-parent's status alone doesn't decide it. A started issue is never revised; a
-change to it becomes a new issue for the difference.
+Testing, In Testing, Resolved). A parent with technical tasks moves to In
+Progress with its first task and to Ready For Testing once every task is past
+In Review; its status can lag (see **OUT OF STEP**), so the parent's status
+alone doesn't decide it. A started issue is never revised; a change to it
+becomes a new issue for the difference.
 
 **RESOLVED**:
 The status of an issue whose work is finished and accepted; the only done
 status. CLOSE treats an effort as done when every issue on its map is
-Resolved. (In Progress, In Review, and Ready For Testing appear only in
-**STARTED**'s list; no skill acts on the difference between them.)
+Resolved. (Planning acts only on whether an issue is **STARTED**; the team
+board times each status before Resolved, see **STALLED**.)
+
+### Team board
+
+What the team-board page flags.
+
+**STALLED**:
+A timed issue that has sat in its status longer than that status's limit (24
+working hours by default; weekdays only), counted from its latest entry into
+the status. A parent with technical tasks also stalls when every task is past
+In Review and the parent hasn't reached Ready For Testing within the limit.
+The team board lists stalled issues under Needs attention, with who owns the
+next move: the developer (In Progress), the reviewer (In Review), or the
+tester (Ready For Testing, In Testing).
+_Avoid_: stale, overdue
+
+**OUT OF STEP**:
+A **PARENT ISSUE** whose status disagrees with its **TECHNICAL TASK**s, in one
+of two kinds: its status lags them (earlier than **STARTED**'s parent rule
+expects), or a task was added after it started (an unstarted task under a
+started parent, or an open task under a Resolved parent; the fix is a new
+issue). Cleanup, not stuck work: the team board lists it apart from
+**STALLED** issues.
+
+**TESTS ON ITS OWN**:
+A **TECHNICAL TASK** whose `*Criteria met:*` names at least one parent
+**ACCEPTANCE CRITERION** (a bullet that is neither `none yet` nor a `Test:`
+line), and every **DEFECT**. A tester tests it after review; any other
+technical task waits in Ready For Testing for its parent.
 
 ### Work planning: the Jira connector
 

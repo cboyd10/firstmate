@@ -123,7 +123,9 @@ class Statuses(unittest.TestCase):
     def test_constants(self):
         self.assertEqual(ci.IN_PLANNING, "In Planning")
         self.assertEqual(ci.READY, "Ready For Development")
-        self.assertEqual(ci.STARTED, {"In Progress", "In Review", "Ready For Testing", "Resolved"})
+        self.assertEqual(ci.BOARD_ORDER,
+                         ("In Progress", "In Review", "Ready For Testing", "In Testing", "Resolved"))
+        self.assertEqual(ci.STARTED, set(ci.BOARD_ORDER))
         self.assertEqual(ci.DONE, {"Resolved"})
 
 

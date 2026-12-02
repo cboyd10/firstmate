@@ -23,7 +23,10 @@ import issue_sections  # noqa: E402
 # Change all three together.
 IN_PLANNING = "In Planning"
 READY = "Ready For Development"
-STARTED = {"In Progress", "In Review", "Ready For Testing", "Resolved"}
+# The board order, first started status to done; the team board times each
+# status before Resolved.
+BOARD_ORDER = ("In Progress", "In Review", "Ready For Testing", "In Testing", "Resolved")
+STARTED = set(BOARD_ORDER)
 DONE = {"Resolved"}
 
 ESTIMATE_PARTS = ("orient", "implement", "tests", "verify", "manual")
