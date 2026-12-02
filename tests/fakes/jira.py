@@ -96,7 +96,7 @@ class FakeJira:
         if not match and not label_match and not open_match:
             raise AssertionError(f"FakeJira can't evaluate JQL: {jql}")
         if open_match:
-            projects = {p.strip() for p in open_match["projects"].split(",")} - {open_match["not_project"]}
+            projects = {p.strip().strip('"') for p in open_match["projects"].split(",")} - {open_match["not_project"]}
             types = {t.strip().strip('"').lower() for t in open_match["types"].split(",")}
             found = [i for i in self.issues.values()
                      if i["key"].split("-")[0] in projects

@@ -176,7 +176,8 @@ def led_projects(client):
 def open_work_jql(projects, params):
     extra = f" {params['extra_jql']}" if params["extra_jql"] else ""
     types = ", ".join(json.dumps(t) for t in params["worked_types"])
-    return (f"(project in ({', '.join(projects)}){extra}) AND issuetype in ({types})"
+    keys = ", ".join(json.dumps(k) for k in projects)  # quoted: CF and other keys are JQL words
+    return (f"(project in ({keys}){extra}) AND issuetype in ({types})"
             f" AND status != Resolved ORDER BY key")
 
 
@@ -574,9 +575,20 @@ def build(params, now=None, client=None):
     try:
         data = fetch(client, params)
     except (OSError, firstmate_http.HttpError) as error:
-        raise Stop(f"Jira unreachable or refused a request ({error}). Nothing was written.", 4)
+        raise Stop(f"Jira unreachable or refused a request ({error}{jira_says(error)}). "
+                   "Nothing was written.", 4)
     data["jira_url"] = client.base_url
     return compute(data, params, now or datetime.datetime.now())
+
+
+def jira_says(error):
+    """Jira's own error messages from a refused request, as ': ...'; '' when none."""
+    try:
+        data = json.loads(getattr(error, "body", "") or "{}")
+        said = list(data.get("errorMessages") or []) + list((data.get("errors") or {}).values())
+    except (ValueError, AttributeError):
+        return ""
+    return ": " + " ".join(map(str, said)) if said else ""
 
 
 def write(board):

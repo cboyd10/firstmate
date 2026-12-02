@@ -201,7 +201,7 @@ class Board(unittest.TestCase):
         self.assertNotIn("OTH-1", json.dumps(b))
 
     def test_lead_filter_in_the_search(self):
-        self.assertIn("(project in (LDB)) AND issuetype in", self.jira.searches[0])
+        self.assertIn('(project in ("LDB")) AND issuetype in', self.jira.searches[0])
 
     def test_changelog_only_for_clocks(self):
         changelog_keys = set()
@@ -241,6 +241,18 @@ class Fetch(unittest.TestCase):
             tb.build(PARAMS, now=NOW, client=j)
         self.assertEqual(caught.exception.code, 4)
 
+    def test_jira_error_message_is_shown(self):
+        j = FakeJira().lead("LDB", "me")
+        j.fail = firstmate_http.HttpError(400, "https://jira.test/rest/api/2/search",
+                                          '{"errorMessages":["Error in JQL Query: bad"],"errors":{}}')
+        with self.assertRaises(tb.Stop) as caught:
+            tb.build(PARAMS, now=NOW, client=j)
+        self.assertIn("Error in JQL Query: bad", str(caught.exception))
+
+    def test_reserved_word_project_key_is_quoted(self):
+        jql = tb.open_work_jql(["CF", "LDB"], PARAMS)
+        self.assertTrue(jql.startswith('(project in ("CF", "LDB")) AND'), jql)
+
     def test_key_searches_are_chunked(self):
         j = board_jira()
         with mock.patch.object(tb, "KEYS_PER_QUERY", 2):
@@ -252,7 +264,7 @@ class Fetch(unittest.TestCase):
     def test_extra_clause(self):
         j = board_jira().lead("OTH", "me")
         tb.build({**PARAMS, "extra_jql": "AND project != OTH"}, now=NOW, client=j)
-        self.assertTrue(j.searches[0].startswith("(project in (LDB, OTH) AND project != OTH) AND"))
+        self.assertTrue(j.searches[0].startswith('(project in ("LDB", "OTH") AND project != OTH) AND'))
 
 
 class Parameters(unittest.TestCase):
