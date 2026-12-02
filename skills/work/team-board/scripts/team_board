@@ -1,0 +1,622 @@
+#!/usr/bin/env python3
+"""
+team_board: write the team board, an HTML page of the team's open work from
+In Progress through In Testing, with every issue that has sat in its status
+past the limit at the top.
+
+Usage:
+  team_board                 write ~/firstmate/team-board/index.html
+  team_board --json          print the computed board as JSON instead
+  team_board --parameters F  read limits, extra JQL, and worked types from F
+                             (default: this skill's PARAMETERS.md)
+
+Scope: every Jira project whose lead is the token's own user, found each
+run, plus the parameters file's extra clause. Live searches only: no cache.
+The clock counts weekday hours in this machine's time zone, from the
+latest entry into the issue's current status (its creation when none).
+
+Exit codes: 0 written (or printed); 2 the parameters file is missing or
+unreadable; 3 the token's user leads no project; 4 Jira unreachable or
+rejected a request. Nothing is written unless the exit is 0.
+Settings: FIRSTMATE_JIRA_TOKEN, FIRSTMATE_JIRA_BASE_URL; FIRSTMATE_HOME
+moves the output folder. Read-only toward Jira.
+"""
+
+import datetime
+import html
+import json
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+if __name__ == "__main__" and ({"-h", "--help"} & set(sys.argv[1:])):
+    print(__doc__.strip())
+    sys.exit(0)
+
+HERE = pathlib.Path(__file__).resolve().parent
+# atlassian-client's library by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(HERE.parents[2].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+import firstmate_issue  # noqa: E402
+
+PARAMETERS = HERE.parent / "PARAMETERS.md"
+FIELDS = ["summary", "issuetype", "status", "parent", "subtasks", "assignee",
+          "timeoriginalestimate", "description", "created"]
+PAGE_SIZE = 500
+CHANGELOG_PAGE_SIZE = 100
+KEYS_PER_QUERY = 200
+
+TIMED = firstmate_issue.BOARD_ORDER[:-1]  # every board status before Resolved
+TESTING = ("Ready For Testing", "In Testing")
+# Rank of each known status; "earlier" and "past" compare these.
+RANK = {s: i for i, s in enumerate((firstmate_issue.IN_PLANNING, firstmate_issue.READY)
+                                     + firstmate_issue.BOARD_ORDER)}
+UNSTARTED = (firstmate_issue.IN_PLANNING, firstmate_issue.READY)
+OWNER = {"In Progress": "developer", "In Review": "reviewer",
+         "Ready For Testing": "tester", "In Testing": "tester"}
+NEXT = {"In Progress": "Developer opens a PR", "In Review": "Reviewer finishes review",
+        "Ready For Testing": "Tester starts testing", "In Testing": "Tester resolves or files a defect"}
+HANDOFF_NEXT = "Developer moves the parent to Ready For Testing"
+TASK, DEFECT = "technical task", "defect"
+
+
+class Stop(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------- parameters
+
+def read_parameters(path):
+    """{limits: {status: hours}, extra_jql: str, worked_types: [str]} from the
+    first ```json fenced block of the parameters file."""
+    try:
+        text = pathlib.Path(path).read_text()
+        block = re.search(r"```json\n(.*?)\n```", text, re.S)
+        if not block:
+            raise ValueError("no ```json block")
+        data = json.loads(block.group(1))
+        limits = {s: float(data["limits"][s]) for s in TIMED}
+        types = [str(t) for t in data["worked_types"]]
+        extra = str(data.get("extra_jql") or "").strip()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Stop(f"Can't read the parameters file {path}: {error}. It needs a ```json block with "
+                   f"limits for {', '.join(TIMED)}, worked_types, and extra_jql.", 2)
+    return {"limits": limits, "extra_jql": extra, "worked_types": types}
+
+
+# ---------------------------------------------------------------- the clock
+
+def parse_time(text):
+    """A Jira timestamp (2026-11-30T14:03:22.000-0500) as a naive local datetime."""
+    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%f%z").astimezone().replace(tzinfo=None)
+
+
+def working_hours(start, end):
+    """Hours from start to end, with every Saturday and Sunday hour removed."""
+    total, cursor = 0.0, start
+    while cursor < end:
+        next_day = datetime.datetime.combine(cursor.date() + datetime.timedelta(days=1), datetime.time())
+        stop = min(next_day, end)
+        if cursor.weekday() < 5:
+            total += (stop - cursor).total_seconds()
+        cursor = stop
+    return total / 3600
+
+
+def entered_at(issue, status):
+    """When the issue last entered `status`: its latest status change into it, else created."""
+    latest = None
+    for history in (issue.get("changelog") or {}).get("histories", []):
+        for item in history.get("items", []):
+            if item.get("field") == "status" and item.get("toString") == status:
+                when = parse_time(history["created"])
+                latest = when if latest is None or when > latest else latest
+    return latest or parse_time(issue["fields"]["created"])
+
+
+def left_review_at(issue):
+    """When the task last moved from In Review or earlier to past it; else created."""
+    latest = None
+    for history in (issue.get("changelog") or {}).get("histories", []):
+        for item in history.get("items", []):
+            if (item.get("field") == "status" and past_review(item.get("toString"))
+                    and not past_review(item.get("fromString"))):
+                when = parse_time(history["created"])
+                latest = when if latest is None or when > latest else latest
+    return latest or parse_time(issue["fields"]["created"])
+
+
+def past_review(status):
+    return RANK.get(status, -1) > RANK["In Review"]
+
+
+# ---------------------------------------------------------------- the fetch
+
+def search(client, jql, changelog=False):
+    issues, start = [], 0
+    size = CHANGELOG_PAGE_SIZE if changelog else PAGE_SIZE
+    while True:
+        body = {"jql": jql, "fields": FIELDS, "startAt": start, "maxResults": size}
+        if changelog:
+            body["expand"] = ["changelog"]
+        page = client.post("rest/api/2/search", body)
+        issues.extend(page["issues"])
+        start += len(page["issues"])
+        if not page["issues"] or start >= page["total"]:
+            return issues
+
+
+def by_keys(client, keys, changelog=False):
+    keys, found = sorted(set(keys), key=key_order), []
+    for i in range(0, len(keys), KEYS_PER_QUERY):
+        found.extend(search(client, f"key in ({','.join(keys[i:i + KEYS_PER_QUERY])}) ORDER BY key", changelog))
+    return found
+
+
+def key_order(key):
+    project, _, number = key.partition("-")
+    return (project, int(number) if number.isdigit() else 0)
+
+
+def led_projects(client):
+    """(the token's user, sorted keys of the projects that user leads)."""
+    me = client.get("rest/api/2/myself")
+    user = me.get("name") or me.get("key")
+    projects = client.get("rest/api/2/project", {"expand": "lead"})
+    led = sorted(p["key"] for p in projects
+                 if (p.get("lead") or {}).get("name") == user or (p.get("lead") or {}).get("key") == user)
+    return user, led
+
+
+def open_work_jql(projects, params):
+    extra = f" {params['extra_jql']}" if params["extra_jql"] else ""
+    types = ", ".join(json.dumps(t) for t in params["worked_types"])
+    return (f"(project in ({', '.join(projects)}){extra}) AND issuetype in ({types})"
+            f" AND status != Resolved ORDER BY key")
+
+
+def fetch(client, params):
+    """{"user", "projects", "issues": {key: raw issue}}, with changelogs on
+    every issue whose clock the board needs."""
+    user, projects = led_projects(client)
+    if not projects:
+        raise Stop(f"{user} leads no Jira project, so there's nothing to search. "
+                   f"Make {user} the lead of the team's projects, or add them with extra_jql.", 3)
+    issues = {i["key"]: i for i in search(client, open_work_jql(projects, params))}
+    missing = {parent_key(i) for i in issues.values() if parent_key(i)} - set(issues)
+    for issue in by_keys(client, missing) if missing else []:
+        issues[issue["key"]] = issue
+    timed = needs_clock(issues, worked_types(params))
+    for issue in by_keys(client, timed, changelog=True) if timed else []:
+        if issue["key"] in issues:
+            issues[issue["key"]]["changelog"] = issue.get("changelog")
+        else:
+            issues[issue["key"]] = issue  # a resolved task a handoff clock needs
+    return {"user": user, "projects": projects, "issues": issues}
+
+
+def needs_clock(issues, worked):
+    """Keys whose changelog the board reads: every issue timed in its status,
+    and every task of a parent on a handoff clock."""
+    keys = set()
+    for issue in issues.values():
+        if parent_needs_handoff(issue) and type_of(issue) in worked:
+            keys.update(task_keys(issue))
+        if placement(issue, worked) == "timed":
+            keys.add(issue["key"])
+    return keys
+
+
+def worked_types(params):
+    return {t.lower() for t in params["worked_types"]}
+
+
+def placement(issue, worked):
+    """Where the board shows an issue: 'timed' (a lane, with a clock), 'waiting'
+    (waiting on parent), 'other' (Other status lane), or None (not shown)."""
+    status, kind = status_of(issue), issue_kind(issue)
+    if kind is None or type_of(issue) not in worked or status == "Resolved" or status in UNSTARTED:
+        return None
+    if status not in TIMED:
+        return "other"
+    if kind == "parent" and status not in TESTING:
+        return None
+    if kind == "task" and status in TESTING:
+        return "waiting"
+    return "timed"
+
+
+# ---------------------------------------------------------------- reading an issue
+
+def fields(issue):
+    return issue["fields"]
+
+
+def status_of(issue):
+    return fields(issue)["status"]["name"]
+
+
+def type_of(issue):
+    return fields(issue)["issuetype"]["name"].lower()
+
+
+def parent_key(issue):
+    parent = fields(issue).get("parent")
+    return parent["key"] if parent else None
+
+
+def tasks_of(issue):
+    """The parent's technical task sub-tasks, as Jira's `subtasks` field lists them."""
+    return [s for s in fields(issue).get("subtasks") or []
+            if s["fields"]["issuetype"]["name"].lower() == TASK]
+
+
+def task_keys(issue):
+    return [s["key"] for s in tasks_of(issue)]
+
+
+def tests_on_own(issue):
+    """A Defect, or a technical task whose *Criteria met:* names an acceptance
+    criterion (a bullet that is neither `none yet` nor a `Test:` line)."""
+    if type_of(issue) == DEFECT:
+        return True
+    lines = (fields(issue).get("description") or "").splitlines()
+    for i, line in enumerate(lines):
+        match = re.match(r"\s*\*Criteria met:\*(.*)$", line)
+        if not match:
+            continue
+        bullets = [match.group(1).strip()] if match.group(1).strip() else []
+        for follow in lines[i + 1:]:
+            bullet = re.match(r"\s*\*+\s+(.*)$", follow)
+            if not bullet:
+                break
+            bullets.append(bullet.group(1).strip())
+        return any(b and b.lower() != "none yet" and not b.lower().startswith("test:") for b in bullets)
+    return False
+
+
+def issue_kind(issue):
+    """'solo' (a sub-task that tests on its own), 'task' (any other technical
+    task), 'parent' (a parent with technical tasks), 'single' (a parent without),
+    or None (a sub-task the board never shows)."""
+    kind = type_of(issue)
+    if fields(issue)["issuetype"].get("subtask") or parent_key(issue):
+        if kind not in (TASK, DEFECT):
+            return None
+        return "solo" if tests_on_own(issue) else "task"
+    return "parent" if tasks_of(issue) else "single"
+
+
+def parent_needs_handoff(issue):
+    """A parent with tasks, every task past In Review, the parent not yet in Ready For Testing or later."""
+    tasks = tasks_of(issue)
+    return (bool(tasks) and all(past_review(s["fields"]["status"]["name"]) for s in tasks)
+            and RANK.get(status_of(issue), -1) < RANK["Ready For Testing"]
+            and status_of(issue) in RANK)
+
+
+# ---------------------------------------------------------------- the board
+
+def compute(data, params, now):
+    """The board as a JSON-ready dict."""
+    issues, limits, worked = data["issues"], params["limits"], worked_types(params)
+    title = {k: fields(i)["summary"] for k, i in issues.items()}
+    lanes = {s: [] for s in TIMED}
+    other, waiting, attention = [], [], []
+
+    def item(issue, kind, status, hours=None, limit=None, note=None):
+        f = fields(issue)
+        pk = parent_key(issue)
+        estimate = f.get("timeoriginalestimate")
+        entry = {"key": issue["key"], "title": f["summary"], "type": f["issuetype"]["name"],
+                 "status": status, "kind": kind,
+                 "parent": {"key": pk, "title": title.get(pk) or (f.get("parent") or {}).get("fields", {}).get("summary")}
+                 if pk else None,
+                 "assignee": (f.get("assignee") or {}).get("displayName"),
+                 "estimate_hours": None if estimate is None else round(estimate / 3600, 2),
+                 "note": note}
+        if hours is not None:
+            entry.update(hours=round(hours, 1), limit=limit, over=hours > limit,
+                         over_by=round(max(0.0, hours - limit), 1))
+        return entry
+
+    for key in sorted(issues, key=key_order):
+        issue = issues[key]
+        status, kind, place = status_of(issue), issue_kind(issue), placement(issue, worked)
+        if place == "other":
+            other.append(item(issue, kind, status))
+        elif place == "waiting":
+            waiting.append(item(issue, kind, status))
+        if place != "timed":
+            continue
+        hours = working_hours(entered_at(issue, status), now)
+        note = parent_note(issue, issues) if kind == "parent" else ("no tasks" if kind == "single" else None)
+        entry = item(issue, kind, status, hours, limits[status], note)
+        lanes[status].append(entry)
+        if entry["over"]:
+            entry["next"] = NEXT[status]
+            attention.append(entry)
+
+    lag, added = out_of_step(issues, title, worked)
+    for row in lag:
+        parent = issues[row["key"]]
+        if not parent_needs_handoff(parent):
+            continue
+        since = max(left_review_at(issues[k]) if k in issues else parse_time(fields(parent)["created"])
+                    for k in task_keys(parent))
+        hours = working_hours(since, now)
+        limit = limits["Ready For Testing"]
+        row.update(hours=round(hours, 1), limit=limit, over=hours > limit,
+                   over_by=round(max(0.0, hours - limit), 1))
+        if hours > limit:
+            entry = item(parent, "handoff", status_of(parent), hours, limit,
+                         "all tasks done; parent not in testing")
+            entry["next"] = HANDOFF_NEXT
+            attention.append(entry)
+
+    for lane in lanes.values():
+        lane.sort(key=lambda e: -e["hours"])
+    attention.sort(key=lambda e: (-e["over_by"], key_order(e["key"])))
+    reviewed = [e for s in TESTING for e in lanes[s] if e["kind"] == "solo"]
+    in_flight = sum(len(v) for v in lanes.values())
+    return {
+        "as_of": now.isoformat(timespec="minutes"),
+        "timezone": datetime.datetime.now().astimezone().tzname(),
+        "user": data["user"], "projects": data["projects"],
+        "limits": limits, "jira": data.get("jira_url", ""),
+        "counts": {"attention": len(attention), "out_of_step": len(lag) + len(added),
+                   "in_flight": in_flight, "solo": len(reviewed),
+                   "reviewed": len(reviewed) + len(waiting)},
+        "attention": attention, "lanes": lanes, "other": other,
+        "out_of_step": {"lag": lag, "added": added}, "waiting": waiting,
+    }
+
+
+def parent_note(issue, issues):
+    tasks = tasks_of(issue)
+    if not tasks:
+        return "no tasks"
+    done = sum(1 for s in tasks if s["fields"]["status"]["name"] == "Resolved")
+    if done == len(tasks):
+        return f"all {len(tasks)} tasks resolved"
+    waiting = sum(1 for s in tasks if s["fields"]["status"]["name"] in TESTING)
+    return (f"{plural(waiting, 'task')} waiting" if waiting
+            else f"{done} of {plural(len(tasks), 'task')} resolved")
+
+
+def plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def out_of_step(issues, title, worked):
+    """(lag rows, added rows): parents whose status lags their technical tasks,
+    and parents with tasks added after they started. Added suppresses lag."""
+    lag, added = [], []
+    for key in sorted(issues, key=key_order):
+        issue = issues[key]
+        tasks = tasks_of(issue)
+        status = status_of(issue)
+        if not tasks or issue_kind(issue) != "parent" or status not in RANK or type_of(issue) not in worked:
+            continue
+        task_status = {s["key"]: s["fields"]["status"]["name"] for s in tasks}
+        started = [k for k, s in task_status.items() if RANK.get(s, RANK["In Progress"]) > RANK[firstmate_issue.READY]]
+        if status == "Resolved":
+            late = [k for k, s in task_status.items() if s != "Resolved"]
+            why = "open task under a resolved parent"
+        else:
+            late = [k for k, s in task_status.items() if s in UNSTARTED] if started else []
+            why = f"{plural(len(started), 'task')} already started"
+        row = {"key": key, "title": title[key], "status": status}
+        if late:
+            late.sort(key=key_order)
+            added.append({**row, "kind": "added", "tasks": late,
+                          "fix": f"New issue for {', '.join(late)}", "why": why})
+            continue
+        if not started:
+            continue
+        expected = "Ready For Testing" if len(started) == len(tasks) and all(
+            past_review(s) for s in task_status.values()) else "In Progress"
+        if RANK[status] < RANK[expected]:
+            lag.append({**row, "kind": "lag", "expected": expected, "tasks": sorted(started, key=key_order),
+                        "why": ("every task is past In Review" if expected == "Ready For Testing"
+                                else f"{len(started)} of {plural(len(tasks), 'task')} started")})
+    return lag, added
+
+
+# ---------------------------------------------------------------- the page
+
+def esc(text):
+    return html.escape(str(text if text is not None else ""), quote=True)
+
+
+def hours_text(h):
+    return f"{h:g}" if h == int(h) else f"{h:.1f}"
+
+
+def render(board):
+    jira = board["jira"]
+    keys_re = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+
+    def link(key):
+        return f'<a class="key" href="{esc(jira)}/browse/{esc(key)}" target="_blank" rel="noopener">{esc(key)}</a>'
+
+    def link_keys(text):
+        return keys_re.sub(lambda m: link(m.group(0)), esc(text))
+
+    def estimate(e):
+        if e["estimate_hours"] is None:
+            return '<span class="est none">no estimate</span>'
+        return f'<span class="est">est {hours_text(e["estimate_hours"])} h</span>'
+
+    def where(e):
+        if e["kind"] in ("parent", "single", "handoff"):
+            return esc(e["note"])
+        p = e["parent"]
+        return f'{link(p["key"])} {esc(p["title"] or "")}' if p else ""
+
+    limits = board["limits"]
+    distinct = sorted(set(limits.values()))
+    limit_text = (f"each status gets {hours_text(distinct[0])} h to move on" if len(distinct) == 1
+                  else "limits: " + ", ".join(f"{s} {hours_text(h)} h" for s, h in limits.items()))
+    as_of = datetime.datetime.fromisoformat(board["as_of"])
+    as_of_text = f"{as_of:%a, %b} {as_of.day}, {as_of:%I:%M %p}".replace(" 0", " ") + f" {board['timezone'] or ''}"
+    c = board["counts"]
+    out = [f"<title>Team board</title>",
+           '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
+           f"<style>\n{(HERE / 'board.css').read_text()}</style>",
+           '<div class="wrap">', "<header>", "<div>", "<h1>Team board</h1>",
+           f'<p class="asof">As of {esc(as_of_text.strip())} · clock counts weekdays only · {esc(limit_text)}</p>',
+           f'<p class="asof">Projects: {esc(", ".join(board["projects"]))}</p>', "</div>",
+           '<div class="tally">']
+    for n, label, cls in ((c["attention"], "need attention", "over"),
+                          (c["out_of_step"], "parents out of step", "step"),
+                          (c["in_flight"], "issues in flight", ""),
+                          (f'{c["solo"]}/{c["reviewed"]}', "reviewed tasks test on their own", "")):
+        out.append(f'<div class="tile {cls}"><b>{esc(n)}</b><span>{label}</span></div>')
+    out += ["</div>", "</header>"]
+
+    out += ["<section>", "<div>", f'<h2>Needs attention <span class="count">{c["attention"]}</span></h2>',
+            '<p class="sub">Over the limit in one status, most overdue first. Each row names who makes the next move.</p>',
+            "</div>"]
+    if board["attention"]:
+        out.append('<ol class="attn">')
+        for e in board["attention"]:
+            who = f' ({esc(e["assignee"])})' if e["status"] == "In Progress" and e["assignee"] else ""
+            est = f" · {estimate(e)}" if e["status"] == "In Progress" else ""
+            out.append(f'<li><div class="what"><div class="line1">{link(e["key"])}<span class="title">{esc(e["title"])}</span></div>'
+                       f'<div class="why">{esc(e["status"])} · next: <strong>{esc(e["next"])}</strong>{who} · {where(e)}{est}</div></div>'
+                       f'<div class="over-by">+{hours_text(e["over_by"])} h<small>{hours_text(e["hours"])} h in status</small></div></li>')
+        out.append("</ol>")
+    else:
+        out.append('<div class="empty">Nothing over its limit</div>')
+    out.append("</section>")
+
+    def card(e):
+        pct = min(100, round(e["hours"] / e["limit"] * 100)) if e.get("limit") else 0
+        chip = ('<span class="chip parent-chip">Parent</span>' if e["kind"] == "parent"
+                else '<span class="chip solo">Tests on its own</span>' if e["kind"] == "solo" else "")
+        meter = ""
+        if "hours" in e:
+            over = f' · +{hours_text(e["over_by"])}' if e["over"] else ""
+            meter = (f'<div class="meter" aria-label="{hours_text(e["hours"])} of {hours_text(e["limit"])} hours in status">'
+                     f'<div class="bar"><i style="width:{pct}%"></i></div><span class="hrs">{hours_text(e["hours"])} h{over}</span></div>')
+        est = f"<div>{estimate(e)}</div>" if e["status"] == "In Progress" else ""
+        status = f'<div class="parent">{esc(e["status"])}</div>' if "hours" not in e else ""
+        return (f'<div class="card{" is-over" if e.get("over") else ""}">'
+                f'<div class="top">{link(e["key"])}<span class="who">{esc(e["assignee"] or "unassigned")}</span></div>'
+                f'<div class="title">{esc(e["title"])}</div>'
+                f'<div class="parent">{where(e)} {chip}</div>{status}{meter}{est}</div>')
+
+    lanes = list(board["lanes"].items())
+    out += ["<section>", "<div>", "<h2>Board</h2>",
+            '<p class="sub">Every timed issue by status. The bar fills toward the limit; red means it\'s over. '
+            '<span class="chip parent-chip">Parent</span> cards are stories timed in testing.</p>', "</div>",
+            f'<div class="board{" with-other" if board["other"] else ""}">']
+    for status, items in lanes:
+        out.append(f'<div class="lane"><div class="lane-head"><span>{esc(status)} · {len(items)}</span>'
+                   f'<span class="owner">{OWNER[status]}</span></div>')
+        out.append("".join(card(e) for e in items) if items
+                   else f'<div class="empty">Nothing in {esc(status.lower())}</div>')
+        out.append("</div>")
+    if board["other"]:
+        out.append(f'<div class="lane"><div class="lane-head"><span>Other status · {len(board["other"])}</span>'
+                   f'<span class="owner">not timed</span></div>')
+        out.append("".join(card(e) for e in board["other"]))
+        out.append("</div>")
+    out += ["</div>", "</section>"]
+
+    lag, added = board["out_of_step"]["lag"], board["out_of_step"]["added"]
+
+    def step(row, should):
+        return (f'<li>{link(row["key"])}<span>{esc(row["title"])} <span class="is">· is {esc(row["status"])}</span></span>'
+                f'<span><span class="should">{link_keys(should)}</span> <span class="is">· {esc(row["why"])}</span></span></li>')
+
+    out += ["<section>", "<div>", f'<h2>Parents out of step <span class="count">{c["out_of_step"]}</span></h2>',
+            '<p class="sub">Cleanup, not stuck work. A parent moves to In Progress with its first task and to '
+            'Ready For Testing once every task is past In Review.</p>', "</div>", '<div class="steps">',
+            f'<div class="step-group"><h3>Status lags its tasks · {len(lag)}</h3><p>Move the parent to match its tasks.</p>'
+            f'<ul class="step-list">{"".join(step(r, "Should be " + r["expected"]) for r in lag)}</ul></div>',
+            f'<div class="step-group"><h3>Tasks added after it started · {len(added)}</h3>'
+            f'<p>A started issue is never revised; the change becomes a new issue.</p>'
+            f'<ul class="step-list">{"".join(step(r, r["fix"]) for r in added)}</ul></div>',
+            "</div>", "</section>"]
+
+    waiting = board["waiting"]
+    out += ["<section>", f"<details><summary>Waiting on parent · {plural(len(waiting), "task")}, not timed</summary>",
+            '<p class="sub">Reviewed tasks that don\'t name an acceptance criterion they meet, so they\'re tested with their parent.</p>',
+            '<div class="wait-grid">']
+    for e in waiting:
+        out.append(f'<div class="card waiting"><div class="top">{link(e["key"])}<span class="who">{esc(e["assignee"] or "unassigned")}</span></div>'
+                   f'<div class="title">{esc(e["title"])}</div>'
+                   f'<div class="parent">{esc(e["status"])} · waiting on {link(e["parent"]["key"])}</div></div>')
+    out += ["</div>", "</details>", "</section>"]
+
+    out += ["<footer>",
+            "<p>Timed: technical tasks and defects in In Progress and In Review; a task is timed through testing when "
+            'its <span class="mono">Criteria met</span> names an acceptance criterion, and every defect is. Parents with '
+            "tasks are timed only in Ready For Testing and In Testing, and from when their last task passed In Review. "
+            "Acceptance Criteria and Inquiry sub-tasks are skipped. The clock counts weekday hours from the latest entry "
+            "into the status.</p>",
+            "<p>Read-only. Built from Jira by a script; nothing here changes an issue.</p>",
+            "</footer>", "</div>"]
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------- main
+
+def build(params, now=None, client=None):
+    client = client or firstmate_http.jira()
+    try:
+        data = fetch(client, params)
+    except (OSError, firstmate_http.HttpError) as error:
+        raise Stop(f"Jira unreachable or refused a request ({error}). Nothing was written.", 4)
+    data["jira_url"] = client.base_url
+    return compute(data, params, now or datetime.datetime.now())
+
+
+def write(board):
+    folder = firstmate_http.output_dir("team-board")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "index.html"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(render(board))
+    tmp.replace(path)
+    return path
+
+
+def main(argv):
+    args = list(argv)
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    path = PARAMETERS
+    if "--parameters" in args:
+        at = args.index("--parameters")
+        if at + 1 >= len(args):
+            print("--parameters needs a file", file=sys.stderr)
+            return 2
+        path = args[at + 1]
+        del args[at:at + 2]
+    if args:
+        print(f"Unknown arguments: {' '.join(args)} (see --help)", file=sys.stderr)
+        return 2
+    try:
+        board = build(read_parameters(path))
+    except Stop as stop:
+        print(stop, file=sys.stderr)
+        return stop.code
+    if as_json:
+        print(json.dumps(board, indent=2))
+        return 0
+    c = board["counts"]
+    print(write(board))
+    print(f"{c['attention']} need attention · {c['out_of_step']} parents out of step · "
+          f"{c['in_flight']} in flight · {c['solo']}/{c['reviewed']} reviewed tasks test on their own")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
