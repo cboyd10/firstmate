@@ -8,9 +8,10 @@ Usage:
 
 In order, stopping at the first that fails:
   1. Fetch the issue (gh api graphql) and parse it (github-formats).
-  2. Refuse, with no record: closed; labeled on-hold; no Autonomy; or an afk
-     issue missing Files to change, Test seams, or Verify. A hitl issue gets
-     the assisted run instead: a record with no worktree, waiting (hitl).
+  2. Refuse, with no record: closed; labeled deferred; labeled on-hold; no
+     Autonomy; or an afk issue missing Files to change, Test seams, or
+     Verify. A hitl issue gets the assisted run instead: a record with no
+     worktree, waiting (hitl).
   3. The base from Blocked by: none or all closed as completed, the default
      branch; exactly one open blocker in this repo with one open pull
      request, that pull request's branch. Anything else waits (blockers),
@@ -51,6 +52,9 @@ BREAKDOWN_RULE = "~/.agents/skills/plan-github-issues/BREAKDOWN-CASES.md#Check a
 def refusal(issue, parsed):
     if issue["state"] != "OPEN":
         return f"#{issue['number']} is closed"
+    if "deferred" in issue["labels"]:
+        return (f"#{issue['number']} is a deferred idea (labeled deferred): plan it first; "
+                f"adopt it with {PLAN_SKILL}")
     if "on-hold" in issue["labels"]:
         return f"#{issue['number']} is on hold (labeled on-hold) while planning rewrites it"
     if not parsed.autonomy:

@@ -171,6 +171,7 @@ class IntakeTest(GhPickupBase):
 
     def test_refusals_make_no_record(self):
         for change, why in ((dict(state="CLOSED"), "is closed"), (dict(labels=["afk", "on-hold"]), "on hold"),
+                            (dict(labels=["deferred"]), "adopt it with plan-github-issues"),
                             (dict(body=posted().replace("## Verify", "## Checks")), "missing Verify"),
                             (dict(body=posted().replace("## Autonomy\n\nafk", "## Autonomy\n\nsoon")), "no Autonomy")):
             with self.subTest(why=why):

@@ -1,6 +1,6 @@
 ---
 name: github-formats
-description: The GitHub issue format for the user's personal repos - the issue file and its sections (the whole plan a pickup session follows unattended), afk and hitl with their labels, the unattended contract pickup works under, the markdown rules, and the review section. Read whenever writing, revising, or reading a GitHub issue for a personal repo; plan-github-issues loads it before writing every issue.
+description: The GitHub issue format for the user's personal repos - the issue file and its sections (the whole plan a pickup session follows unattended), afk and hitl with their labels, deferred issues, the unattended contract pickup works under, the markdown rules, and the review section. Read whenever writing, revising, or reading a GitHub issue for a personal repo; plan-github-issues loads it before writing every issue.
 ---
 
 # github-formats
@@ -185,7 +185,7 @@ waits on an issue that's gone stale, proposing a revision.
 ## afk and hitl
 
 Every issue carries exactly one label, `afk` or `hitl`, matching its
-Autonomy section.
+Autonomy section; a deferred issue carries neither (Deferred issue).
 
 - **afk** is the default: a pickup session completes the issue unattended.
   Every code change is afk, and the section says `afk` with no
@@ -208,9 +208,36 @@ Autonomy section.
   one has found a planning defect: it waits and flags the planning rule
   that let the issue through.
 
-Labels: `afk`, `hitl`, and `on-hold` (planning holds an issue while it's
-rewritten; pickup never starts one). `gh_release` creates any that are
-missing.
+Labels: `afk`, `hitl`, `on-hold` (planning holds an issue while it's
+rewritten; pickup never starts one), and `deferred` (an idea not yet
+planned; no pickup takes it). `gh_release` creates any that are missing.
+
+## Deferred issue
+
+An idea no one is planning yet (planning-loop's Defer), in the home repo,
+with the label `deferred` and no other planning label, no milestone, and
+no Blocked by. Pickup never starts it. The body is
+`~/.agents/skills/issue-content/DEFERRED.md`'s fields as `##` headings, in
+its order; Known so far is left out when empty. None of this file's other
+sections appear.
+
+```markdown
+# {Title}
+
+**Labels:** deferred
+
+## Idea
+## Why it matters
+## Why deferred
+## Trigger
+## Known so far
+## Rough size
+## Origin
+```
+
+The title and the sections are posted; the Labels line becomes the label.
+An effort that adopts it swaps `deferred` for `on-hold`; from then on it is
+a reserved number, rewritten whole as this file's issue.
 
 ## The unattended contract
 

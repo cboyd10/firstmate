@@ -27,6 +27,8 @@ LABELS = {
     "hitl": ("d93f0b", "Only a person can do it; it carries no code"),
     "on-hold": ("fbca04", "Being rewritten in planning; pickup never starts it"),
 }
+# Created only by gh_release --deferred, never by an ordinary release (RELEASE.md, Defer).
+DEFERRED = ("deferred", ("BFD4F2", "An idea not yet planned; no pickup takes it"))
 REF = re.compile(r"^(?:([\w.-]+/[\w.-]+))?#(\d+)$")
 
 
@@ -51,8 +53,23 @@ def repo_root(effort_dir):
 
 def home_repo(effort_dir):
     """The home repo as owner/repo, from its origin remote (no network); '' when it isn't GitHub."""
+    return _origin_repo(repo_root(effort_dir))
+
+
+def cwd_home():
+    """(owner/repo, working tree) for the repo holding the current folder, with no effort folder;
+    owner/repo is '' when the folder isn't in a repo whose origin is on GitHub."""
     try:
-        url = subprocess.run(["git", "-C", str(repo_root(effort_dir)), "remote", "get-url", "origin"],
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "", pathlib.Path.cwd()
+    return _origin_repo(top), pathlib.Path(top)
+
+
+def _origin_repo(tree):
+    try:
+        url = subprocess.run(["git", "-C", str(tree), "remote", "get-url", "origin"],
                              capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return ""

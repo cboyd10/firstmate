@@ -232,6 +232,16 @@ def run(state, args):
                 "url": f"https://github.com/{opts['--repo']}/issues/{issue['number']}",
                 "labels": [{"name": l} for l in issue["labels"]]}
         return json.dumps({k: full[k] for k in opts["--json"].split(",")})
+    if args[:2] == ["issue", "list"]:
+        _, opts = _opts(args[2:])
+        wanted = opts.get("--label", [])
+        state_ = {"open": ["OPEN"], "closed": ["CLOSED"], "all": ["OPEN", "CLOSED"]}[opts.get("--state", "open")]
+        found = [i for i in repo_of(opts["--repo"])["issues"].values()
+                 if i["state"] in state_ and all(l in i["labels"] for l in wanted)]
+        found = sorted(found, key=lambda i: -i["number"])[:int(opts.get("--limit", 30))]
+        full = lambda i: {"number": i["number"], "title": i["title"], "body": i["body"], "state": i["state"],
+                          "labels": [{"name": l} for l in i["labels"]]}
+        return json.dumps([{k: full(i)[k] for k in opts["--json"].split(",")} for i in found])
     if args[:2] == ["issue", "edit"]:
         pos, opts = _opts(args[2:])
         r = repo_of(opts["--repo"])

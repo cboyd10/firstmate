@@ -54,7 +54,10 @@ class Issue:
         repo = next((re.match(r"^\*\*Repo:\*\*\s*(\S+)\s*$", l) for l in lines
                      if l.startswith("**Repo:**")), None)
         self.repo = repo.group(1).strip("`") if repo else ""
-        self.opening = "\n".join(l for l in lines if not l.startswith(("# ", "**Repo:**"))).strip()
+        labels = next((l[len("**Labels:**"):] for l in lines if l.startswith("**Labels:**")), "")
+        self.labels = [x.strip().strip("`") for x in labels.split(",") if x.strip()]
+        self.opening = "\n".join(l for l in lines
+                                 if not l.startswith(("# ", "**Repo:**", "**Labels:**"))).strip()
 
     @property
     def headings(self):

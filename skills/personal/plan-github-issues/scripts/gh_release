@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
 gh_release: create the user's released issues on GitHub, after the user's go
-(RELEASE.md, The go), and hold an
-issue while it's rewritten (RELEASE.md, Reopen).
+(RELEASE.md, The go), hold an
+issue while it's rewritten (RELEASE.md, Reopen), and create or adopt a deferred
+issue (RELEASE.md, Defer and Adopt).
 
 Usage:
   gh_release <effort folder> <n> [<n> ...]
   gh_release <effort folder> --hold <id>
+  gh_release --deferred <file>
+  gh_release --adopt <id>
 
 <n> are map ticket numbers, each READY with one issue file, in release order.
 Before writing anything it checks that gh is signed in and that every target
@@ -16,7 +19,8 @@ labels afk, hitl, and on-hold and a milestone named after the effort slug.
 Per issue, in the order given, it creates the issue (the title line as the
 title; the opening and the sections Blocked by through Planned against as the
 body; the Autonomy label; the milestone), or, for a map Key marked
-`(reserved)`, edits that issue in place and removes on-hold. It then wires
+`(reserved)`, edits that issue in place and removes on-hold (and a stale
+deferred). It then wires
 GitHub's native blocking for each Blocked by line where the repo allows it
 (the text line stands either way) and prints:
   #3 -> #41                       (the home repo; the id to record)
@@ -26,6 +30,17 @@ If a step fails it stops; the lines printed before are released.
 --hold adds the on-hold label to an issue (`#41` in the home repo, or
 `owner/repo#41`), so no pickup starts it while it's rewritten.
 
+--deferred creates a deferred issue (github-formats, Deferred issue) in the
+home repo, the repo holding the current folder: the file must pass
+issue-content's deferred_lint and its **Labels:** line must be `deferred`.
+It checks gh is signed in and the repo is the user's own, creates the
+deferred label when the repo lacks it, then creates the issue (title, the
+sections as the body, label deferred, no milestone) and prints its id: `#41`.
+
+--adopt swaps an open deferred issue's `deferred` label for `on-hold` in one
+edit: the hold for its rewrite as a reserved number. A bare `#41` is in the
+home repo, the repo holding the current folder.
+
 Writes nothing to the map: the session verifies each issue and runs
 `effort_map release <n> <id>`. Quote an id in a shell command ('#41'): a word
 starting with # is a comment. Exit 0 when done, 1 on a refusal or a failed gh
@@ -33,6 +48,7 @@ command, 2 on bad usage.
 """
 
 import pathlib
+import subprocess
 import sys
 import tempfile
 
@@ -40,6 +56,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gh_common  # noqa: E402
 from gh_common import GhError, Refused, gh  # noqa: E402
+
+DEFERRED_LABEL, (DEFERRED_COLOR, DEFERRED_DESCRIPTION) = gh_common.DEFERRED
+DEFERRED_LINT = next(gh_common.SKILLS_ROOT.glob("*/issue-content/scripts/deferred_lint"))
 
 
 def own_repo(repo, login, cwd):
@@ -126,7 +145,7 @@ def release(effort_dir, nums):
                                                  "--json", "labels", cwd=cwd, json_out=True)["labels"]}
                 args = ["issue", "edit", str(number), "--repo", issue.repo, "--title", issue.title,
                         "--body-file", body.name, "--milestone", slug, "--add-label", label]
-                for stale in sorted(current & ({"afk", "hitl", "on-hold"} - {label})):
+                for stale in sorted(current & ({"afk", "hitl", "on-hold", DEFERRED_LABEL} - {label})):
                     args += ["--remove-label", stale]
                 gh(*args, cwd=cwd)
             else:
@@ -156,12 +175,66 @@ def hold(effort_dir, ref):
     print(f"{repo}#{number} on hold (label on-hold)")
 
 
+def has_label(repo, name, cwd):
+    return name in {l["name"] for l in gh("label", "list", "--repo", repo, "--json", "name", "--limit", "500",
+                                          cwd=cwd, json_out=True)}
+
+
+def deferred(file):
+    path = pathlib.Path(file)
+    if not path.is_file():
+        raise Refused(f"No such file: {path}.")
+    lint = subprocess.run([sys.executable, str(DEFERRED_LINT), str(path)], capture_output=True, text=True)
+    if lint.returncode != 0:
+        raise Refused(f"{path.name} fails deferred_lint; nothing was created:\n{lint.stdout.strip()}")
+    issue = gh_common.gh_tables.parse(path.read_text(encoding="utf-8"))
+    if issue.labels != [DEFERRED_LABEL]:
+        raise Refused(f"{path.name}'s Labels line isn't `{DEFERRED_LABEL}`; nothing was created.")
+    home, cwd = gh_common.cwd_home()
+    if not home:
+        raise Refused("The current folder isn't inside a repo whose origin is on GitHub; run it from the home repo.")
+    own_repo(home, gh_common.signed_in(cwd), cwd)
+    if not has_label(home, DEFERRED_LABEL, cwd):
+        gh("label", "create", DEFERRED_LABEL, "--repo", home, "--color", DEFERRED_COLOR,
+           "--description", DEFERRED_DESCRIPTION, cwd=cwd)
+        print(f"  {home}: created label {DEFERRED_LABEL}")
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as body:
+        body.write(issue.posted_body())
+    try:
+        url = gh("issue", "create", "--repo", home, "--title", issue.title, "--body-file", body.name,
+                 "--label", DEFERRED_LABEL, cwd=cwd).strip().splitlines()[-1]
+    finally:
+        pathlib.Path(body.name).unlink()
+    print(f"#{int(url.rstrip('/').rsplit('/', 1)[1])}")
+
+
+def adopt(ref):
+    home, cwd = gh_common.cwd_home()
+    repo, number = gh_common.split_ref(ref, home)
+    own_repo(repo, gh_common.signed_in(cwd), cwd)
+    issue = gh("issue", "view", str(number), "--repo", repo, "--json", "number,title,body,url,state,labels",
+               cwd=cwd, json_out=True)
+    labels = {l["name"] for l in issue["labels"]}
+    if issue["state"] != "OPEN" or DEFERRED_LABEL not in labels:
+        raise Refused(f"{repo}#{number} isn't an open deferred issue (label {DEFERRED_LABEL}); nothing was changed.")
+    ensure_labels(repo, cwd)
+    gh("issue", "edit", str(number), "--repo", repo, "--add-label", "on-hold", "--remove-label", DEFERRED_LABEL,
+       cwd=cwd)
+    print(f"{gh_common.map_id(repo, number, home)} adopted: {DEFERRED_LABEL} -> on-hold")
+
+
 def main(argv):
     if argv[1:] in (["-h"], ["--help"]):
         print(__doc__.strip())
         return 0
     args = argv[1:]
     try:
+        if len(args) == 2 and args[0] == "--deferred":
+            deferred(args[1])
+            return 0
+        if len(args) == 2 and args[0] == "--adopt":
+            adopt(args[1])
+            return 0
         if len(args) == 3 and args[1] == "--hold":
             hold(args[0], args[2])
             return 0

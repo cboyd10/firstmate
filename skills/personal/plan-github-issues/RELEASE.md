@@ -50,6 +50,11 @@ UI issue's mockup on GitHub for people to see, they drag the PNG into a
 comment on the issue, never the body (verify compares the body), before
 going ahead: release deletes the file.
 
+A deferred issue file (its Labels line is `deferred`) is checked for its
+title, body, the label `deferred` with none of `afk`, `hitl`, and
+`on-hold`, and no milestone. Any other file also lists "label `deferred`
+still set" when the label is there.
+
 ## Approve and release
 
 (SIGN OFF's combined verdict.) The user says "approve and release #n":
@@ -93,6 +98,7 @@ issue's status from GitHub's own records, never from labels: started (a
 linked branch, or a pull request that closes it), in review (that pull
 request open and not a draft), done (closed as completed), or unstarted.
 For RECONCILE, started, in review, and done are all started.
+An issue carrying the `deferred` label ends its line with `deferred`.
 
 ## Reopen
 
@@ -120,6 +126,9 @@ closes it merges.
 ## Defer
 
 (Defer.) The format is github-formats' Deferred issue, in the home repo.
+`"$C/gh_intake" --deferred` lists the home repo's open deferred issues;
+exit 3 means GitHub couldn't be reached, exit 4 that the current folder
+isn't inside a repo whose origin is on GitHub.
 Show its title and body; on the user's yes run `"$C/gh_release" --deferred
 <file>`: it creates the `deferred` label when the repo lacks it, then the
 issue, and prints its number: the go. Adding to a matching deferred issue:

@@ -38,6 +38,12 @@ class Fixture(unittest.TestCase):
         body = ISSUE.posted_body()
         self.assertTrue(body.startswith("Cooks archive recipes"))
         self.assertTrue(body.rstrip().endswith("## Planned against\n\na1b2c3d"))
+        self.assertEqual(ISSUE.labels, [])
+
+    def test_a_labels_line_is_read_and_not_posted(self):
+        issue = gh_tables.parse("# Share a recipe\n\n**Labels:** deferred\n\n## Idea\n\nShare it.\n")
+        self.assertEqual(issue.labels, ["deferred"])
+        self.assertEqual(issue.posted_body(), "## Idea\n\nShare it.\n")
 
 
 if __name__ == "__main__":

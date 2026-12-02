@@ -3,6 +3,7 @@ straight from GitHub (plan-github-issues RELEASE.md).
 Runs against the fake gh."""
 
 import json
+import pathlib
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +15,31 @@ from fakes.gh import FakeGh
 SCRIPTS = support.SKILLS / "personal" / "plan-github-issues" / "scripts"
 SLUG = "004-archive"
 OPEN_PR = {"number": 57, "state": "OPEN", "isDraft": False}
+DEFERRED_BODY = """## Idea
+
+Share a recipe by link.
+
+## Why it matters
+
+Friends ask for recipes.
+
+## Why deferred
+
+Archive comes first.
+
+## Trigger
+
+A second user asks for it.
+
+## Rough size
+
+small
+
+## Origin
+
+standalone, 2026-12-01
+"""
+DEFERRED_FILE = "# Share a recipe by link\n\n**Labels:** deferred\n\n" + DEFERRED_BODY
 
 
 class GhIntakeTest(unittest.TestCase):
@@ -23,10 +49,21 @@ class GhIntakeTest(unittest.TestCase):
         self.fake = FakeGh(f"{self.tmp}/fake")
         self.fake.add_repo("lead/recipes", labels=["afk", "hitl", "on-hold"])
 
-    def intake(self, effort, *args):
+    def intake(self, effort, *args, cwd=None):
         result = subprocess.run([str(SCRIPTS / "gh_intake"), str(effort), *args], capture_output=True, text=True,
-                                env=self.fake.env)
+                                env=self.fake.env, cwd=cwd)
         return result.returncode, result.stdout
+
+    def home(self, origin="git@github.com:lead/recipes.git"):
+        """The home repo with no effort folder in use: (repo folder, effort folder)."""
+        effort = support.github_effort(self.tmp, origin=origin)
+        return effort.parents[2], effort
+
+    def no_effort(self, *args, cwd):
+        """gh_intake run with no effort folder (args start at the flag), from cwd."""
+        result = subprocess.run([str(SCRIPTS / "gh_intake"), *args], capture_output=True, text=True,
+                                env=self.fake.env, cwd=cwd)
+        return result.returncode, result.stdout + result.stderr
 
 
 class Report(GhIntakeTest):
@@ -122,6 +159,95 @@ class Verify(GhIntakeTest):
         self.assertIn("- Milestone: GitHub has none, not 004-archive.", out)
         self.assertIn("native blocking has lead/recipes#9", out)
         self.assertIn("Body differs", out)
+
+
+class Deferred(GhIntakeTest):
+    def test_lists_open_deferred_issues_in_the_home_repo(self):
+        repo, _ = self.home()
+        self.fake.add_repo("lead/other", labels=["deferred"])
+        self.fake.add_issue("lead/recipes", 21, "Share a recipe by link", body=DEFERRED_BODY, labels=["deferred"])
+        self.fake.add_issue("lead/recipes", 20, "No origin", body="## Idea\n\nx\n", labels=["deferred"])
+        self.fake.add_issue("lead/recipes", 22, "Unlabeled", body=DEFERRED_BODY)
+        self.fake.add_issue("lead/recipes", 23, "Closed", body=DEFERRED_BODY, labels=["deferred"],
+                            state="CLOSED", reason="NOT_PLANNED")
+        self.fake.add_issue("lead/other", 5, "Elsewhere", body=DEFERRED_BODY, labels=["deferred"])
+        code, out = self.no_effort("--deferred", cwd=repo)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines(), ["#20 · No origin · ?",
+                                            "#21 · Share a recipe by link · standalone, 2026-12-01"])
+
+    def test_none_prints_nothing(self):
+        repo, _ = self.home()
+        self.assertEqual(self.no_effort("--deferred", cwd=repo), (0, ""))
+
+    def test_github_unreachable_exits_3(self):
+        repo, _ = self.home()
+        self.fake.update(lambda s: s["repos"].clear())
+        code, out = self.no_effort("--deferred", cwd=repo)
+        self.assertEqual(code, 3)
+        self.assertTrue(out.startswith("GitHub couldn't be reached"), out)
+
+    def test_origin_not_on_github_exits_4(self):
+        repo, _ = self.home(origin="git@gitlab.com:lead/recipes.git")
+        code, out = self.no_effort("--deferred", cwd=repo)
+        self.assertEqual(code, 4)
+        self.assertIn("isn't inside a repo whose origin is on GitHub", out)
+
+
+class NoEffortFolder(GhIntakeTest):
+    def setUp(self):
+        super().setUp()
+        self.fake.update(lambda s: s["repos"]["lead/recipes"]["labels"].append("deferred"))
+        self.repo, self.effort = self.home()
+        self.file = pathlib.Path(self.tmp) / "share.md"
+        self.file.write_text(DEFERRED_FILE)
+
+    def test_status_with_dash_marks_deferred(self):
+        self.fake.add_issue("lead/recipes", 21, "Share", labels=["deferred"])
+        self.fake.add_issue("lead/recipes", 22, "Held", labels=["on-hold", "deferred"])
+        code, out = self.intake("-", "--status", "#21", "#22", cwd=self.repo)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines(), ["# Status", "",
+                                            "- #21: open, nothing linked; unstarted; deferred",
+                                            "- #22: open, nothing linked; unstarted; on hold; deferred"])
+
+    def test_status_in_an_effort_marks_deferred(self):
+        self.fake.add_issue("lead/recipes", 21, "Share", labels=["deferred"])
+        out = self.intake(self.effort, "--status", "#21")[1]
+        self.assertIn("- #21: open, nothing linked; unstarted; deferred", out)
+
+    def test_verify_a_deferred_file_matches(self):
+        self.fake.add_issue("lead/recipes", 21, "Share a recipe by link", body=DEFERRED_BODY, labels=["deferred"])
+        code, out = self.intake("-", "--verify", "#21", self.file, cwd=self.repo)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Matches:", out)
+
+    def test_verify_a_deferred_file_lists_each_difference(self):
+        self.fake.add_issue("lead/recipes", 21, "Share recipes", body=DEFERRED_BODY.replace("small", "large"),
+                            labels=["on-hold"], milestone=SLUG)
+        code, out = self.intake("-", "--verify", "#21", self.file, cwd=self.repo)
+        self.assertIn("5 differences:", out)
+        self.assertIn("- Title: file \"Share a recipe by link\", GitHub \"Share recipes\".", out)
+        self.assertIn("- Label `deferred` not set on GitHub.", out)
+        self.assertIn("- Label: GitHub also has on-hold; a deferred issue has none of afk, hitl, on-hold.", out)
+        self.assertIn(f"- Milestone: GitHub has {SLUG}; a deferred issue has none.", out)
+        self.assertIn("Body differs", out)
+
+    def test_verify_an_ordinary_file_with_deferred_still_set(self):
+        effort = support.github_effort(pathlib.Path(self.tmp) / "second", state="READY")
+        self.fake.add_issue("lead/recipes", 12, "Add the filter bar", milestone=SLUG)
+        released = subprocess.run([str(SCRIPTS / "gh_release"), str(effort), "2"], capture_output=True, text=True,
+                                  env=self.fake.env)
+        self.assertEqual(released.returncode, 0, released.stdout)
+        number = released.stdout.strip().splitlines()[-1].split("#")[-1]
+        self.fake.update(lambda s: s["repos"]["lead/recipes"]["issues"][number]["labels"].append("deferred"))
+        out = self.intake(effort, "--verify", f"#{number}", effort / "issues" / "2-archive.md")[1]
+        self.assertIn("1 differences:", out)
+        self.assertIn("- Label `deferred` still set.", out)
+
+    def test_dash_with_the_report_or_descriptions_is_usage(self):
+        self.assertEqual(self.intake("-", cwd=self.repo)[0], 2)
+        self.assertEqual(self.intake("-", "--descriptions", cwd=self.repo)[0], 2)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 gh_intake: read one plan-github-issues effort's issues from GitHub and print a
 compact report, so the planning session never reads raw GitHub data
 (RELEASE.md). connector.json's intake,
-verify, status, description, and fingerprint slots run it.
+verify, status, description, fingerprint, and defer slots run it.
 
 Usage:
   gh_intake <effort folder>
@@ -11,6 +11,11 @@ Usage:
   gh_intake <effort folder> --description <id>
   gh_intake <effort folder> --descriptions
   gh_intake <effort folder> --verify <id> <issue file>
+  gh_intake --deferred
+
+With no effort folder (a standalone Defer, or session start before CHART),
+the effort folder is `-` for --status, --description, and --verify: the home
+repo is the current folder's, and no milestone is read.
 
 An id is `#41` (the home repo) or `owner/repo#41`, as the map's Key column
 holds it; quote it in a shell command ('#41'). Every read is one GraphQL query
@@ -28,15 +33,23 @@ The report lists:
 --status prints each issue's status from GitHub's own records, never labels:
   started (a linked branch, or a pull request that closes it), in review
   (that pull request open and not a draft), done (closed as completed), or
-  unstarted; then STARTED or unstarted, as RECONCILE reads it, and "on hold"
-  when the on-hold label is on.
+  unstarted; then STARTED or unstarted, as RECONCILE reads it, "on hold"
+  when the on-hold label is on, and "deferred" when the deferred label is.
 --description prints one issue's current body, verbatim.
 --descriptions prints one JSON line, {"id": ..., "title": ..., "text": the
   body, "subtasks": []}, for every released map issue (reserved ids left out),
   for the code check and the fingerprint.
 --verify lists every difference between an issue on GitHub and its file:
   title, label, milestone, Blocked by (and native blocking, where wired), and
-  body; `## Review` and `## Attachments` are ignored.
+  body; `## Review` and `## Attachments` are ignored. A label `deferred`
+  still set is a difference. A deferred issue file (its **Labels:** line is
+  `deferred`) is checked instead for title, body, the label `deferred` with
+  none of afk, hitl, and on-hold, and no milestone.
+--deferred lists the home repo's open issues labeled `deferred`, one
+  `#41 · title · origin` line each (origin: the body's Origin section on one
+  line, `?` when absent); no lines when none. Exit 3 when GitHub can't be
+  reached, 4 when the current folder isn't in a repo whose origin is on
+  GitHub.
 
 Read-only. If GitHub can't be reached it says so in one line. Exit 0 when
 done, 1 when GitHub can't be read or an id isn't found, 2 on bad usage.
@@ -51,6 +64,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gh_common  # noqa: E402
 from gh_common import GhError, Refused, squash  # noqa: E402
 
+DEFERRED_LABEL = gh_common.DEFERRED[0]
+PLANNING_LABELS = {"afk", "hitl", "on-hold", DEFERRED_LABEL}
+
 
 def md_cell(text):
     return str(text).replace("|", "\\|").replace("\n", " ")
@@ -64,6 +80,11 @@ def table(headers, rows):
 
 class Effort:
     def __init__(self, effort_dir):
+        if effort_dir == "-":  # no effort folder: the current folder's repo, no milestone
+            self.m = self.c = None
+            self.home, self.cwd = gh_common.cwd_home()
+            self.slug = None
+            return
         self.m, self.c = gh_common.load(effort_dir)
         self.cwd = gh_common.repo_root(self.m.dir)
         self.home = gh_common.home_repo(self.m.dir)
@@ -92,7 +113,7 @@ class Effort:
 
     def read(self, repos_numbers):
         """{repo: (issues by number, milestone issues or None)} for the repos given."""
-        return {repo: gh_common.read_repo(repo, numbers, self.slug, cwd=self.cwd)
+        return {repo: gh_common.read_repo(repo, numbers, self.slug or "", cwd=self.cwd)
                 for repo, numbers in repos_numbers.items()}
 
     def read_ids(self, ids):
@@ -189,7 +210,7 @@ def status_of(issue):
 def status(effort_dir, ids):
     e = Effort(effort_dir)
     found = e.read_ids(ids)
-    lines = [f"# Status · {e.slug}", ""]
+    lines = [f"# Status · {e.slug}" if e.slug else "# Status", ""]
     for key in ids:
         issue = found[key]
         if issue is None:
@@ -197,7 +218,8 @@ def status(effort_dir, ids):
             continue
         words, verdict = status_of(issue)
         hold = "; on hold" if "on-hold" in issue["labels"] else ""
-        lines.append(f"- {key}: {words}; {verdict}{hold}")
+        mark = "; deferred" if DEFERRED_LABEL in issue["labels"] else ""
+        lines.append(f"- {key}: {words}; {verdict}{hold}{mark}")
     return "\n".join(lines)
 
 
@@ -240,12 +262,17 @@ def verify(effort_dir, key, issue_file):
     diffs = []
     if squash(want.title) != squash(have["title"]):
         diffs.append(f"Title: file \"{want.title}\", GitHub \"{have['title']}\".")
-    ours = set(have["labels"]) & {"afk", "hitl", "on-hold"}
-    if ours != {want.autonomy}:
-        diffs.append(f"Label: the file is {want.autonomy or 'neither afk nor hitl'}; GitHub has "
-                     f"{', '.join(sorted(ours)) or 'none of afk, hitl, on-hold'}.")
-    if have["milestone"] != e.slug:
-        diffs.append(f"Milestone: GitHub has {have['milestone'] or 'none'}, not {e.slug}.")
+    ours = set(have["labels"]) & PLANNING_LABELS
+    if want.labels == [DEFERRED_LABEL]:
+        diffs += deferred_differences(have, ours)
+    else:
+        if ours - {DEFERRED_LABEL} != {want.autonomy}:
+            diffs.append(f"Label: the file is {want.autonomy or 'neither afk nor hitl'}; GitHub has "
+                         f"{', '.join(sorted(ours - {DEFERRED_LABEL})) or 'none of afk, hitl, on-hold'}.")
+        if DEFERRED_LABEL in ours:
+            diffs.append(f"Label `{DEFERRED_LABEL}` still set.")
+        if e.slug and have["milestone"] != e.slug:
+            diffs.append(f"Milestone: GitHub has {have['milestone'] or 'none'}, not {e.slug}.")
     file_blockers = sorted(gh_common.full_ref(ref, repo) for ref, _ in want.blocked_by()[0])
     native = sorted(have["blocked_by"])
     if native and native != file_blockers:
@@ -261,6 +288,39 @@ def verify(effort_dir, key, issue_file):
     return "\n".join([head, "", f"{len(diffs)} differences:", ""] + [f"- {d}" for d in diffs]), 0
 
 
+def deferred_differences(have, ours):
+    """What a deferred issue file needs of GitHub beyond its text: github-formats' Deferred issue."""
+    diffs = []
+    if DEFERRED_LABEL not in ours:
+        diffs.append(f"Label `{DEFERRED_LABEL}` not set on GitHub.")
+    others = sorted(ours - {DEFERRED_LABEL})
+    if others:
+        diffs.append(f"Label: GitHub also has {', '.join(others)}; a deferred issue has none of afk, hitl, on-hold.")
+    if have["milestone"]:
+        diffs.append(f"Milestone: GitHub has {have['milestone']}; a deferred issue has none.")
+    return diffs
+
+
+# ---------------------------------------------------------------- deferred
+
+def deferred():
+    """(text, exit code): the home repo's open deferred issues."""
+    home, cwd = gh_common.cwd_home()
+    if not home:
+        return "The current folder isn't inside a repo whose origin is on GitHub; run it from the home repo.", 4
+    try:
+        issues = gh_common.gh("issue", "list", "--repo", home, "--label", DEFERRED_LABEL, "--state", "open",
+                              "--json", "number,title,body", "--limit", "500", cwd=cwd, json_out=True)
+    except GhError as error:
+        return f"GitHub couldn't be reached ({error}); deferred issues not listed.", 3
+    lines = []
+    for issue in sorted(issues, key=lambda i: i["number"]):
+        _, pairs = gh_common.issue_sections.sections(issue.get("body") or "", "##")
+        origin = squash(gh_common.issue_sections.section(pairs, "Origin"))
+        lines.append(f"#{issue['number']} · {issue['title']} · {origin or '?'}")
+    return "\n".join(lines), 0
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv):
@@ -268,6 +328,15 @@ def main(argv):
         print(__doc__.strip())
         return 0
     args = argv[1:]
+    if args == ["--deferred"]:
+        text, code = deferred()
+        if text:
+            print(text)
+        return code
+    if args and args[0] == "-" and (len(args) < 2 or args[1] not in ("--status", "--description", "--verify")):
+        print("`-` (no effort folder) works only with --status, --description, and --verify.", file=sys.stderr)
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
     try:
         if len(args) == 1:
             print(report(args[0]))
