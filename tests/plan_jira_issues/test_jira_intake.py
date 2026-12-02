@@ -338,3 +338,183 @@ class Csv(IntakeTest):
         holds = json.loads(self.intake.descriptions(str(self.effort)).splitlines()[0])
         self.assertEqual((holds["id"], holds["text"]), ("PROJ-3", "-1 day"))  # Jira's formula guard removed
         self.assertEqual([s["key"] for s in holds["subtasks"]], ["PROJ-31"])
+
+
+DEFERRED_FILE = textwrap.dedent("""\
+    # Hold history export
+
+    **Issue Type:** Improvement
+
+    **Labels:** deferred
+
+    **Status:** In Planning
+
+    ## Description
+
+    h3. Idea
+    Export a student's hold history.
+    h3. Origin
+    standalone 2026-12-01
+    """)
+
+
+class Deferred(IntakeTest):
+    """--deferred: the project's open deferred issues, project from PLANNING-RULES.md."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = pathlib.Path(self.tmp.name) / "repo"
+        self.rules(self.root, "- Jira project: PROJ. (2026-12-01)\n")
+        self.shared_root(0, f"{self.root}\n")
+
+    def rules(self, root, text):
+        context = root / ".claude" / "context"
+        context.mkdir(parents=True, exist_ok=True)
+        (context / "PLANNING-RULES.md").write_text("# Planning rules\n\n" + text)
+
+    def shared_root(self, code, stdout):
+        import subprocess
+        patch = mock.patch.object(self.intake.subprocess, "run",
+                                  lambda *a, **k: subprocess.CompletedProcess(a, code, stdout, ""))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_cli(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            code = self.intake.main(["x", "--deferred"])
+        return code, out.getvalue()
+
+    def test_lists_open_labeled_issues_in_the_project(self):
+        j = self.jira
+        j.add("PROJ-7", "Improvement", "In Planning", "Hold history export", labels=["deferred"],
+              description="h3. Idea\nExport.\nh3. Origin\neffort 009-holds\n2026-12-01")
+        j.add("PROJ-8", "User Story", "In Planning", "No origin", labels=["deferred", "ux"])
+        j.add("PROJ-9", "User Story", "In Planning", "Unlabeled")
+        j.add("PROJ-10", "User Story", "Resolved", "Done one", labels=["deferred"])
+        j.add("OTHER-1", "User Story", "In Planning", "Other project", labels=["deferred"])
+        self.assertEqual(self.run_cli(), (0, "PROJ-7 · Hold history export · effort 009-holds 2026-12-01\n"
+                                             "PROJ-8 · No origin · ?\n"))
+
+    def test_none_prints_nothing(self):
+        self.assertEqual(self.run_cli(), (0, ""))
+
+    def test_unreachable_exits_3(self):
+        self.jira.fail = unreachable()
+        code, out = self.run_cli()
+        self.assertEqual(code, 3)
+        self.assertIn("Jira couldn't be reached", out)
+
+    def test_no_token_exits_3(self):
+        with mock.patch.dict(os.environ, {"FIRSTMATE_JIRA_TOKEN": ""}):
+            self.assertEqual(self.run_cli()[0], 3)
+        self.assertEqual(self.jira.calls, 0)
+
+    def test_no_project_line_exits_4(self):
+        self.rules(self.root, "- Some other rule. (2026-12-01)\n")
+        code, out = self.run_cli()
+        self.assertEqual(code, 4)
+        self.assertIn('No "Jira project:" line in', out)
+        self.assertIn(str(self.root / ".claude" / "context" / "PLANNING-RULES.md"), out)
+
+    def test_two_copies_read_local_first(self):
+        local = pathlib.Path(self.tmp.name) / "local"
+        self.rules(local, "- Jira project: LOC. (2026-12-01)\n")
+        self.shared_root(1, f"shared: {self.root}\nlocal: {local}\n")
+        self.jira.add("LOC-1", "User Story", "In Planning", "Local one", labels=["deferred"])
+        self.jira.add("PROJ-1", "User Story", "In Planning", "Shared one", labels=["deferred"])
+        self.assertEqual(self.run_cli(), (0, "LOC-1 · Local one · ?\n"))
+
+    def test_two_copies_fall_back_to_shared(self):
+        local = pathlib.Path(self.tmp.name) / "local"
+        self.shared_root(1, f"shared: {self.root}\nlocal: {local}\n")
+        self.jira.add("PROJ-1", "User Story", "In Planning", "Shared one", labels=["deferred"])
+        self.assertEqual(self.run_cli(), (0, "PROJ-1 · Shared one · ?\n"))
+
+
+class NoEffort(IntakeTest):
+    """`-` for the effort folder: only --description, --status, and --verify take it."""
+
+    def test_status_with_no_effort_and_the_deferred_mark(self):
+        self.jira.add("PROJ-7", "Improvement", "In Planning", "Idea", labels=["deferred"])
+        self.jira.add("PROJ-8", "User Story", "In Planning", "Reserved")
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            code = self.intake.main(["x", "-", "--status", "PROJ-7", "PROJ-8"])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertTrue(text.startswith("# Status\n"))
+        self.assertIn("- PROJ-7: In Planning; no technical tasks; in planning; deferred\n", text)
+        self.assertIn("- PROJ-8: In Planning; no technical tasks; in planning\n", text)
+
+    def test_deferred_mark_with_an_effort(self):
+        self.jira.add("PROJ-7", "Improvement", "In Planning", "Idea", labels=["deferred"])
+        self.assertIn("in planning; deferred", self.intake.status(self.effort, ["PROJ-7"]))
+
+    def test_the_report_needs_an_effort(self):
+        for args in (["-"], ["-", "--descriptions"], ["-", "--refresh"]):
+            with self.subTest(args=args), mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(self.intake.main(["x", *args]), 2)
+
+
+class VerifyDeferred(IntakeTest):
+    """--verify on a deferred issue file: jira-formats' Deferred issue."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = pathlib.Path(self.tmp.name) / "hold-history-export.md"
+        self.file.write_text(DEFERRED_FILE)
+        self.jira.add("PROJ-7", "Improvement", "In Planning", "Hold history export", labels=["deferred"],
+                      description="h3. Idea\nExport a student's hold history.\nh3. Origin\nstandalone 2026-12-01")
+
+    def verify(self):
+        out, code = self.intake.verify("PROJ-7", self.file)
+        self.assertEqual(code, 0)
+        return out
+
+    def test_clean_match(self):
+        self.assertIn("Matches", self.verify())
+
+    def test_each_difference(self):
+        fields = self.jira.issues["PROJ-7"]["fields"]
+        fields.update(status={"name": "Ready For Development"}, labels=[], timeoriginalestimate=3 * 3600,
+                      customfield_10606="PROJ-1")
+        self.jira.add("PROJ-71", "Technical Task", "In Planning", "A task", parent="PROJ-7")
+        out = self.verify()
+        self.assertIn("- Status: PROJ-7 is Ready For Development, not In Planning.", out)
+        self.assertIn("- Label `deferred` not set.", out)
+        self.assertIn("- Epic: PROJ-1 in Jira; a deferred issue is outside any epic.", out)
+        self.assertIn("- Original estimate: 3h in Jira; a deferred issue has none.", out)
+        self.assertIn("- Sub-task PROJ-71 (Technical Task): a deferred issue has none.", out)
+        self.assertNotIn("delete PROJ-71", out)  # no task edit lines for a deferred file
+
+    def test_description_differs(self):
+        self.jira.issues["PROJ-7"]["fields"]["description"] = "h3. Idea\nSomething else."
+        self.assertIn("Description differs", self.verify())
+
+    def test_an_adopted_rewrite_with_the_label_still_set(self):
+        self.jira.add("PROJ-3", "User Story", "Ready For Development", "Show holds", epic="PROJ-1",
+                      estimate_hours=12, description="Students see holds.", labels=["deferred"])
+        rewrite = pathlib.Path(self.tmp.name) / "show-holds.md"
+        rewrite.write_text(ISSUE_FILE.split("## Sub-tasks")[0].replace("**Original Estimate:** 12\n\n", ""))
+        out, _ = self.intake.verify("PROJ-3", rewrite)
+        self.assertIn("- Label `deferred` still set.", out)
+
+
+class FetchLabels(IntakeTest):
+    """jira_fetch caches labels, from the API and from a CSV, and drops a version-1 cache."""
+
+    def test_api_and_csv_labels(self):
+        fetch = self.intake.jira_fetch
+        self.jira.add("PROJ-7", labels=["deferred", "ux"])
+        self.assertEqual(fetch.fetch(["PROJ-7"], client=self.jira)[0]["labels"], ["deferred", "ux"])
+        csv = pathlib.Path(self.tmp.name) / "e.csv"
+        csv.write_text("Issue key,Issue id,Issue Type,Status,Summary,Labels,Labels\n"
+                       "PROJ-8,108,User Story,In Planning,Idea,deferred,ux\n")
+        fetch.import_csv(csv)
+        self.assertEqual(fetch.fetch(["PROJ-8"], cached=True)[0]["labels"], ["deferred", "ux"])
+
+    def test_old_cache_version_is_discarded(self):
+        fetch = self.intake.jira_fetch
+        cache = fetch.Cache("https://jira.test")
+        cache.path.parent.mkdir(parents=True, exist_ok=True)
+        cache.path.write_text(json.dumps({"version": 1, "issues": {"PROJ-1": {}}, "subtask_parent": {}, "epics": {}}))
+        self.assertEqual(fetch.Cache("https://jira.test").issues, {})

@@ -462,7 +462,8 @@ next checkpoint.
 ## Defer and adopt
 
 The planner may defer or adopt at any point; neither is a loop rule, and
-the loop resumes from the top after either. With `defer` waived, say the
+the loop resumes from the top after either. With no effort folder, the
+connector's commands take `-` for `{effort}`. With `defer` waived, say the
 connector can't defer and stop.
 
 ### Defer

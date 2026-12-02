@@ -13,7 +13,7 @@ Usage:
 A key that names a sub-task (a technical task, say) brings in its parent.
 Output is a JSON array of parent records:
   key, type, status, summary, epic, url, estimate_hours, attachments
-  (filenames), via (the input keys that led here), sections ({heading: text}
+  (filenames), labels, via (the input keys that led here), sections ({heading: text}
   from the description's h3. headings; text before the first heading is under
   "_intro"), links, and subtasks grouped by type (acceptance_criteria,
   technical_tasks, defects, other), each with key, type, status, summary,
@@ -38,8 +38,9 @@ Jira's formula guard (a `'` before a leading -, +, =, or @) is removed.
 Settings: FIRSTMATE_JIRA_TOKEN (required except for --cached and
 --import-csv); FIRSTMATE_JIRA_BASE_URL (always required: it names the cache
 and builds issue links). Read-only: it only runs searches.
-Call count and elapsed time go to stderr. Other scripts import fetch() and
-import_csv() through load_jira_fetch() in firstmate_http.
+Call count and elapsed time go to stderr. Other scripts import fetch(),
+fetch_jql() (one live search, its parents stored fresh), and import_csv()
+through load_jira_fetch() in firstmate_http.
 """
 
 import argparse
@@ -61,7 +62,7 @@ import firstmate_http  # noqa: E402
 # Data Center keeps the epic in a custom field; Jira Cloud uses "parent".
 EPIC_LINK_FIELD = "customfield_10606"
 FIELDS = ["summary", "issuetype", "status", "parent", "description", "issuelinks",
-          "timeoriginalestimate", "attachment", EPIC_LINK_FIELD]
+          "timeoriginalestimate", "attachment", "labels", EPIC_LINK_FIELD]
 PAGE_SIZE = 500
 KEYS_PER_QUERY = 200
 SUBTASK_GROUPS = {
@@ -71,7 +72,7 @@ SUBTASK_GROUPS = {
 }
 HEADING = re.compile(r"^h3\.\s*(.+?)\s*$")
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # 2: records carry labels
 FULL_AFTER_SECONDS = 7 * 24 * 3600
 OVERLAP_MINUTES = 5
 PRIVATE = ("_description", "_synced", "_full")  # cache-only fields, never printed
@@ -160,6 +161,7 @@ def parent_record(issue, base_url, now):
         "url": f"{base_url}/browse/{issue['key']}",
         "estimate_hours": hours(f.get("timeoriginalestimate")),
         "attachments": [a["filename"] for a in f.get("attachment") or []],
+        "labels": list(f.get("labels") or []),
         "via": [],
         "sections": split_sections(f.get("description")),
         "links": links,
@@ -388,6 +390,17 @@ def fetch(keys=None, epic=None, client=None, cached=False, refresh=False):
     return select(cache, keys=keys, epic=epic)
 
 
+def fetch_jql(jql, client=None):
+    """Parent records matching one live JQL search, for other scripts. The
+    parents are stored fresh with their sub-tasks; sub-task hits are dropped."""
+    jira = Jira(client or firstmate_http.jira())
+    cache = Cache(jira.base_url)
+    found = [i for i in jira.search(jql) if not is_subtask(i)]
+    full_parents(jira, cache, found, time.time())
+    cache.save()
+    return [public(cache.issues[i["key"]], [i["key"]]) for i in found]
+
+
 def raw_description(key, base_url=None):
     """One issue's description exactly as Jira holds it, from the cache, or None."""
     cache = Cache(base_url or server_base_url())
@@ -469,7 +482,8 @@ def import_csv(csv_paths, base_url=None, unresolved=None):
             "key": key, "type": issue_type, "status": first(row, "Status"),
             "summary": first(row, "Summary"), "epic": epic, "url": f"{base_url}/browse/{key}",
             "estimate_hours": hours(estimate) if estimate.isdigit() else None,
-            "attachments": attachments, "via": [], "sections": split_sections(description),
+            "attachments": attachments, "labels": [v.strip() for v in all_of(row, "Labels")],
+            "via": [], "sections": split_sections(description),
             "links": [], "subtasks": empty_subtasks(),
             "_description": description, "_synced": 0, "_full": 0,
         }

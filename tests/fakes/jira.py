@@ -2,7 +2,8 @@
 
 It answers the search POST jira_fetch sends, evaluating the three JQL shapes
 jira_fetch builds (`key in (...)`, `parent in (...)`, `"Epic Link" = E`), each
-with an optional `AND updated >= "-Nm"`. The updated filter is ignored, so a
+with an optional `AND updated >= "-Nm"`, and jira_intake's deferred search
+(`project = P AND labels = L AND status not in ("S", ...)`). The updated filter is ignored, so a
 delta search returns every match: a superset, which a correct sync handles.
 Anything else, including any non-search request, fails the test.
 """
@@ -17,6 +18,9 @@ SUBTASK_TYPES = {"Acceptance Criteria", "Technical Task", "Defect", "Sub-task"}
 _JQL = re.compile(
     r'^(?:(?P<field>key|parent) in \((?P<keys>[^)]*)\)|"Epic Link" = (?P<epic>\S+))'
     r'(?: AND updated >= "-\d+m")? ORDER BY key$')
+_LABEL_JQL = re.compile(
+    r'^project = (?P<project>[A-Z][A-Z0-9]*) AND labels = (?P<label>\S+)'
+    r' AND status not in \((?P<statuses>[^)]*)\) ORDER BY key$')
 
 
 class FakeJira:
@@ -28,7 +32,7 @@ class FakeJira:
         self.fail = None  # set to an exception to make every call raise it
 
     def add(self, key, type="User Story", status="Ready For Development", summary="", epic=None,
-            parent=None, estimate_hours=None, description="", attachments=()):
+            parent=None, estimate_hours=None, description="", attachments=(), labels=()):
         self.issues[key] = {
             "key": key,
             "fields": {
@@ -40,6 +44,7 @@ class FakeJira:
                 "issuelinks": [],
                 "timeoriginalestimate": None if estimate_hours is None else int(estimate_hours * 3600),
                 "attachment": [{"filename": name} for name in attachments],
+                "labels": list(labels),
                 EPIC_LINK_FIELD: epic,
             },
         }
@@ -54,9 +59,16 @@ class FakeJira:
         jql = body["jql"]
         self.searches.append(jql)
         match = _JQL.match(jql)
-        if not match:
+        label_match = _LABEL_JQL.match(jql)
+        if not match and not label_match:
             raise AssertionError(f"FakeJira can't evaluate JQL: {jql}")
-        if match["epic"]:
+        if label_match:
+            skip = {s.strip().strip('"') for s in label_match["statuses"].split(",")}
+            found = [i for i in self.issues.values()
+                     if i["key"].split("-")[0] == label_match["project"]
+                     and label_match["label"] in i["fields"]["labels"]
+                     and i["fields"]["status"]["name"] not in skip]
+        elif match["epic"]:
             found = [i for i in self.issues.values() if i["fields"][EPIC_LINK_FIELD] == match["epic"]]
         else:
             keys = {k.strip() for k in match["keys"].split(",")}

@@ -30,7 +30,11 @@ file>` fetches
 that one key and lists every difference between Jira and the file:
 description, estimates, sub-tasks, attachment filenames, and whether the
 issue and its technical tasks are Ready For Development. For a reused key
-it lists which Jira tasks to edit, create, and delete.
+it lists which Jira tasks to edit, create, and delete. A deferred issue
+file (its Labels line is `deferred`) is checked for its title, type,
+description, status In Planning, label `deferred`, no epic, no estimate,
+and no sub-tasks. Any other file also lists "label `deferred` still set"
+when the label is there.
 
 ## Pasted
 
@@ -81,7 +85,8 @@ epic: the planner moves it in Jira, or the row leaves the effort.
 (RECONCILE.) `"$C/jira_intake" <effort folder> --status <KEY...>` syncs
 those keys
 and prints each one's status, its technical tasks' statuses, and whether
-it's started (jira-formats' Statuses). For
+it's started (jira-formats' Statuses). A key carrying the `deferred`
+label ends its line with `deferred`. For
 each unstarted one, ask the planner to move it and its technical tasks
 back to In Planning. Once they confirm, run `--status` again; the hold is
 in place when the
@@ -96,9 +101,11 @@ Resolved is the only one (jira-formats' Statuses).
 
 ## Defer
 
-(Defer.) The format is jira-formats' Deferred issue. The project is
-PLANNING-RULES.md's `Jira project:` line; when `--deferred` exits 4, ask
-the planner for it and add the line (Corrections row 5). Present the file
+(Defer.) The format is jira-formats' Deferred issue. `"$C/jira_intake"
+--deferred` lists the project's open deferred issues; the project is
+PLANNING-RULES.md's `Jira project:` line. When it exits 4, ask the planner
+for the project and add the line (Corrections row 5); exit 3 means Jira
+couldn't be reached. Present the file
 path, its issue type, the project, and "status In Planning, label
 `deferred`, no epic." The planner creates it and gives the key: the go.
 `--verify` checks it like any issue file. Adding to a matching deferred

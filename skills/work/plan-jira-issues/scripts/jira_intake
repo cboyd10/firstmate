@@ -3,7 +3,7 @@
 jira_intake: sync one plan-jira-issues effort's Jira issues into the local
 Jira cache and print a compact intake report, so the planning session never
 reads raw Jira data. connector.json's intake, verify, status, description,
-and fingerprint slots run it.
+fingerprint, and defer slots run it.
 
 Usage:
   jira_intake <effort folder>                 sync, then report
@@ -15,6 +15,11 @@ Usage:
   jira_intake <effort folder> --descriptions
   jira_intake <effort folder> --status <KEY> [<KEY> ...]
   jira_intake <effort folder> --verify <KEY> <issue file>
+  jira_intake --deferred
+
+<effort folder> is `-` when there is no effort (a standalone Defer, or
+session start before CHART); only --description, --status, and --verify
+take it.
 
 The report lists, for the effort on <effort folder>/MAP.md:
   - keyed map issues that need attention (missing from the Jira data, or under
@@ -38,11 +43,24 @@ may be in another file) and reports in one line any sub-task whose parent no
 file holds.
 --status syncs those keys (falling back to the cache, like the report) and
 prints each one's status, its technical tasks' statuses, and a verdict:
-STARTED, unstarted, or in planning (an unknown status counts as STARTED).
+STARTED, unstarted, or in planning (an unknown status counts as STARTED),
+then `; deferred` when the key carries the `deferred` label.
 --verify syncs one key and lists every difference between Jira and an issue
 file (title, type, estimate, description, acceptance criteria, technical
 tasks as edit/create/delete lines, attachment filenames), and whether the
-issue and its tasks are Ready For Development; `## Review` is ignored.
+issue and its tasks are Ready For Development; `## Review` is ignored, and
+a `deferred` label still set is a difference. A deferred issue file (its
+**Labels:** field is `deferred`) is checked instead for title, type,
+description, status In Planning, the label, no epic, no estimate, and no
+sub-tasks.
+--deferred lists the project's open (not Resolved) issues labeled
+`deferred`, one `KEY · summary · origin` line each (origin: the
+description's Origin section, `?` when absent), no lines when none. The
+project is the `Jira project: X` line of .claude/context/PLANNING-RULES.md
+under worktree-conventions' shared root (the local copy first when there
+are two). Exit 3 with one line when Jira can't be reached (no cache
+fallback: the cache holds only labeled issues already fetched); exit 4
+with one line when the PLANNING-RULES line is missing.
 
 Read-only toward Jira: it only runs searches.
 """
@@ -52,6 +70,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import urllib.error
 
@@ -65,9 +84,15 @@ from firstmate_issue import field, number, tasks  # noqa: E402
 sys.path.insert(0, str(next(pathlib.Path(__file__).resolve().parents[3].glob("*/issue-content/scripts"))))
 import issue_sections  # noqa: E402
 
+# worktree-conventions' shared_root, found the same way (Paths rule 3).
+SHARED_ROOT = next(pathlib.Path(__file__).resolve().parents[3].glob("*/worktree-conventions/scripts/shared_root"))
+
 jira_fetch = firstmate_http.load_jira_fetch()
 
 KEY_RE = re.compile(r"[A-Z][A-Z0-9]*-\d+")
+NO_EFFORT = "-"
+DEFERRED_LABEL = "deferred"
+PROJECT_RE = re.compile(r"Jira project:\s*`?([A-Z][A-Z0-9]*)\b")
 
 
 # ---------------------------------------------------------------- the map
@@ -283,7 +308,8 @@ def status(effort_dir, keys):
     for record in records.values():
         for key in record["via"]:
             by_input[key] = record
-    lines = [f"# Status · {pathlib.Path(effort_dir).name}", "", note, ""]
+    heading = "# Status" if effort_dir == NO_EFFORT else f"# Status · {pathlib.Path(effort_dir).name}"
+    lines = [heading, "", note, ""]
     for key in keys:
         issue = by_input.get(key) or records.get(key)
         if issue is None:
@@ -294,7 +320,8 @@ def status(effort_dir, keys):
         tasks_text = ("tasks " + ", ".join(f"{t['key']} {t['status']}" for t in task_list)
                       if task_list else "no technical tasks")
         statuses = [issue["status"]] + [t["status"] for t in task_list]
-        lines.append(f"- {label}: {issue['status']}; {tasks_text}; {verdict(statuses)}")
+        mark = "; deferred" if DEFERRED_LABEL in issue.get("labels", []) else ""
+        lines.append(f"- {label}: {issue['status']}; {tasks_text}; {verdict(statuses)}{mark}")
     return "\n".join(lines)
 
 
@@ -335,6 +362,8 @@ def verify(key, issue_file):
     estimate = number(field(top, "Original Estimate"))
     if estimate is not None and estimate != issue["estimate_hours"]:
         diffs.append(f"Original estimate: file {estimate:g}h, Jira {fmt_hours(issue['estimate_hours'])}.")
+    deferred_file = (field(top, "Labels") or "").strip() == DEFERRED_LABEL
+    labeled = DEFERRED_LABEL in issue.get("labels", [])
 
     if "Description" in sections:
         jira_text = jira_fetch.raw_description(key) or ""
@@ -352,11 +381,16 @@ def verify(key, issue_file):
                 diffs.append(f"Acceptance criterion in Jira but not in the file: \"{s}\".")
 
     jira_task_list = issue["subtasks"]["technical_tasks"]
-    for item in [issue] + jira_task_list:
-        if item["status"] != firstmate_issue.READY:
-            diffs.append(f"Status: {item['key']} is {item['status']}, not {firstmate_issue.READY}.")
+    if deferred_file:
+        diffs += deferred_differences(issue, labeled)
+    else:
+        if labeled:
+            diffs.append(f"Label `{DEFERRED_LABEL}` still set.")
+        for item in [issue] + jira_task_list:
+            if item["status"] != firstmate_issue.READY:
+                diffs.append(f"Status: {item['key']} is {item['status']}, not {firstmate_issue.READY}.")
 
-    if "Sub-tasks" in sections or jira_task_list:
+    if not deferred_file and ("Sub-tasks" in sections or jira_task_list):
         # Tasks match by title; each difference is one edit, create, or delete line.
         jira_tasks = {squash(s["summary"]): s for s in jira_task_list}
         file_titles = set()
@@ -391,6 +425,66 @@ def verify(key, issue_file):
     return "\n".join([head, "", f"{len(diffs)} differences:", ""] + [f"- {d}" for d in diffs]), 0
 
 
+def deferred_differences(issue, labeled):
+    """What a deferred issue file needs of Jira beyond its text: jira-formats' Deferred issue."""
+    diffs = []
+    if issue["status"] != firstmate_issue.IN_PLANNING:
+        diffs.append(f"Status: {issue['key']} is {issue['status']}, not {firstmate_issue.IN_PLANNING}.")
+    if not labeled:
+        diffs.append(f"Label `{DEFERRED_LABEL}` not set.")
+    if issue["epic"]:
+        diffs.append(f"Epic: {issue['epic']} in Jira; a deferred issue is outside any epic.")
+    if issue["estimate_hours"] is not None:
+        diffs.append(f"Original estimate: {fmt_hours(issue['estimate_hours'])} in Jira; a deferred issue has none.")
+    for group in issue["subtasks"].values():
+        for sub in group:
+            diffs.append(f"Sub-task {sub['key']} ({sub['type']}): a deferred issue has none.")
+    return diffs
+
+
+# ---------------------------------------------------------------- deferred
+
+def planning_rules_paths():
+    """PLANNING-RULES.md under the shared root; the local copy first when there are two."""
+    run = subprocess.run([sys.executable, str(SHARED_ROOT)], capture_output=True, text=True)
+    roots = []
+    if run.returncode == 0 and run.stdout.strip():
+        roots = [run.stdout.strip()]
+    else:
+        found = dict(re.findall(r"(?m)^(shared|local):\s*(\S.*?)\s*$", run.stdout + run.stderr))
+        roots = [found[k] for k in ("local", "shared") if k in found] or [os.getcwd()]
+    return [pathlib.Path(r) / ".claude" / "context" / "PLANNING-RULES.md" for r in roots]
+
+
+def jira_project():
+    """(project key or None, the path a missing line is reported against)."""
+    paths = planning_rules_paths()
+    for path in paths:
+        if path.is_file():
+            match = PROJECT_RE.search(path.read_text(encoding="utf-8"))
+            if match:
+                return match.group(1), path
+    return None, paths[0]
+
+
+def deferred():
+    """(text, exit code): the project's open deferred issues."""
+    project, path = jira_project()
+    if not project:
+        return f'No "Jira project:" line in {path}; ask the planner for the project and add it.', 4
+    if not os.environ.get("FIRSTMATE_JIRA_TOKEN"):
+        return "Jira couldn't be reached (FIRSTMATE_JIRA_TOKEN is not set); deferred issues not listed.", 3
+    done = ", ".join(f'"{s}"' for s in sorted(firstmate_issue.DONE))
+    jql = f"project = {project} AND labels = {DEFERRED_LABEL} AND status not in ({done}) ORDER BY key"
+    try:
+        records = jira_fetch.fetch_jql(jql, client=firstmate_http.jira())
+    except (firstmate_http.HttpError, urllib.error.URLError, OSError) as error:
+        return f"Jira couldn't be reached ({error}); deferred issues not listed.", 3
+    lines = [f"{r['key']} · {r['summary']} · {squash(r['sections'].get('Origin', '')) or '?'}"
+             for r in sorted(records, key=lambda r: jira_fetch.key_order(r["key"]))]
+    return "\n".join(lines), 0
+
+
 def fmt_hours(value):
     return "none" if value is None else f"{value:g}h"
 
@@ -402,6 +496,14 @@ def main(argv):
         print(__doc__.strip())
         return 0
     args = argv[1:]
+    if args == ["--deferred"]:
+        text, code = deferred()
+        if text:
+            print(text)
+        return code
+    if args and args[0] == NO_EFFORT and (len(args) < 2 or args[1] not in ("--description", "--status", "--verify")):
+        print(f"`{NO_EFFORT}` (no effort) takes only --description, --status, and --verify.", file=sys.stderr)
+        return 2
     if len(args) == 1 or (len(args) == 2 and args[1] == "--refresh"):
         print(report(args[0], refresh=len(args) == 2))
         return 0

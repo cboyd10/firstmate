@@ -1,6 +1,6 @@
 ---
 name: jira-formats
-description: The team's Jira issue formats — issue types, the one parent issue layout and its section rules, acceptance and test criteria, technical task and defect sub-tasks, setup and investigation variants, epics, estimates, and Jira wiki markup rules. Read whenever writing, revising, or proposing Jira issues; plan-jira-issues loads it before writing every issue.
+description: The team's Jira issue formats — issue types, the one parent issue layout and its section rules, acceptance and test criteria, technical task and defect sub-tasks, setup and investigation variants, epics, deferred issues, estimates, and Jira wiki markup rules. Read whenever writing, revising, or proposing Jira issues; plan-jira-issues loads it before writing every issue.
 ---
 
 # jira-formats
@@ -250,17 +250,44 @@ Orient, Implement, and Manual check only.
 effort. Description: the effort's destination in business terms, and the
 features it covers.
 
-**Backlog item** (from a future idea at close; improvement or user story,
-outside the epic): the idea, why it was deferred, and what would trigger it.
-No estimate.
+**Deferred issue** (an idea no one is planning yet; planning-loop's Defer):
+the type the idea would become (User Story, Technical Story, Improvement,
+Bug), status In Planning, label `deferred`, outside any epic. No estimate,
+no acceptance criteria, no sub-tasks. The description is
+`~/.agents/skills/issue-content/DEFERRED.md`'s fields as `h3.` headings,
+in its order; Known so far is left out when empty.
+
+```markdown
+# {Title}
+
+**Issue Type:** {User Story | Technical Story | Improvement | Bug}
+
+**Labels:** deferred
+
+**Status:** In Planning
+
+## Description
+
+h3. Idea
+h3. Why it matters
+h3. Why deferred
+h3. Trigger
+h3. Known so far
+h3. Rough size
+h3. Origin
+```
+
+An effort that adopts it removes the label; from then on it is a reserved
+key, rewritten whole in this file's parent issue layout.
 
 ## Statuses
 
 Planning reads these and never sets them.
 
 - **In Planning:** the key exists but the description isn't final;
-  planning owns it and no developer starts it. Reserved keys, and issues
-  pulled back for a revision together with their technical tasks.
+  planning owns it and no developer starts it. Reserved keys, deferred
+  issues (label `deferred`), and issues pulled back for a revision
+  together with their technical tasks.
 - **Ready For Development:** final and released; any developer may pick
   it up.
 - **Started:** the parent or any of its technical tasks is past Ready For

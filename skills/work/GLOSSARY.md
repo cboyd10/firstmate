@@ -92,8 +92,10 @@ skills read them (never set them) to decide what they may change.
 **IN PLANNING**:
 The status of a **PARENT ISSUE** whose key exists but whose description isn't
 final. Planning owns it and no developer starts it. Covers a reserved key (an
-issue created to hold a key before its draft is written) and an issue pulled
-back for a revision, together with its **TECHNICAL TASK**s. Anyone who writes issues may use it, so a skill treats an
+issue created to hold a key before its draft is written), an issue pulled back
+for a revision, together with its **TECHNICAL TASK**s, and a **DEFERRED
+ISSUE** (label `deferred`), which no effort owns until one adopts it. Anyone
+who writes issues may use it, so a skill treats an
 In Planning issue as its own only when its effort map lists the key. It leaves
 this status when the signed-off description is pasted and the issue moves to
 **READY FOR DEVELOPMENT**.

@@ -107,7 +107,9 @@ Rules:
   `~/.agents/skills/<skill>/FILE`; a `#Heading` suffix names a heading that
   exists in that file. `run` is a script in the connector's `scripts/` or
   such a path. `{effort}`, `{n}`, `{nums}`, `{id}`, `{ids}`, and `{file}`
-  are the only placeholders.
+  are the only placeholders. With no effort folder (a standalone Defer,
+  or session start before CHART), `{effort}` is `-`; `verify`, `status`,
+  and `description` accept it.
 - A slot may pair `file` with `run` or `value`. Two slots take one more
   key: `breakdown.examples` (a `file` with its examples) and
   `release.combined_verdict` (the verdict's words).
