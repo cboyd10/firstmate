@@ -5,7 +5,9 @@ In Progress through In Testing, with every issue that has sat in its status
 past the limit at the top.
 
 Usage:
-  team_board                 write ~/firstmate/team-board/index.html
+  team_board                 write ~/firstmate/team-board/index.html,
+                             then print the counts and the top five
+                             Needs attention rows
   team_board --json          print the computed board as JSON instead
   team_board --parameters F  read limits, extra JQL, and worked types from F
                              (default: this skill's PARAMETERS.md)
@@ -615,6 +617,8 @@ def main(argv):
     print(write(board))
     print(f"{c['attention']} need attention · {c['out_of_step']} parents out of step · "
           f"{c['in_flight']} in flight · {c['solo']}/{c['reviewed']} reviewed tasks test on their own")
+    for e in board["attention"][:5]:
+        print(f"  {e['key']} · {e['status']} · {e['hours']:g} h of {e['limit']:g} · {e['next']} · {e['title']}")
     return 0
 
 

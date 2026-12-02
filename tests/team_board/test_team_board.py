@@ -350,6 +350,16 @@ class Main(unittest.TestCase):
         self.assertIn(str(page), out)
         self.assertIn("parents out of step", out)
 
+    def test_prints_the_top_five_attention_rows(self):
+        for n, day in enumerate(("01", "02", "03", "04", "05", "06")):
+            self.jira.add(f"LDB-9{n}", type="Technical Task", status="In Review", parent="LDB-1",
+                          summary=f"Over {n}", history=[moved(f"2026-10-{day} 09:00", "In Progress", "In Review")])
+        code, out, _ = self.run_main("--parameters", self.params)
+        rows = [line.strip() for line in out.splitlines() if line.startswith("  ")]
+        self.assertEqual(code, 0)
+        self.assertEqual([r.split(" · ")[0] for r in rows], ["LDB-90", "LDB-91", "LDB-92", "LDB-93", "LDB-94"])
+        self.assertRegex(rows[0], r"^LDB-90 · In Review · [\d.]+ h of 24 · Reviewer finishes review · Over 0$")
+
     def test_json_writes_nothing(self):
         code, out, _ = self.run_main("--json", "--parameters", self.params)
         self.assertEqual(code, 0)
