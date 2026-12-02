@@ -4,9 +4,9 @@
 - `skills/<bucket>/<skill>/`: buckets are `work` (team: Jira, Bitbucket,
   Oracle/Spring Boot/Angular), `personal` (created with its first skill),
   and `shared` (any bucket). Teammates link work + shared.
-- A skill on this branch is a rewritten one. Older skills live on main and
-  come back one effort at a time (`.claude/efforts/`), with their glossary
-  terms.
+- Every skill here is a rewritten one. The v1 skills live at tag
+  `v1-final` and come back one effort at a time (`.claude/efforts/`), with
+  their glossary terms.
 - Anything two or more skills use is a **library skill**: an ordinary skill
   folder in the narrowest bucket covering its users, with
   `disable-model-invocation: true`, `user-invocable: false`, and a
