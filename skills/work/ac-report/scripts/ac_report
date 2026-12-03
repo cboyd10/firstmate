@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""
+ac_report: print every Acceptance Criteria issue in one Jira project as a
+Markdown report, one table per epic the criteria are linked to.
+
+Usage:
+  ac_report PROJECT            print the report for PROJECT (e.g. LDB)
+  ac_report PROJECT > ac.md    save it
+
+Grouping: an acceptance criterion "tests" an epic through the Tests link;
+it goes under that epic's table (under each, if it tests more than one).
+Criteria with no such link share one table at the end.
+
+Row: AC key | title | parent key | status | Test keys. Every Jira key is
+a link to its issue page on FIRSTMATE_JIRA_BASE_URL. The Test column lists
+every Test issue linked to the criterion as "is tested by" (normally only
+the In Test Plan criteria have one). Rows are sorted by parent, then key, so
+siblings sit together.
+
+Exit codes: 0 printed; 2 bad arguments; 4 Jira unreachable or rejected a
+request. Settings: FIRSTMATE_JIRA_TOKEN, FIRSTMATE_JIRA_BASE_URL.
+Read-only toward Jira.
+"""
+
+import json
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+if __name__ == "__main__" and ({"-h", "--help"} & set(sys.argv[1:])):
+    print(__doc__.strip())
+    sys.exit(0)
+
+HERE = pathlib.Path(__file__).resolve().parent
+# atlassian-client's library by name from this file's real location (Paths rule 3).
+sys.path.insert(0, str(next(HERE.parents[2].glob("*/atlassian-client/scripts"))))
+import firstmate_http  # noqa: E402
+
+AC_TYPE = "Acceptance Criteria"
+TEST_TYPE = "Test"
+EPIC_TYPE = "Epic"
+LINK = "Tests"
+FIELDS = ["summary", "status", "parent", "issuelinks"]
+PAGE_SIZE = 500
+NO_EPIC = None
+
+
+def search(client, jql):
+    """Every issue the JQL finds, paging past Jira's per-request cap."""
+    issues, start = [], 0
+    while True:
+        page = client.post("rest/api/2/search",
+                           {"jql": jql, "fields": FIELDS, "startAt": start, "maxResults": PAGE_SIZE})
+        issues.extend(page["issues"])
+        start += len(page["issues"])
+        if not page["issues"] or start >= page["total"]:
+            return issues
+
+
+def key_order(key):
+    project, _, number = (key or "").partition("-")
+    return (project, int(number) if number.isdigit() else 0)
+
+
+def linked(issue, direction, issue_type):
+    """(key, summary) of each issue on the Tests link in `direction`
+    ('outwardIssue': this issue tests it; 'inwardIssue': it tests this issue)
+    whose type is `issue_type`."""
+    found = []
+    for link in issue["fields"].get("issuelinks") or []:
+        other = link.get(direction)
+        if (link.get("type") or {}).get("name") == LINK and other \
+                and other["fields"]["issuetype"]["name"] == issue_type:
+            found.append((other["key"], other["fields"].get("summary", "").strip()))
+    return sorted(set(found), key=lambda pair: key_order(pair[0]))
+
+
+def row(issue):
+    f = issue["fields"]
+    return {"key": issue["key"],
+            "title": (f.get("summary") or "").strip(),
+            "parent": (f.get("parent") or {}).get("key", ""),
+            "status": f["status"]["name"],
+            "tests": [key for key, _ in linked(issue, "inwardIssue", TEST_TYPE)]}
+
+
+def group(issues):
+    """[(epic key or None, epic title, [rows])], epics by key, the no-epic group last."""
+    groups, titles = {}, {}
+    for issue in issues:
+        epics = linked(issue, "outwardIssue", EPIC_TYPE) or [(NO_EPIC, "")]
+        for epic, title in epics:
+            groups.setdefault(epic, []).append(row(issue))
+            titles[epic] = title
+    order = sorted((k for k in groups if k is not NO_EPIC), key=key_order)
+    if NO_EPIC in groups:
+        order.append(NO_EPIC)
+    return [(k, titles[k], sorted(groups[k], key=lambda r: (key_order(r["parent"]), key_order(r["key"]))))
+            for k in order]
+
+
+def cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def link(key, base_url):
+    """A Markdown link from a Jira key to its issue page; '' for no key."""
+    return f"[{key}]({base_url}/browse/{key})" if key else ""
+
+
+def render(project, groups, total, base_url):
+    out = [f"# {project} acceptance criteria", "",
+           f"{total} acceptance criteria in {len(groups)} groups.", ""]
+    for epic, title, rows in groups:
+        heading = f"{link(epic, base_url)} · {cell(title)}" if epic else "Not linked to an epic"
+        out += [f"## {heading}", "", f"{len(rows)} criteria.", "",
+                "| AC | Title | Parent | Status | Test |",
+                "| --- | --- | --- | --- | --- |"]
+        out += [f"| {link(r['key'], base_url)} | {cell(r['title'])} | {link(r['parent'], base_url)} | {r['status']} "
+                f"| {', '.join(link(t, base_url) for t in r['tests'])} |"
+                for r in rows]
+        out.append("")
+    return "\n".join(out)
+
+
+def jira_says(error):
+    """Jira's own error messages from a refused request, as ': ...'; '' when none."""
+    try:
+        data = json.loads(getattr(error, "body", "") or "{}")
+        said = list(data.get("errorMessages") or []) + list((data.get("errors") or {}).values())
+    except (ValueError, AttributeError):
+        return ""
+    return ": " + " ".join(map(str, said)) if said else ""
+
+
+def main(argv, client=None):
+    if len(argv) != 1 or argv[0].startswith("-"):
+        print("Usage: ac_report PROJECT (see --help)", file=sys.stderr)
+        return 2
+    project = argv[0].upper()
+    client = client or firstmate_http.jira()
+    jql = f"project = {json.dumps(project)} AND issuetype = {json.dumps(AC_TYPE)} ORDER BY key"
+    try:
+        issues = search(client, jql)
+    except (OSError, firstmate_http.HttpError) as error:
+        print(f"Jira unreachable or refused a request ({error}{jira_says(error)}).", file=sys.stderr)
+        return 4
+    print(render(project, group(issues), len(issues), client.base_url))
+    print(client.summary(), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
