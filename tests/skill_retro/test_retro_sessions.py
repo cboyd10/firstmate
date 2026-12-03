@@ -865,6 +865,582 @@ class JunieCostTest(JunieBase, unittest.TestCase):
         self.assertEqual(self.costs(), {sid: "unknown" for sid in cases})
 
 
+SECTIONS = ["User turns", "Skill loads", "Errors and denials", "Interrupts and clears", "Ended"]
+
+
+def digest_sections(text):
+    """Each `##` section's entries, an entry's further lines joined to it with newlines;
+    a section with none gives ["None."]."""
+    found = {}
+    for chunk in text.split("\n## ")[1:]:
+        heading, _, content = chunk.partition("\n\n")
+        entries = []
+        for line in content.rstrip("\n").split("\n"):
+            if line.startswith("- [") or not entries:
+                entries.append(line)
+            else:
+                entries[-1] += "\n" + line
+        found[heading] = entries
+    return found
+
+
+class DigestBase(JunieBase):
+    """JunieBase with a digest folder at tmp/out."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.tmp / "out"
+
+    def digest(self, *ids, out=None):
+        return run(self.script, "digest", *ids, "--out", str(out or self.out), home=self.home)
+
+    def digest_text(self, session_id):
+        result = self.digest(session_id)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        return (self.out / f"{session_id}.md").read_text()
+
+    def sections(self, session_id):
+        return digest_sections(self.digest_text(session_id))
+
+
+class DigestCommandLineTest(DigestBase, unittest.TestCase):
+    def test_help_names_the_digest_command(self):
+        result = run(SCRIPT, "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("retro_sessions digest <session id>... --out <dir>", result.stdout)
+
+    def test_writes_one_digest_per_session_and_prints_each_path_once_in_argument_order(self):
+        self.session("c-one", [text("user", "hello", days_ago(1))])
+        self.junie("j-two", days_ago(2), transcript="# Session transcript\n")
+        out = self.tmp / "out" / "nested" / "digests"
+        result = self.digest("j-two", "c-one", "j-two", out=out)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, f"{out}/j-two.md\n{out}/c-one.md\n")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["c-one.md", "j-two.md"])
+        self.assertTrue((out / "c-one.md").read_text().startswith("# c-one\n\n- Tool: Claude Code\n"))
+        self.assertTrue((out / "j-two.md").read_text().startswith("# j-two\n\n- Tool: Junie\n"))
+
+    def test_replaces_an_existing_digest_file(self):
+        self.session("c-one", [text("user", "hello", days_ago(1))])
+        self.out.mkdir()
+        (self.out / "c-one.md").write_text("an old digest\n" * 50)
+        written = self.digest_text("c-one")
+        self.assertTrue(written.startswith("# c-one\n"), written)
+        self.assertNotIn("an old digest", written)
+
+    def test_a_session_with_no_entries_has_the_whole_layout_with_none_sections(self):
+        when = days_ago(1, "10:00")
+        self.session("c-empty", [{"type": "summary", "timestamp": local(when), "cwd": "/srv/app"}])
+        self.assertEqual(self.digest_text("c-empty"),
+                         "# c-empty\n\n"
+                         f"- Tool: Claude Code\n- Date: {when[:10]}\n- Repo: /srv/app\n- Cost: 0 tokens · $ unknown\n\n"
+                         "## User turns\n\nNone.\n\n"
+                         "## Skill loads\n\nNone.\n\n"
+                         "## Errors and denials\n\nNone.\n\n"
+                         "## Interrupts and clears\n\nNone.\n\n"
+                         "## Ended\n\nNone.\n")
+
+    def test_an_id_matching_no_session_is_an_error_and_writes_nothing(self):
+        self.session("c-one", [text("user", "hello", days_ago(1))])
+        self.junie("j-two", days_ago(2), transcript="# Session transcript\n")
+        self.junie("j-orphan", days_ago(2), transcript="# Session transcript\n", indexed=False)
+        result = self.digest("c-one", "nope", "j-two", "j-orphan")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr,
+                         'retro_sessions: no single session "nope" under ~/.claude/projects or ~/.junie/sessions\n'
+                         'retro_sessions: no single session "j-orphan" under ~/.claude/projects or ~/.junie/sessions\n')
+        self.assertFalse(self.out.exists())
+
+    def test_an_id_matching_more_than_one_session_is_an_error_and_writes_nothing(self):
+        self.session("c-twice", [text("user", "hello", days_ago(1))])
+        self.session("c-twice", [text("user", "hello", days_ago(1))], project="-other")
+        self.session("both", [text("user", "hello", days_ago(1))])
+        self.junie("both", days_ago(2), transcript="# Session transcript\n")
+        self.junie("j-ok", days_ago(2), transcript="# Session transcript\n")
+        result = self.digest("j-ok", "c-twice", "both")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr,
+                         'retro_sessions: no single session "c-twice" under ~/.claude/projects or ~/.junie/sessions\n'
+                         'retro_sessions: no single session "both" under ~/.claude/projects or ~/.junie/sessions\n')
+        self.assertFalse(self.out.exists())
+
+    def test_a_repeated_junie_index_line_is_one_session_read_from_its_last_line(self):
+        self.junie("j-twice", days_ago(5), project_dir="/srv/first", transcript="# Session transcript\n")
+        self.junie("j-twice", days_ago(2), project_dir="/srv/last")
+        self.assertEqual(self.header("j-twice")[1:3], [f"- Date: {days_ago(2)[:10]}", "- Repo: /srv/last"])
+
+    def test_a_malformed_digest_command_line_prints_the_usage_on_stderr_and_exits_2(self):
+        out = str(self.out)
+        cases = {
+            "no session id": ["digest", "--out", out],
+            "nothing at all": ["digest"],
+            "no --out": ["digest", "c-one"],
+            "--out with no value": ["digest", "c-one", "--out"],
+            "--out with an empty value": ["digest", "c-one", "--out", ""],
+            "--out twice": ["digest", "c-one", "--out", out, "--out", out],
+            "a dot in the id": ["digest", "c.one", "--out", out],
+            "a slash in the id": ["digest", "a/b", "--out", out],
+            "a space in the id": ["digest", "c one", "--out", out],
+            "a glob in the id": ["digest", "c-*", "--out", out],
+            "an empty id": ["digest", "", "--out", out],
+        }
+        self.session("c-one", [text("user", "hello", days_ago(1))])
+        for name, args in cases.items():
+            with self.subTest(name):
+                result = run(self.script, *args, home=self.home)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("Usage:"), result.stderr[:200])
+                self.assertFalse(self.out.exists())
+
+    def header(self, session_id):
+        return self.digest_text(session_id).split("\n\n")[1].splitlines()
+
+    def test_the_claude_code_header_equals_the_session_lists_cells(self):
+        when = days_ago(2, "09:15")
+        self.session("c-cost", [slash("demo-skill", when, cwd=f"{self.home}/work/a|b"),
+                                reply(when, "msg_a", usage(1000, 200, 300)), cost(0.4486078)],
+                     subagents=[[reply(when, "msg_b", usage(500))]])
+        row = self.listed()[0]
+        self.assertEqual(row[:5], [when[:10], "Claude Code", "~/work/a\\|b", "c-cost", "2.0K tokens · $0.45"])
+        self.assertEqual(self.header("c-cost"),
+                         [f"- Tool: {row[1]}", f"- Date: {row[0]}", f"- Repo: {row[2]}", f"- Cost: {row[4]}"])
+
+    def test_the_junie_header_equals_the_session_lists_cells(self):
+        when = days_ago(2, "09:15")
+        self.junie("j-cost", when, project_dir=f"{self.home}/repos/app", transcript=read_skill(),
+                   stats=by_model(model(0.1333536, 18, 154751, 38121, 2254)))
+        row = self.listed()[0]
+        self.assertEqual(row[:5], [when[:10], "Junie", "~/repos/app", "j-cost", "195.1K tokens · $0.13"])
+        self.assertEqual(self.header("j-cost"),
+                         [f"- Tool: {row[1]}", f"- Date: {row[0]}", f"- Repo: {row[2]}", f"- Cost: {row[4]}"])
+
+    def test_a_session_the_list_cannot_date_has_date_unknown(self):
+        undated = text("user", "hello", days_ago(1))
+        del undated["timestamp"]
+        self.session("c-undated", [undated])
+        self.index({"sessionId": "j-text-date", "createdAt": str(created_ms(days_ago(1)))},
+                   {"sessionId": "j-huge-date", "createdAt": 10 ** 30, "projectDir": "/srv/app"})
+        self.assertEqual(self.header("c-undated"),
+                         ["- Tool: Claude Code", "- Date: unknown", "- Repo: /work/app", "- Cost: 0 tokens · $ unknown"])
+        self.assertEqual(self.header("j-text-date"),
+                         ["- Tool: Junie", "- Date: unknown", "- Repo: unknown", "- Cost: unknown"])
+        self.assertEqual(self.header("j-huge-date"),
+                         ["- Tool: Junie", "- Date: unknown", "- Repo: /srv/app", "- Cost: unknown"])
+
+
+def user(content, **extra):
+    return {"type": "user", "timestamp": local(days_ago(1)), "cwd": "/work/app",
+            "message": {"role": "user", "content": content}, **extra}
+
+
+def assistant(*blocks):
+    return {"type": "assistant", "timestamp": local(days_ago(1)), "cwd": "/work/app",
+            "message": {"role": "assistant", "content": list(blocks)}}
+
+
+def said(body):
+    return {"type": "text", "text": body}
+
+
+def call(name, tool_input, call_id):
+    return {"type": "tool_use", "id": call_id, "name": name, "input": tool_input}
+
+
+def result_of(call_id, content, is_error=True):
+    block = {"type": "tool_result", "tool_use_id": call_id, "content": content}
+    if is_error is not None:
+        block["is_error"] = is_error
+    return block
+
+
+def command(name, args=""):
+    return user(f"<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n"
+                f"<command-args>{args}</command-args>")
+
+
+LONG_TURN = "\n".join(f"turn line {n}" for n in range(1, 26))
+LONG_REPLY = "\n".join(f"reply line {n}" for n in range(1, 19))
+LONG_ERROR = "0123456789" * 25
+
+# Line n of the fixture's main transcript is CLAUDE_CODE_LINES[n - 1].
+CLAUDE_CODE_LINES = [
+    user("\n\nplease review the plan\n  \n"),                                                       # 1
+    user([said("first part"), said(""), said("second part")]),                                      # 2
+    command("demo-skill", "resume 001"),                                                            # 3
+    command("plan"),                                                                                # 4
+    user([said("Base directory for this skill: /h/.agents/skills/demo-skill")], isMeta=True),      # 5
+    user("This session is being continued from a previous conversation.", isCompactSummary=True),  # 6
+    user("<local-command-caveat>Caveat: the messages below were generated</local-command-caveat>"), # 7
+    user("<local-command-stdout>Compacted</local-command-stdout>"),                                # 8
+    user("<task-notification><task-id>a1</task-id> agent report</task-notification>"),             # 9
+    user([said("<system-reminder>a note</system-reminder>")]),                                      # 10
+    assistant(call("Skill", {"skill": "demo-skill"}, "toolu_skill"),                                # 11
+              call("Read", {"file_path": "/h/.agents/skills/demo-skill/SKILL.md"}, "toolu_read1"),
+              call("Read", {"file_path": "skills/personal/demo-skill/NOTES.md"}, "toolu_read2"),
+              call("Read", {"file_path": "/work/app/src/main.py"}, "toolu_read3"),
+              call("Read", {"file_path": "/work/myskills/notes.md"}, "toolu_read4"),
+              call("Bash", {"command": "cat /h/.agents/skills/demo-skill/SKILL.md"}, "toolu_bash")),
+    user([result_of("toolu_bash", "Exit code 1\n\tboom   went\n\nthe build\n"),                     # 12
+          result_of("toolu_read3", "file text", is_error=False),
+          result_of("toolu_read4", "file text", is_error=None)]),
+    user([result_of("toolu_read2", [said("Permission for this action was denied."),                # 13
+                                    said("Reason:\n  policy")])]),
+    user([result_of("toolu_skill", "Permission to use Skill has been denied.")]),                   # 14
+    user([result_of("toolu_elsewhere", "The user doesn't want to proceed with this tool use.")]),   # 15
+    user([result_of("toolu_read1", LONG_ERROR), result_of("toolu_read3", "y" * 200)]),              # 16
+    user([said("[Request interrupted by user]")]),                                                  # 17
+    user("[Request interrupted by user for tool use]"),                                             # 18
+    command("clear"),                                                                               # 19
+    command("compact", "keep the plan"),                                                            # 20
+    {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": "manual"}},    # 21
+    {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": "auto"}},      # 22
+    {"type": "system", "subtype": "compact_boundary"},                                              # 23
+    user(LONG_TURN),                                                                                # 24
+    "not json at all",                                                                              # 25
+    "[1, 2, 3]",                                                                                    # 26
+    {"type": "user", "message": "text"},                                                            # 27
+    {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": "x"}, "y",
+                                                  {"type": "tool_use", "name": "Read",
+                                                   "input": {"file_path": ["skills/a"]}}]}},        # 28
+    {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": "yes", "content": "x"},
+                                             {"type": "tool_result", "is_error": True, "content": 5}]}},  # 29
+    {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": 5}},           # 30
+    assistant(said("First reply")),                                                                 # 31
+    assistant(said(LONG_REPLY), call("Bash", {"command": "ls"}, "toolu_ls")),                      # 32
+    assistant(call("Bash", {"command": "pwd"}, "toolu_pwd")),                                       # 33
+    assistant(said("  \n ")),                                                                       # 34
+]
+
+
+class DigestClaudeCodeTest(DigestBase, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        subagent = [user("a subagent prompt"), assistant(call("Skill", {"skill": "demo-lib"}, "toolu_sub")),
+                    user([result_of("toolu_sub", "failed in the subagent")]), user("[Request interrupted by user]"),
+                    {"type": "system", "subtype": "compact_boundary"}, assistant(said("the subagent's last words"))]
+        self.session("c-digest", CLAUDE_CODE_LINES, subagents=[subagent])
+
+    def test_user_turns_are_what_the_lead_typed_and_slash_commands(self):
+        self.assertEqual(self.sections("c-digest")["User turns"], [
+            "- [1] please review the plan",
+            "- [2] first part\n  \n  second part",
+            "- [3] /demo-skill resume 001",
+            "- [4] /plan",
+            "- [24] " + "\n  ".join(f"turn line {n}" for n in range(1, 21)) + "\n  … 5 more lines",
+        ])
+
+    def test_a_user_turn_of_exactly_20_lines_is_not_cut(self):
+        body = "\n".join(f"line {n}" for n in range(1, 21))
+        self.session("c-twenty", [user(body)])
+        self.assertEqual(self.sections("c-twenty")["User turns"], ["- [1] " + body.replace("\n", "\n  ")])
+
+    def test_skill_loads_are_skill_calls_and_reads_under_a_skills_folder(self):
+        self.assertEqual(self.sections("c-digest")["Skill loads"], [
+            "- [11] Skill: demo-skill",
+            "- [11] Read: /h/.agents/skills/demo-skill/SKILL.md",
+            "- [11] Read: skills/personal/demo-skill/NOTES.md",
+        ])
+
+    def test_errors_and_denials_name_the_tool_and_each_refusal_text(self):
+        self.assertEqual(self.sections("c-digest")["Errors and denials"], [
+            "- [12] error · Bash: Exit code 1 boom went the build",
+            "- [13] denied · Read: Permission for this action was denied. Reason: policy",
+            "- [14] denied · Skill: Permission to use Skill has been denied.",
+            "- [15] denied · unknown: The user doesn't want to proceed with this tool use.",
+            "- [16] error · Read: " + LONG_ERROR[:200] + "…",
+            "- [16] error · Read: " + "y" * 200,
+            "- [29] error · unknown: ",
+        ])
+
+    def test_a_refusal_text_counts_only_at_the_start(self):
+        self.session("c-refusal", [
+            assistant(call("Bash", {"command": "ls"}, "toolu_a")),
+            user([result_of("toolu_a", "Hook said: Permission to use Bash was denied")]),
+            user([result_of("toolu_a", " Permission to use Bash was denied")]),
+        ])
+        self.assertEqual(self.sections("c-refusal")["Errors and denials"], [
+            "- [2] error · Bash: Hook said: Permission to use Bash was denied",
+            "- [3] error · Bash: Permission to use Bash was denied",
+        ])
+
+    def test_interrupts_clears_and_compactions(self):
+        self.assertEqual(self.sections("c-digest")["Interrupts and clears"], [
+            "- [17] [Request interrupted by user]",
+            "- [18] [Request interrupted by user for tool use]",
+            "- [19] /clear",
+            "- [20] /compact",
+            "- [21] compacted (manual)",
+            "- [22] compacted (auto)",
+            "- [23] compacted",
+            "- [30] compacted",
+        ])
+
+    def test_ended_is_the_last_assistant_text_cut_to_15_lines(self):
+        self.assertEqual(self.sections("c-digest")["Ended"], [
+            "- [32] " + "\n  ".join(f"reply line {n}" for n in range(1, 16)) + "\n  … 3 more lines"])
+
+    def test_ended_joins_text_blocks_with_newlines(self):
+        self.session("c-short", [user("hi"), assistant(said("one"), call("Bash", {}, "t"), said("two"))])
+        self.assertEqual(self.sections("c-short")["Ended"], ["- [2] one\n  two"])
+
+    def test_nothing_comes_from_a_subagent_transcript(self):
+        sub_only = self.sections("c-digest")
+        for section in sub_only.values():
+            self.assertNotIn("subagent", "\n".join(section))
+            self.assertNotIn("demo-lib", "\n".join(section))
+        self.session("c-sub-only", [{"type": "summary", "timestamp": local(days_ago(1))}],
+                     subagents=[[user("typed in a subagent"), assistant(call("Skill", {"skill": "x"}, "t")),
+                                 user([result_of("t", "boom")]), user("[Request interrupted by user]"),
+                                 assistant(said("bye"))]])
+        self.assertEqual(self.sections("c-sub-only"), {name: ["None."] for name in SECTIONS})
+
+    def test_each_turn_index_is_the_line_of_its_source_record(self):
+        markers = {"please review the plan": 1, "second part": 2, "resume 001": 3, "<command-name>/plan<": 4,
+                   "toolu_skill": 11, "toolu_bash": 12, "Reason:": 13, "Permission to use Skill": 14,
+                   "toolu_elsewhere": 15, LONG_ERROR: 16, "[Request interrupted by user]": 17,
+                   "for tool use": 18, "/clear": 19, "keep the plan": 20, "manual": 21, "auto": 22,
+                   "turn line 25": 24, "reply line 18": 32}
+        path = self.home / ".claude" / "projects" / "-work-app" / "c-digest.jsonl"
+        lines = path.read_text().split("\n")
+        for marker, n in markers.items():
+            self.assertIn(marker, lines[n - 1], (marker, n))
+        indexes = sorted({int(entry[3:entry.index("]")]) for section in self.sections("c-digest").values()
+                          for entry in section if entry.startswith("- [")})
+        self.assertEqual(indexes, [1, 2, 3, 4, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 29, 30, 32])
+
+    def test_malformed_lines_never_fail_the_run(self):
+        self.session("c-broken", ["{broken", "[" * 100000, '"text"', "", {"type": 5, "message": []},
+                                  {"type": "user", "message": {"content": [7, None, {"type": "text", "text": 3}]}},
+                                  {"type": "assistant", "message": {"content": "just a string"}},
+                                  {"type": "user", "isMeta": "yes", "message": {"content": "typed"}}])
+        self.assertEqual(self.sections("c-broken"), {**{name: ["None."] for name in SECTIONS},
+                                                     "User turns": ["- [8] typed"]})
+
+
+# Line n of the fixture's transcript.md is JUNIE_LINES[n - 1].
+JUNIE_LINES = [
+    "# Session transcript",                         # 1
+    "",
+    "## User",                                      # 3
+    "",
+    "Please plan the retro.",                       # 5
+    "Second line.",
+    "",
+    "## Thinking",                                  # 8
+    "",
+    "I will read the skill.",                       # 10
+    "",
+    "### Read skill demo-skill",                    # 12
+    "",
+    "### Read /h/.agents/skills/demo-skill/SKILL.md",  # 14
+    "",
+    "### Read skills/personal/demo-skill/NOTES.md",    # 16
+    "",
+    "### Read /work/app/README.md",                 # 18
+    "",
+    "### Ran ls",                                   # 20
+    "",
+    "```text",                                      # 22
+    "## User",
+    "### Read skill fake",
+    "```",                                          # 25
+    "",
+    "### Edited src/a.py",                          # 27
+    "",
+    "````diff",                                     # 29
+    "```",
+    "## Error",
+    "### Failed to run fake",
+    "```",                                          # 33
+    "````",                                         # 34
+    "",
+    "### Failed to run   npm   test",               # 36
+    "",
+    "```text",
+    "boom",
+    "```",                                          # 40
+    "",
+    "## Error",                                     # 42
+    "",
+    "Connection   reset",
+    "by peer",
+    "",
+    "## User response",                             # 47
+    "",
+    "Yes",
+    "",
+    "## Error",                                     # 51
+    "",
+    "Task was interrupted",
+    "",
+    "## Task result",                               # 55
+    "",
+    "Done with step one.",
+    "",
+    "### Changes",                                  # 59
+    "",
+    "- a.py",
+    "",
+    "## Thinking",                                  # 63
+    "",
+    "Final thought.",
+]
+
+
+def checkpoint(offset, previous=None, description=None):
+    """A checkpoint at transcriptEndOffset `offset` whose blob holds the earlier prompts and its own."""
+    state = {}
+    if previous is not None:
+        state["previousPromptDescriptions"] = previous
+    if description is not None:
+        state["lastAgentState"] = {"issue": {"description": description}}
+    return {"transcriptEndOffset": offset, "agentState": {"event": {"agentEvent": {"blob": json.dumps(state)}}}}
+
+
+# No `## User` heading: the prompts come from the checkpoints.
+CHECKPOINT_LINES = [
+    "# Session transcript",                         # 1
+    "",
+    "## Thinking",                                  # 3
+    "",
+    "Reading.",
+    "",
+    "## Task result",                               # 7
+    "",
+    "First done.",
+    "",
+    "## User response",                             # 11
+    "",
+    'Always allow ("git *")',
+    "",
+    "## Thinking",                                  # 15
+    "",
+    "Second task.",
+    "",
+    "## Task result",                               # 19
+    "",
+    "Second done.",
+    "",
+    "### Changes",                                  # 23
+    "",
+    "- b.py",                                       # 25
+]
+
+CHECKPOINTS = [
+    checkpoint(10, [], "an early prompt"),
+    checkpoint(300, ["Plan the retro\nnow", "## Issue Task\nSecond prompt\nwith two lines", "## Issue Task\n", 7],
+               "Fourth prompt"),
+    checkpoint("999", [], "WRONG: offset is not an integer"),
+    "not json",
+    "[1, 2]",
+    {"transcriptEndOffset": 5, "agentState": {"event": {"agentEvent": {"blob": "not json"}}}},
+]
+
+
+class DigestJunieTest(DigestBase, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.junie("j-digest", days_ago(1), transcript="\n".join(JUNIE_LINES) + "\n",
+                   checkpoints=[checkpoint(50, [], "never read: the transcript has a ## User heading")],
+                   subagents=["## User\n\nsub prompt\n\n### Read skill demo-lib\n\n### Failed to run x\n\n"
+                              "## Error\n\nTask was interrupted\n\n## Task result\n\nsubagent result\n"])
+
+    def test_user_and_user_response_sections_are_user_turns_at_their_headings(self):
+        self.assertEqual(self.sections("j-digest")["User turns"],
+                         ["- [3] Please plan the retro.\n  Second line.", "- [47] Yes"])
+
+    def test_skill_loads_are_read_skill_headings_and_reads_under_a_skills_folder(self):
+        self.assertEqual(self.sections("j-digest")["Skill loads"], [
+            "- [12] Skill: demo-skill",
+            "- [14] Read: /h/.agents/skills/demo-skill/SKILL.md",
+            "- [16] Read: skills/personal/demo-skill/NOTES.md",
+        ])
+
+    def test_failed_to_run_and_errors_other_than_an_interruption(self):
+        self.assertEqual(self.sections("j-digest")["Errors and denials"], [
+            "- [36] error · Failed to run npm test",
+            "- [42] error · Connection reset",
+        ])
+
+    def test_an_interrupted_task_is_listed_under_interrupts(self):
+        self.assertEqual(self.sections("j-digest")["Interrupts and clears"], ["- [51] Task was interrupted"])
+
+    def test_ended_is_the_later_of_the_last_thinking_and_task_result(self):
+        self.assertEqual(self.sections("j-digest")["Ended"], ["- [63] Final thought."])
+        self.junie("j-checkpoints", days_ago(1), transcript="\n".join(CHECKPOINT_LINES) + "\n",
+                   checkpoints=CHECKPOINTS)
+        self.assertEqual(self.sections("j-checkpoints")["Ended"],
+                         ["- [19] Second done.\n  \n  ### Changes\n  \n  - b.py"])
+
+    def test_ended_is_cut_to_15_lines(self):
+        body = "\n".join(f"result line {n}" for n in range(1, 17))
+        self.junie("j-long", days_ago(1), transcript=f"# Session transcript\n\n## Task result\n\n{body}\n")
+        self.assertEqual(self.sections("j-long")["Ended"],
+                         ["- [3] " + "\n  ".join(f"result line {n}" for n in range(1, 16)) + "\n  … 1 more lines"])
+
+    def test_checkpoint_prompts_are_placed_at_the_start_of_their_tasks(self):
+        self.junie("j-checkpoints", days_ago(1), transcript="\n".join(CHECKPOINT_LINES) + "\n",
+                   checkpoints=CHECKPOINTS)
+        self.assertEqual(self.sections("j-checkpoints")["User turns"], [
+            "- [1] Plan the retro\n  now",
+            "- [11] Second prompt\n  with two lines",
+            '- [11] Always allow ("git *")',
+            "- [25] Fourth prompt",
+        ])
+
+    def test_the_latest_checkpoint_with_a_blob_that_is_not_json_gives_no_prompts(self):
+        self.junie("j-bad-blob", days_ago(1), transcript="# Session transcript\n",
+                   checkpoints=[checkpoint(10, [], "older prompt"),
+                                {"transcriptEndOffset": 20, "agentState": {"event": {"agentEvent": {"blob": "{bad"}}}},
+                                {"transcriptEndOffset": 30, "agentState": {"event": {"agentEvent": {"blob": "[1]"}}}}])
+        self.assertEqual(self.sections("j-bad-blob")["User turns"], ["None."])
+
+    def test_headings_inside_fences_are_body_text(self):
+        digest_text = self.digest_text("j-digest")
+        for fenced in ("fake", "[23]", "[24]", "[31]", "[32]"):
+            self.assertNotIn(fenced, digest_text)
+
+    def test_nothing_comes_from_a_subagent_transcript(self):
+        digest_text = self.digest_text("j-digest")
+        for text_from_subagent in ("sub prompt", "demo-lib", "Failed to run x", "subagent result", "never read"):
+            self.assertNotIn(text_from_subagent, digest_text)
+
+    def test_a_session_with_no_transcript_gets_its_prompts_at_line_1_and_its_cost(self):
+        self.junie("j-no-transcript", days_ago(1), checkpoints=[checkpoint(4, ["## Issue Task\nFirst"], "Second")],
+                   stats=by_model(model(0.5, output_tokens=1000)))
+        text_written = self.digest_text("j-no-transcript")
+        self.assertIn("- Cost: 1.0K tokens · $0.50\n", text_written)
+        self.assertEqual(digest_sections(text_written),
+                         {**{name: ["None."] for name in SECTIONS}, "User turns": ["- [1] First", "- [1] Second"]})
+
+    def test_a_session_with_no_folder_still_gets_a_digest(self):
+        self.index({"sessionId": "j-no-folder", "createdAt": created_ms(days_ago(1)), "projectDir": "/srv/app"})
+        text_written = self.digest_text("j-no-folder")
+        self.assertIn("- Tool: Junie\n", text_written)
+        self.assertIn("- Cost: unknown\n", text_written)
+        self.assertEqual(digest_sections(text_written), {name: ["None."] for name in SECTIONS})
+
+    def test_each_turn_index_is_the_line_of_its_heading(self):
+        expected = {3: "## User", 12: "### Read skill demo-skill", 14: "### Read /h/.agents/skills/demo-skill/SKILL.md",
+                    16: "### Read skills/personal/demo-skill/NOTES.md", 36: "### Failed to run   npm   test",
+                    42: "## Error", 47: "## User response", 51: "## Error", 63: "## Thinking"}
+        lines = (self.sessions / "j-digest" / "transcript.md").read_text().split("\n")
+        for n, heading in expected.items():
+            self.assertEqual(lines[n - 1], heading)
+        indexes = sorted(int(entry[3:entry.index("]")]) for section in self.sections("j-digest").values()
+                         for entry in section if entry.startswith("- ["))
+        self.assertEqual(indexes, sorted(expected))
+
+    def test_malformed_checkpoints_and_odd_fields_never_fail_the_run(self):
+        self.junie("j-odd", days_ago(1), transcript="# Session transcript\n\n## Thinking\n\nok\n", checkpoints=[
+            "not json", "[1]", '"text"', {"transcriptEndOffset": True},
+            {"transcriptEndOffset": 9, "agentState": {"event": {"agentEvent": {"blob": 5}}}},
+            {"transcriptEndOffset": 10, "agentState": {"event": {"agentEvent": {"blob": json.dumps(
+                {"previousPromptDescriptions": "not a list", "lastAgentState": {"issue": {"description": 5}}})}}}}])
+        self.assertEqual(self.sections("j-odd"), {**{name: ["None."] for name in SECTIONS}, "Ended": ["- [3] ok"]})
+
+
 class JunieStaleTest(JunieBase, unittest.TestCase):
     change = StaleTest.change
 
