@@ -2,6 +2,7 @@
 """Usage:
   retro_sessions find <skill> [--sessions N] [--since YYYY-MM-DD]
   retro_sessions home
+  retro_sessions digest <session id>... --out <dir>
 
 retro_sessions: the Claude Code and Junie sessions that ran a skill, for the
 skill retro's session list, and the firstmate checkout the retro's effort
@@ -25,9 +26,18 @@ find   lists the newest N sessions of both tools (default 10) whose start
        library its SKILL.md names, when the session started before it.
 home   prints the absolute path of the firstmate checkout this script
        really lives in, even through a link.
+digest writes a digest of each session, Claude Code or Junie, to
+       <dir>/<session id>.md, replacing any file there, and prints each
+       written path: the Tool, Date, Repo, and Cost the session list shows,
+       then User turns, Skill loads, Errors and denials, Interrupts and
+       clears, and Ended, each entry with its turn index, the line of the
+       main transcript (<session id>.jsonl or transcript.md) it came from.
+       Subagent transcripts add only to the Cost. A session id holds only
+       letters, digits, `-`, and `_`.
 
 Exit codes: 0 done (also when no session matches), 1 no single skill by
-that name, 2 a malformed command line.
+that name, or a session id matching no single session, 2 a malformed
+command line.
 
 Standard library only.
 """
@@ -331,10 +341,10 @@ def stats_number(entry, key):
     return value
 
 
-def junie_cost_text(session):
-    """The session's tokens and list-price dollars from stats-aggregate.json, added up over
-    every stats.byModel entry; `unknown` when there is no byModel list."""
-    by_model = field(field(load_json(session.folder / "stats-aggregate.json"), "stats", dict), "byModel", list)
+def junie_cost_text(folder):
+    """The session's tokens and list-price dollars from its folder's stats-aggregate.json, added
+    up over every stats.byModel entry; `unknown` when there is no byModel list."""
+    by_model = field(field(load_json(folder / "stats-aggregate.json"), "stats", dict), "byModel", list)
     if by_model is None:
         return "unknown"
     tokens = sum(stats_number(entry, name) for entry in by_model for name in JUNIE_TOKEN_FIELDS)
@@ -367,6 +377,20 @@ def repo_text(cwd):
     return cwd
 
 
+def claude_code_cells(session):
+    """The Date, Tool, Repo, and Cost cells of a Claude Code session, its subagents' usage added;
+    Date is `unknown` when the transcript has no timestamp."""
+    add_subagents(session)
+    date = "unknown" if session.start is None else session.start.astimezone().date().isoformat()
+    return [date, TOOL, cell(repo_text(session.cwd)), cost_text(session)]
+
+
+def junie_cells(folder, date, project_dir):
+    """The Date, Tool, Repo, and Cost cells of a Junie session; Date is `unknown` when None."""
+    return ["unknown" if date is None else date.isoformat(), JUNIE, cell(repo_text(project_dir)),
+            junie_cost_text(folder)]
+
+
 def find(skill, sessions, since):
     try:
         if re.search(r"[][*?/]", skill):  # a glob or a path never names one skill folder
@@ -389,15 +413,369 @@ def find(skill, sessions, since):
     lines = [f"{skill}: {len(listed)} of {len(matched)} sessions since {cutoff}, newest first.", "", *HEADER]
     for s in listed:
         if isinstance(s, JunieSession):
-            cells = [s.date.isoformat(), JUNIE, cell(repo_text(s.project_dir)), cell(s.id),
-                     junie_cost_text(s), cell(stale_text(s, commit))]
+            date, tool, repo, cost = junie_cells(s.folder, s.date, s.project_dir)
+            cells = [date, tool, repo, cell(s.id), cost, cell(stale_text(s, commit))]
         else:
-            add_subagents(s)
-            cells = [s.start.astimezone().date().isoformat(), TOOL, cell(repo_text(s.cwd)), s.id,
-                     cost_text(s), cell(stale_text(s, commit))]
+            date, tool, repo, cost = claude_code_cells(s)
+            cells = [date, tool, repo, s.id, cost, cell(stale_text(s, commit))]
         lines.append("| " + " | ".join(cells) + " |")
     print("\n".join(lines))
     return 0
+
+
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+DIGEST_SECTIONS = ("User turns", "Skill loads", "Errors and denials", "Interrupts and clears", "Ended")
+USER_TURN_LINES = 20
+ENDED_LINES = 15
+ERROR_CHARS = 200
+GENERATED_TEXT = ("<local-command-", "<task-notification>", "<system-reminder>", "[Request interrupted")
+REFUSALS = ("Permission for this action was denied", "Permission to use ",
+            "The user doesn't want to proceed with this tool use")
+COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
+COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+CLEARS = ("/clear", "/compact")
+MARKDOWN_HEADING = re.compile(r"(#{1,6}) ")
+FENCE_OPENING = re.compile(r"`{3,}")
+
+
+class Digest:
+    """One session's digest: its Date, Tool, Repo, and Cost cells, and each section's entries
+    as (turn index, text)."""
+
+    def __init__(self, session_id, cells):
+        self.id = session_id
+        self.cells = cells
+        self.entries = {name: [] for name in DIGEST_SECTIONS}
+
+    def add(self, section, index, text):
+        self.entries[section].append((index, text))
+
+    def text(self):
+        date, tool, repo, cost = self.cells
+        lines = [f"# {self.id}", "", f"- Tool: {tool}", f"- Date: {date}", f"- Repo: {repo}", f"- Cost: {cost}"]
+        for name in DIGEST_SECTIONS:
+            lines += ["", f"## {name}", ""]
+            # sorted is stable: entries at one turn index keep the order they were added in
+            entries = sorted(self.entries[name], key=lambda entry: entry[0])
+            if not entries:
+                lines.append("None.")
+            for index, entry in entries:
+                first, *further = entry.split("\n")
+                lines.append(f"- [{index}] {first}")
+                lines += ["  " + line for line in further]
+        return "\n".join(lines) + "\n"
+
+
+def numbered_lines(path):
+    """(line number from 1, line without its newline) for each line of a file, split only at
+    newlines, as the turn index counts them; a file that can't be read gives nothing."""
+    try:
+        with open(path, encoding="utf-8", errors="replace", newline="\n") as fh:
+            for number, line in enumerate(fh, 1):
+                yield number, line.removesuffix("\n")
+    except OSError:
+        return
+
+
+def numbered_records(path):
+    """(line number, record) for each line of a .jsonl file holding a JSON object."""
+    for number, line in numbered_lines(path):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):  # as in records()
+            continue
+        if isinstance(record, dict):
+            yield number, record
+
+
+def trim_blank_lines(text):
+    """The text without the blank (empty or whitespace-only) lines at either end."""
+    lines = text.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
+def cut_lines(text, limit):
+    """The text's first `limit` lines, then `… <n> more lines` when it has more."""
+    lines = text.split("\n")
+    if len(lines) <= limit:
+        return text
+    return "\n".join(lines[:limit] + [f"… {len(lines) - limit} more lines"])
+
+
+def error_text(text):
+    """An error's text on one line, each whitespace run one space, cut to ERROR_CHARS and `…`."""
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= ERROR_CHARS else text[:ERROR_CHARS] + "…"
+
+
+def slash_command(text):
+    """`/<name> <args>`, or `/<name>` with no args, for a slash command's text; None for other text."""
+    name = COMMAND_NAME.search(text)
+    if name is None:
+        return None
+    name = "/" + name.group(1).strip().removeprefix("/")
+    args = COMMAND_ARGS.search(text)
+    args = args.group(1).strip() if args else ""
+    return f"{name} {args}" if args else name
+
+
+def add_claude_code_user_record(found, number, record, content, failures):
+    """A user record's entries: a user turn, an interrupt or clear, and its failed tool calls,
+    which are added to failures as (line, tool_use_id, text) until every tool name is known."""
+    if isinstance(content, list):
+        for block in content:
+            if field(block, "type", str) == "tool_result" and block.get("is_error") is True:
+                failures.append((number, field(block, "tool_use_id", str),
+                                 " ".join(message_texts(field(block, "content", (str, list))))))
+    text = trim_blank_lines("\n".join(message_texts(content)))
+    if text.startswith("[Request interrupted"):
+        found.add("Interrupts and clears", number, text)
+        return
+    typed = slash_command(text)
+    name = typed.split(" ", 1)[0] if typed else None
+    if name in CLEARS:
+        found.add("Interrupts and clears", number, name)
+        return
+    if record.get("isMeta") is True or record.get("isCompactSummary") is True:
+        return
+    if text and not text.startswith(GENERATED_TEXT):
+        found.add("User turns", number, cut_lines(typed or text, USER_TURN_LINES))
+
+
+def add_claude_code_tool_calls(found, number, content, tool_names):
+    """An assistant record's skill loads; each call's name is kept in tool_names by its id."""
+    for block in content:
+        if field(block, "type", str) != "tool_use":
+            continue
+        name, call_id = field(block, "name", str), field(block, "id", str)
+        if name is not None and call_id is not None:
+            tool_names[call_id] = name
+        tool_input = field(block, "input", dict)
+        skill, path = field(tool_input, "skill", str), field(tool_input, "file_path", str)
+        if name == "Skill" and skill is not None:
+            found.add("Skill loads", number, f"Skill: {skill}")
+        elif name == "Read" and path is not None and (path.startswith("skills/") or "/skills/" in path):
+            found.add("Skill loads", number, f"Read: {path}")
+
+
+def claude_code_digest(path):
+    """The digest of a Claude Code session from its main transcript; its subagents add only
+    to the Cost."""
+    # No skill: only the start, folder, and cost are wanted from the list's reader.
+    session = read_session(path, "")
+    found = Digest(session.id, claude_code_cells(session))
+    tool_names, failures, ended = {}, [], None
+    for number, record in numbered_records(path):
+        kind = field(record, "type", str)
+        content = field(field(record, "message", dict), "content", (str, list))
+        if field(record, "subtype", str) == "compact_boundary":
+            trigger = field(field(record, "compactMetadata", dict), "trigger", str)
+            found.add("Interrupts and clears", number, f"compacted ({trigger})" if trigger else "compacted")
+        elif kind == "user":
+            add_claude_code_user_record(found, number, record, content, failures)
+        elif kind == "assistant" and isinstance(content, list):
+            add_claude_code_tool_calls(found, number, content, tool_names)
+            texts = message_texts(content)
+            if any(t.strip() for t in texts):
+                ended = (number, "\n".join(texts))
+    for number, call_id, text in failures:
+        verdict = "denied" if text.startswith(REFUSALS) else "error"
+        tool = tool_names.get(call_id, "unknown")
+        found.add("Errors and denials", number, f"{verdict} · {tool}: {error_text(text)}")
+    if ended is not None:
+        found.add("Ended", ended[0], cut_lines(trim_blank_lines(ended[1]), ENDED_LINES))
+    return found
+
+
+def markdown_headings(lines):
+    """(line number, level, text) for each heading in a transcript's lines: a line outside a
+    fenced block starting with one to six `#` and a space, its text without trailing whitespace.
+    A fence opens at three or more backticks and closes at a line of at least as many."""
+    headings, fence = [], None
+    for number, line in enumerate(lines, 1):
+        if fence is not None:
+            if re.fullmatch(rf"`{{{fence},}}\s*", line):
+                fence = None
+            continue
+        opening = FENCE_OPENING.match(line)
+        if opening:
+            fence = len(opening.group())
+            continue
+        heading = MARKDOWN_HEADING.match(line)
+        if heading:
+            headings.append((number, len(heading.group(1)), line[heading.end():].rstrip()))
+    return headings
+
+
+def section_body(lines, headings, position):
+    """The body of headings[position]: the lines up to the next heading, or for `## Task result`
+    up to the next heading of one or two `#`, blank lines trimmed from both ends."""
+    number, level, text = headings[position]
+    ends_at_any_heading = (level, text) != (2, "Task result")
+    end = len(lines) + 1
+    for later in range(position + 1, len(headings)):
+        if ends_at_any_heading or headings[later][1] <= 2:
+            end = headings[later][0]
+            break
+    return trim_blank_lines("\n".join(lines[number:end - 1]))
+
+
+def checkpoint_state(checkpoint):
+    """The JSON object in a checkpoint's agentState.event.agentEvent.blob, or None."""
+    event = field(field(checkpoint, "agentState", dict), "event", dict)
+    blob = field(field(event, "agentEvent", dict), "blob", str)
+    try:
+        state = json.loads(blob) if blob is not None else None
+    except (ValueError, RecursionError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def checkpoint_prompts(folder):
+    """Every prompt the latest checkpoint (the largest integer transcriptEndOffset) lists: its
+    previousPromptDescriptions, each without a first line starting `## `, then its own task's
+    description; blank lines trimmed, empty ones kept so each keeps its place."""
+    latest, latest_offset = None, None
+    for path in sorted(folder.glob("checkpoints/*.json")):
+        checkpoint = load_json(path)
+        offset = field(checkpoint, "transcriptEndOffset", int)
+        if offset is not None and (latest_offset is None or offset > latest_offset):
+            latest, latest_offset = checkpoint, offset
+    state = checkpoint_state(latest)
+    prompts = []
+    for prompt in field(state, "previousPromptDescriptions", list) or []:
+        if isinstance(prompt, str):
+            first, _, rest = prompt.partition("\n")
+            prompts.append(rest if first.startswith("## ") else prompt)
+    description = field(field(field(state, "lastAgentState", dict), "issue", dict), "description", str)
+    if description is not None:
+        prompts.append(description)
+    return [trim_blank_lines(prompt) for prompt in prompts]
+
+
+def prompt_line(lines, headings, prompt_number):
+    """Where prompt k goes: line 1 for the first; otherwise the first heading of one or two `#`
+    after the (k-1)th `## Task result`, or the transcript's last line when there is none."""
+    if prompt_number == 1:
+        return 1
+    task_results = [number for number, level, text in headings if (level, text) == (2, "Task result")]
+    if prompt_number - 1 <= len(task_results):
+        after = task_results[prompt_number - 2]
+        for number, level, _ in headings:
+            if number > after and level <= 2:
+                return number
+    return max(len(lines), 1)
+
+
+def add_junie_heading(found, lines, headings, position):
+    """A transcript heading's entry: a user turn, skill load, error, or interruption."""
+    number, level, text = headings[position]
+    if level == 2 and text in ("User", "User response"):
+        body = section_body(lines, headings, position)
+        if body:
+            found.add("User turns", number, cut_lines(body, USER_TURN_LINES))
+    elif level == 2 and text == "Error":
+        first = section_body(lines, headings, position).split("\n")[0].strip()
+        if first == "Task was interrupted":
+            found.add("Interrupts and clears", number, first)
+        else:
+            found.add("Errors and denials", number, f"error · {error_text(first)}")
+    elif level == 3 and text.startswith("Read skill "):
+        found.add("Skill loads", number, f"Skill: {text.removeprefix('Read skill ')}")
+    elif level == 3 and text.startswith("Read "):
+        path = text.removeprefix("Read ")
+        if path.startswith("skills/") or "/skills/" in path:
+            found.add("Skill loads", number, f"Read: {path}")
+    elif level == 3 and text.startswith("Failed to run "):
+        found.add("Errors and denials", number, f"error · {error_text(text)}")
+
+
+def junie_digest(folder, session_id, index_line):
+    """The digest of a Junie session from its last index line, transcript.md, and checkpoints;
+    its subagents add only to the Cost."""
+    created_ms = field(index_line, "createdAt", int)
+    date = None
+    if created_ms is not None:
+        try:
+            date = JunieSession(folder, session_id, created_ms, None).date
+        except OverflowError:
+            pass
+    found = Digest(session_id, junie_cells(folder, date, field(index_line, "projectDir", str)))
+    lines = [line for _, line in numbered_lines(folder / "transcript.md")]
+    headings = markdown_headings(lines)
+    if (2, "User") not in {(level, text) for _, level, text in headings}:
+        for prompt_number, prompt in enumerate(checkpoint_prompts(folder), 1):
+            if prompt:
+                found.add("User turns", prompt_line(lines, headings, prompt_number),
+                          cut_lines(prompt, USER_TURN_LINES))
+    for position in range(len(headings)):
+        add_junie_heading(found, lines, headings, position)
+    endings = [p for p, (_, level, text) in enumerate(headings) if level == 2 and text in ("Task result", "Thinking")]
+    if endings:
+        body = section_body(lines, headings, endings[-1])
+        if body:
+            found.add("Ended", headings[endings[-1]][0], cut_lines(body, ENDED_LINES))
+    return found
+
+
+def junie_index_line(sessions_folder, session_id):
+    """The last line of Junie's index.jsonl with that sessionId, or None."""
+    found = None
+    for line in records(sessions_folder / "index.jsonl"):
+        if field(line, "sessionId", str) == session_id:
+            found = line
+    return found
+
+
+def digest(session_ids, out):
+    """Look up every session id in both stores, then write each one's digest to out."""
+    projects = pathlib.Path.home() / ".claude" / "projects"
+    sessions_folder = pathlib.Path.home() / ".junie" / "sessions"
+    found, failed = [], False
+    for session_id in session_ids:
+        matches = [(claude_code_digest, (path,)) for path in sorted(projects.glob(f"*/{session_id}.jsonl"))
+                   if path.is_file()]
+        index_line = junie_index_line(sessions_folder, session_id)
+        if index_line is not None:
+            matches.append((junie_digest, (sessions_folder / session_id, session_id, index_line)))
+        if len(matches) != 1:
+            print(f'retro_sessions: no single session "{session_id}" under ~/.claude/projects or ~/.junie/sessions',
+                  file=sys.stderr)
+            failed = True
+        found.append((session_id, *matches[:1]))
+    if failed:
+        return 1
+    folder = pathlib.Path(out)
+    folder.mkdir(parents=True, exist_ok=True)
+    for session_id, (reader, args) in found:
+        path = folder / f"{session_id}.md"
+        path.write_text(reader(*args).text(), encoding="utf-8")
+        print(path)
+    return 0
+
+
+def parse_digest(rest):
+    """(session ids in first-given order, each once; out folder) from digest's arguments;
+    ValueError when malformed."""
+    session_ids, out = [], None
+    while rest:
+        arg, rest = rest[0], rest[1:]
+        if arg == "--out":
+            if out is not None or not rest or not rest[0]:
+                raise ValueError
+            out, rest = rest[0], rest[1:]
+        elif SESSION_ID.fullmatch(arg):
+            if arg not in session_ids:
+                session_ids.append(arg)
+        else:
+            raise ValueError
+    if not session_ids or out is None:
+        raise ValueError
+    return session_ids, out
 
 
 def parse_find(rest):
@@ -431,12 +809,17 @@ def main(argv):
         print(CHECKOUT)
         return 0
     try:
-        if args[:1] != ["find"]:
+        if args[:1] == ["digest"]:
+            session_ids, out = parse_digest(args[1:])
+        elif args[:1] == ["find"]:
+            skill, sessions, since = parse_find(args[1:])
+        else:
             raise ValueError
-        skill, sessions, since = parse_find(args[1:])
     except ValueError:
         print(__doc__.strip(), file=sys.stderr)
         return 2
+    if args[0] == "digest":
+        return digest(session_ids, out)
     return find(skill, sessions, since)
 
 
