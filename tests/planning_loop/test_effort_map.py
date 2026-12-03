@@ -525,7 +525,7 @@ if __name__ == "__main__":
 
 
 class Diagnosing(unittest.TestCase):
-    """create and status, a debug connector's commands, and a DIAGNOSING map in check."""
+    """create and status, the creating skill's commands, and a DIAGNOSING map in check."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -615,6 +615,16 @@ class Diagnosing(unittest.TestCase):
         code, out = self.run_em(folder, "check")
         self.assertEqual(code, 1)
         self.assertIn("The map is DIAGNOSING but has no Diagnosed by line.", out)
+
+    def test_create_takes_any_skill_as_diagnosed_by(self):
+        code, out = self.run_em(self.efforts, "create", "wrong-hold-date", "--connector", "plan-jira-issues",
+                                "--diagnosed-by", "notes-review", "--home", "app",
+                                "--reserved", "proj-4", "--title", "Fix the hold date", "--kind", "fix")
+        self.assertEqual(code, 0, out)
+        folder = self.efforts / "001-wrong-hold-date"
+        self.assertIn("**Diagnosed by:** notes-review · ", self.map_text(folder))
+        code, out = self.run_em(folder, "check")
+        self.assertEqual(out, "Map OK\nNext: DIAGNOSING (run /notes-review 001)\n")
 
     def test_open_needs_chart_work(self):
         folder = self.reserved()

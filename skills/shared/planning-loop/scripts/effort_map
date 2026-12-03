@@ -15,7 +15,7 @@ Usage:
   effort_map <effort folder> fingerprint <n>
   effort_map <effort folder> connect <connector>
   effort_map <efforts dir> create <name> --connector <planning connector>
-             --diagnosed-by <debug connector> --home <repo>
+             --diagnosed-by <skill> --home <repo>
              [--reserved <id> --title <title> --kind <kind>]
   effort_map <effort folder> status <DIAGNOSING|OPEN|CLOSED> [--reason <text>]
 
@@ -58,8 +58,9 @@ fingerprint
          target edit RECONCILE has applied, or a cosmetic one).
 connect  writes `**Connector:** <connector> · ` before `**Started:**` on a
          map with no Connector line; refuses a different name.
-create   a debug connector's new effort: takes the next NNN in <efforts dir>
-         (made if missing), makes NNN-<name>/ with MAP.md (MAP-FORMAT.md's
+create   the new effort of a skill that creates maps before planning, such
+         as a debug connector: takes the next NNN in <efforts dir> (made if
+         missing), makes NNN-<name>/ with MAP.md (MAP-FORMAT.md's
          skeleton: Status DIAGNOSING, the connector's container line as
          `none`, Connector, Diagnosed by, Destination `none yet`),
          DECISIONS.md, SESSION.md, and attachments/, and prints the effort
@@ -67,16 +68,17 @@ create   a debug connector's new effort: takes the next NNN in <efforts dir>
          --reserved it adds ticket #1 under `### Other`: the title, the
          kind (one of the connector's kinds), CANDIDATE, and the id marked
          `(reserved)` (it must match the connector's id pattern).
-status   a debug connector's status moves, and no others: DIAGNOSING -> OPEN
+status   the status moves of the skill the map's Diagnosed by line names,
+         and no others: DIAGNOSING -> OPEN
          (refused until the map has a Destination, an R line, a ticket row,
          and, when the connector fills `source_drift`, a Code checked hash);
          DIAGNOSING -> CLOSED, with --reason (`CLOSED {date} ({reason})`);
          and `CLOSED {date} (not diagnosed)` -> DIAGNOSING, a reopen.
          Planning's own status changes are hand edits by LOOP.md.
 
-A map whose Status is DIAGNOSING belongs to the debug connector its
-`**Diagnosed by:**` line names: check prints `Next: DIAGNOSING (run
-/{that connector} NNN)` and no Read lines.
+A map whose Status is DIAGNOSING belongs to the skill its
+`**Diagnosed by:**` line names: check prints
+`Next: DIAGNOSING (run /{that skill} NNN)` and no Read lines.
 
 connect, drift, and fingerprint don't touch the Updated date: session start
 asks what's new since it, and a fingerprint isn't a planning change.
