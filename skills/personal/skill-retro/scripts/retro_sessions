@@ -3,20 +3,26 @@
   retro_sessions find <skill> [--sessions N] [--since YYYY-MM-DD]
   retro_sessions home
 
-retro_sessions: the Claude Code sessions that ran a skill, for the skill
-retro's session list, and the firstmate checkout the retro's effort lands in.
+retro_sessions: the Claude Code and Junie sessions that ran a skill, for the
+skill retro's session list, and the firstmate checkout the retro's effort
+lands in.
 
-find   lists the newest N sessions (default 10) whose start date is on or
-       after the cutoff date (default 30 days before today), newest first,
-       as a table: Date, Tool, Repo, Session, Cost, Stale. A session ran the
-       skill when the user ran /<skill>, the agent called the Skill tool with
-       exactly that name, or the agent read the skill's SKILL.md with the
-       Read tool; only the main transcript counts. Reads
-       ~/.claude/projects/<project>/<session id>.jsonl and the session's
-       subagents/*.jsonl. Cost is the session's API tokens and the dollar
-       amount Claude Code recorded; Stale names the newest commit touching
-       the skill's folder or a library its SKILL.md names, when the session
-       started before it.
+find   lists the newest N sessions of both tools (default 10) whose start
+       date is on or after the cutoff date (default 30 days before today),
+       newest first, as a table: Date, Tool, Repo, Session, Cost, Stale.
+       Claude Code: a session ran the skill when the user ran /<skill>, the
+       agent called the Skill tool with exactly that name, or the agent read
+       the skill's SKILL.md with the Read tool; only the main transcript
+       counts. Reads ~/.claude/projects/<project>/<session id>.jsonl and the
+       session's subagents/*.jsonl. Cost is the session's API tokens and the
+       dollar amount Claude Code recorded.
+       Junie: a session is a line of ~/.junie/sessions/index.jsonl; it ran
+       the skill when a checkpoint's task description starts with /<skill>,
+       or its main transcript.md has a `### Read skill <skill>` heading or a
+       `### Read` of the skill's SKILL.md. Cost is the tokens and list-price
+       dollars in the session's stats-aggregate.json.
+       Stale names the newest commit touching the skill's folder or a
+       library its SKILL.md names, when the session started before it.
 home   prints the absolute path of the firstmate checkout this script
        really lives in, even through a link.
 
@@ -28,6 +34,7 @@ Standard library only.
 
 import datetime
 import json
+import math
 import pathlib
 import re
 import subprocess
@@ -42,6 +49,9 @@ import firstmate_core  # noqa: E402
 DEFAULT_SESSIONS = 10
 DEFAULT_DAYS = 30
 TOOL = "Claude Code"
+JUNIE = "Junie"
+EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+JUNIE_TOKEN_FIELDS = ("inputTokens", "outputTokens", "cacheInputTokens", "cacheCreateTokens")
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 LIBRARY = re.compile(r"~/\.agents/skills/([A-Za-z0-9_-]+)/")
 HEADER = ["| Date | Tool | Repo | Session | Cost | Stale |", "|---|---|---|---|---|---|"]
@@ -84,7 +94,9 @@ def records(path):
             for line in fh:
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
+                    # JSONDecodeError is a ValueError, as is an integer past Python's digit limit;
+                    # a line nested too deep for the decoder raises RecursionError.
                     continue
                 if isinstance(record, dict):
                     yield record
@@ -208,12 +220,134 @@ def newest_commit(folders):
         return "unknown"
 
 
+def started_before(session, seconds):
+    """Whether the session started before an instant in whole seconds: a Junie session by its
+    createdAt in milliseconds, so a start later in that second is not before it."""
+    if isinstance(session, JunieSession):
+        return session.created_ms < seconds * 1000
+    return session.start.timestamp() < seconds
+
+
 def stale_text(session, commit):
     if commit == "unknown":
         return "unknown"
-    if commit is not None and session.start.timestamp() < commit[1]:
+    if commit is not None and started_before(session, commit[1]):
         return f"before {commit[0]}: {commit[2]}"
     return ""
+
+
+class JunieSession:
+    """One line of Junie's index.jsonl: when it started, where, and its folder."""
+
+    def __init__(self, folder, session_id, created_ms, project_dir):
+        self.folder = folder
+        self.id = session_id
+        self.created_ms = created_ms  # the index line's createdAt
+        # OverflowError when no datetime can hold the start or its local date
+        self.start = EPOCH + datetime.timedelta(milliseconds=created_ms)
+        self.date = self.start.astimezone().date()
+        self.project_dir = project_dir
+
+
+def junie_index(sessions_folder):
+    """The last index line for each session id, as a JunieSession; a line with no session id
+    naming one folder, or whose createdAt isn't an integer a date can hold, is left out."""
+    last = {}
+    for line in records(sessions_folder / "index.jsonl"):
+        session_id = field(line, "sessionId", str)
+        if session_id is None or session_id in ("", ".", "..") or "/" in session_id or "\0" in session_id:
+            continue
+        last[session_id] = line
+    found = []
+    for session_id, line in last.items():
+        created_ms = field(line, "createdAt", int)
+        if created_ms is None:
+            continue
+        try:
+            found.append(JunieSession(sessions_folder / session_id, session_id, created_ms,
+                                      field(line, "projectDir", str)))
+        except OverflowError:
+            continue
+    return found
+
+
+def junie_transcript_runs(path, skill):
+    """Whether a line of the main transcript, trailing whitespace ignored, is the skill's
+    `### Read skill` heading or a `### Read ` of its SKILL.md."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.rstrip()
+                if line == f"### Read skill {skill}":
+                    return True
+                if line.startswith("### Read ") and line.endswith(f"/{skill}/SKILL.md"):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def load_json(path):
+    """The JSON value in a file, or None when it can't be read or parsed."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def task_description(checkpoint):
+    """The task the user typed: the checkpoint blob's lastAgentState.issue.description, or None."""
+    event = field(field(checkpoint, "agentState", dict), "event", dict)
+    blob = field(field(event, "agentEvent", dict), "blob", str)
+    if blob is None:
+        return None
+    try:
+        state = json.loads(blob)
+    except (ValueError, RecursionError):
+        return None
+    return field(field(field(state, "lastAgentState", dict), "issue", dict), "description", str)
+
+
+def junie_task_runs(folder, skill):
+    """Whether any checkpoint's task description is /skill, alone or followed by whitespace,
+    after any leading whitespace."""
+    command = f"/{skill}"
+    for path in sorted(folder.glob("checkpoints/*.json")):
+        description = task_description(load_json(path))
+        if description is None:
+            continue
+        typed = description.lstrip()
+        if typed == command or (typed.startswith(command) and typed[len(command)].isspace()):
+            return True
+    return False
+
+
+def stats_number(entry, key):
+    """A stats.byModel entry's number at key; 0 when missing, not a number, or not finite."""
+    value = field(entry, key, (int, float))
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return 0
+    return value
+
+
+def junie_cost_text(session):
+    """The session's tokens and list-price dollars from stats-aggregate.json, added up over
+    every stats.byModel entry; `unknown` when there is no byModel list."""
+    by_model = field(field(load_json(session.folder / "stats-aggregate.json"), "stats", dict), "byModel", list)
+    if by_model is None:
+        return "unknown"
+    tokens = sum(stats_number(entry, name) for entry in by_model for name in JUNIE_TOKEN_FIELDS)
+    dollars = sum(stats_number(entry, "cost") for entry in by_model)
+    return f"{fmt_tokens(int(tokens))} tokens · ${dollars:.2f}"
+
+
+def junie_sessions(skill, cutoff):
+    """The Junie sessions starting on or after the cutoff date that ran the skill."""
+    sessions_folder = pathlib.Path.home() / ".junie" / "sessions"
+    return [s for s in junie_index(sessions_folder)
+            if s.date >= cutoff
+            and (junie_transcript_runs(s.folder / "transcript.md", skill) or junie_task_runs(s.folder, skill))]
 
 
 def cell(text):
@@ -245,6 +379,7 @@ def find(skill, sessions, since):
     projects = pathlib.Path.home() / ".claude" / "projects"
     found = [s for s in (read_session(p, skill) for p in sorted(projects.glob("*/*.jsonl")))
              if s.ran and s.start is not None and s.start.astimezone().date() >= cutoff]
+    found += junie_sessions(skill, cutoff)
     matched = sorted(sorted(found, key=lambda s: s.id), key=lambda s: s.start, reverse=True)
     listed = matched[:sessions]
     if not listed:
@@ -253,9 +388,13 @@ def find(skill, sessions, since):
     commit = newest_commit(watched_folders(skill_folder))
     lines = [f"{skill}: {len(listed)} of {len(matched)} sessions since {cutoff}, newest first.", "", *HEADER]
     for s in listed:
-        add_subagents(s)
-        cells = [s.start.astimezone().date().isoformat(), TOOL, cell(repo_text(s.cwd)), s.id,
-                 cost_text(s), cell(stale_text(s, commit))]
+        if isinstance(s, JunieSession):
+            cells = [s.date.isoformat(), JUNIE, cell(repo_text(s.project_dir)), cell(s.id),
+                     junie_cost_text(s), cell(stale_text(s, commit))]
+        else:
+            add_subagents(s)
+            cells = [s.start.astimezone().date().isoformat(), TOOL, cell(repo_text(s.cwd)), s.id,
+                     cost_text(s), cell(stale_text(s, commit))]
         lines.append("| " + " | ".join(cells) + " |")
     print("\n".join(lines))
     return 0
