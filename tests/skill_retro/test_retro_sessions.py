@@ -559,5 +559,353 @@ class StaleTest(FindBase, unittest.TestCase):
         self.assertEqual(table_rows(result.stdout)[0][5], "unknown")
 
 
+def created_ms(when):
+    """Junie's createdAt, milliseconds since the epoch, for a local 'YYYY-MM-DD HH:MM'."""
+    return int(datetime.datetime.strptime(when, "%Y-%m-%d %H:%M").astimezone().timestamp()) * 1000
+
+
+def utc_ms(start_utc):
+    """Junie's createdAt for a UTC 'YYYY-MM-DDTHH:MM:SS'."""
+    return int(datetime.datetime.fromisoformat(start_utc + "+00:00").timestamp()) * 1000
+
+
+def task(description):
+    """A checkpoint whose blob holds the task description the user typed."""
+    blob = json.dumps({"lastAgentState": {"issue": {"description": description}}})
+    return {"agentState": {"event": {"agentEvent": {"blob": blob}}}}
+
+
+def read_skill(skill="demo-skill"):
+    return f"# Session transcript\n\n### Read skill {skill}\n\nLoaded.\n"
+
+
+class JunieBase(FindBase):
+    """FindBase with a Junie store at HOME/.junie/sessions."""
+
+    def setUp(self):
+        super().setUp()
+        self.sessions = self.home / ".junie" / "sessions"
+
+    def index(self, *lines):
+        """Append index lines: dicts, or raw strings written as given."""
+        self.sessions.mkdir(parents=True, exist_ok=True)
+        with open(self.sessions / "index.jsonl", "a") as fh:
+            for line in lines:
+                fh.write((line if isinstance(line, str) else json.dumps(line)) + "\n")
+
+    def junie(self, session_id, created, project_dir="/work/app", transcript=None, checkpoints=(),
+              subagents=(), stats=None, indexed=True):
+        """A Junie session: its index line (created is a local 'YYYY-MM-DD HH:MM' or a raw
+        createdAt; project_dir None leaves it out) and its folder. checkpoints and stats are
+        dicts, or raw strings written as given."""
+        created_at = created_ms(created) if isinstance(created, str) else created
+        if indexed:
+            line = {"sessionId": session_id, "createdAt": created_at, "updatedAt": 1, "taskName": "Task"}
+            if project_dir is not None:
+                line["projectDir"] = project_dir
+            self.index(line)
+        folder = self.sessions / session_id
+        folder.mkdir(parents=True, exist_ok=True)
+
+        def body(item):
+            return item if isinstance(item, str) else json.dumps(item)
+
+        if transcript is not None:
+            (folder / "transcript.md").write_text(transcript)
+        for n, checkpoint in enumerate(checkpoints):
+            (folder / "checkpoints").mkdir(exist_ok=True)
+            (folder / "checkpoints" / f"checkpoint-{n}.json").write_text(body(checkpoint))
+        for n, sub in enumerate(subagents):
+            (folder / "subagents").mkdir(exist_ok=True)
+            (folder / "subagents" / f"agent-{n}-ticket-writer-transcript.md").write_text(sub)
+        if stats is not None:
+            (folder / "stats-aggregate.json").write_text(body(stats))
+
+    def zero_line(self, cutoff=None):
+        return f"demo-skill: no sessions since {cutoff or default_cutoff()}.\n"
+
+
+class JunieDetectionTest(JunieBase, unittest.TestCase):
+    def test_a_task_description_starting_with_the_slash_command_lists_the_session(self):
+        when = days_ago(1)
+        self.junie("j-args", when, checkpoints=[task("/demo-skill resume effort 001")])
+        self.junie("j-alone", when, checkpoints=[task("/demo-skill")])
+        self.junie("j-indented", when, checkpoints=[task("  \n/demo-skill\tgo")])
+        self.junie("j-later-checkpoint", when, checkpoints=[task("hello"), "not json", task("/demo-skill now")])
+        self.assertEqual(sorted(r[3] for r in self.listed()), ["j-alone", "j-args", "j-indented", "j-later-checkpoint"])
+
+    def test_a_read_skill_heading_lists_the_session(self):
+        self.junie("j-skill", days_ago(1), transcript=read_skill())
+        self.junie("j-trailing", days_ago(1), transcript="### Read skill demo-skill  \t\n")
+        self.assertEqual(sorted(r[3] for r in self.listed()), ["j-skill", "j-trailing"])
+
+    def test_a_read_heading_for_the_skill_md_lists_the_session(self):
+        self.junie("j-read", days_ago(1),
+                   transcript=f"# Session transcript\n\n### Read {self.home}/.agents/skills/demo-skill/SKILL.md\n")
+        self.assertEqual([r[3] for r in self.listed()], ["j-read"])
+
+    def test_a_bare_mention_does_not_list_the_session(self):
+        when = days_ago(1)
+        descriptions = ["please run /demo-skill", "/demo-skill-v2 go", "/demo-skillx", "demo-skill", "/demo-lib"]
+        for n, description in enumerate(descriptions):
+            self.junie(f"j-task-{n}", when, checkpoints=[task(description)])
+        transcripts = [
+            "### Read skill demo-lib\n",
+            "### Read skill demo-skill-v2\n",
+            "### Read /h/.agents/skills/demo-skill/NOTES.md\n",
+            "### Read /h/not-demo-skill/SKILL.md\n",
+            "### Read C:\\h\\skills\\demo-skill\\SKILL.md\n",
+            " ### Read skill demo-skill\n",
+            "### read skill demo-skill\n",
+            "#### Read skill demo-skill\n",
+            "I ran /demo-skill and read demo-skill/SKILL.md.\n",
+            "### Read skill demo-skill and more\n",
+        ]
+        for n, transcript in enumerate(transcripts):
+            self.junie(f"j-text-{n}", when, transcript=transcript)
+        result = self.find()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, self.zero_line(), ""))
+
+    def test_a_skill_load_only_in_a_subagent_transcript_does_not_list_the_session(self):
+        self.junie("j-sub", days_ago(1), transcript="# Session transcript\n",
+                   subagents=[read_skill(), "### Read /h/.agents/skills/demo-skill/SKILL.md\n"])
+        self.assertEqual(self.find().stdout, self.zero_line())
+
+    def test_a_session_folder_with_no_index_line_is_not_listed(self):
+        self.junie("j-indexed", days_ago(1), transcript="# Session transcript\n")
+        self.junie("j-orphan", days_ago(1), transcript=read_skill(), checkpoints=[task("/demo-skill")],
+                   indexed=False)
+        self.assertEqual(self.find().stdout, self.zero_line())
+
+    def test_date_tool_repo_and_session_cells(self):
+        when = days_ago(2, "09:15")
+        self.junie("session-261128-220410-i7jr", when, project_dir=f"{self.home}/repos/app",
+                   transcript=read_skill())
+        row = self.listed()[0]
+        self.assertEqual(row[:4], [when[:10], "Junie", "~/repos/app", "session-261128-220410-i7jr"])
+        self.assertEqual(len(row), 6)
+
+    def test_the_repo_cell_writes_home_as_tilde_and_unknown_with_no_project_folder(self):
+        cases = {"j-home": (str(self.home), "~"), "j-inside": (f"{self.home}/a/b", "~/a/b"),
+                 "j-sibling": (f"{self.home}x/app", f"{self.home}x/app"), "j-other": ("/srv/app", "/srv/app"),
+                 "j-none": (None, "unknown"), "j-number": (7, "unknown")}
+        for sid, (project_dir, _) in cases.items():
+            self.junie(sid, days_ago(1), project_dir=project_dir, transcript=read_skill())
+        repos = {r[3]: r[2] for r in self.listed()}
+        self.assertEqual(repos, {sid: want for sid, (_, want) in cases.items()})
+
+    def test_a_pipe_in_the_repo_is_escaped(self):
+        self.junie("j-pipe", days_ago(1), project_dir="/srv/a|b", transcript=read_skill())
+        line = self.find().stdout.splitlines()[-1]
+        self.assertIn("| /srv/a\\|b |", line)
+
+
+class JunieWindowTest(JunieBase, unittest.TestCase):
+    def mixed(self):
+        """Claude Code sessions 1, 3, 5, and 33 days ago; Junie sessions 2, 4, and 31 days ago."""
+        for day in (1, 3, 5, 33):
+            self.session(f"c-{day:02d}", [slash("demo-skill", days_ago(day))])
+        for day in (2, 4, 31):
+            self.junie(f"j-{day:02d}", days_ago(day), transcript=read_skill())
+
+    def summary(self, result):
+        return result.stdout.splitlines()[0]
+
+    def test_one_table_newest_first_across_both_tools_by_default(self):
+        self.mixed()
+        result = self.find()
+        self.assertEqual(self.summary(result), f"demo-skill: 5 of 5 sessions since {default_cutoff()}, newest first.")
+        self.assertEqual([(r[3], r[1]) for r in table_rows(result.stdout)],
+                         [("c-01", "Claude Code"), ("j-02", "Junie"), ("c-03", "Claude Code"), ("j-04", "Junie"),
+                          ("c-05", "Claude Code")])
+
+    def test_sessions_counts_both_tools(self):
+        self.mixed()
+        result = self.find("--sessions", "3")
+        self.assertEqual(self.summary(result), f"demo-skill: 3 of 5 sessions since {default_cutoff()}, newest first.")
+        self.assertEqual([r[3] for r in table_rows(result.stdout)], ["c-01", "j-02", "c-03"])
+
+    def test_since_covers_both_tools(self):
+        self.mixed()
+        since = days_ago(32)[:10]
+        result = self.find("--since", since, "--sessions", "6")
+        self.assertEqual(self.summary(result), f"demo-skill: 6 of 6 sessions since {since}, newest first.")
+        self.assertEqual([r[3] for r in table_rows(result.stdout)], ["c-01", "j-02", "c-03", "j-04", "c-05", "j-31"])
+
+    def test_sessions_starting_together_are_ordered_by_session_id_across_tools(self):
+        when = days_ago(2, "09:15")
+        self.session("b-claude", [slash("demo-skill", when)])
+        self.junie("a-junie", when, transcript=read_skill())
+        self.junie("c-junie", when, transcript=read_skill())
+        self.assertEqual([r[3] for r in self.listed()], ["a-junie", "b-claude", "c-junie"])
+
+    def test_no_index_lists_only_claude_code_sessions(self):
+        self.session("c-01", [slash("demo-skill", days_ago(1))])
+        self.junie("j-orphan", days_ago(1), transcript=read_skill(), indexed=False)
+        result = self.find()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual([(r[3], r[1]) for r in table_rows(result.stdout)], [("c-01", "Claude Code")])
+
+    def test_no_match_in_either_store_prints_only_the_zero_line(self):
+        self.session("c-none", [text("user", "hello", days_ago(1))])
+        self.junie("j-none", days_ago(1), transcript="# Session transcript\n", checkpoints=[task("hello")])
+        self.junie("j-old", days_ago(31), transcript=read_skill())
+        result = self.find()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, self.zero_line(), ""))
+
+    def test_claude_code_rows_are_unchanged_when_no_junie_session_matches(self):
+        when = days_ago(2)
+        self.session("c-cost", [slash("demo-skill", when, cwd=f"{self.home}/app"),
+                                reply(when, "msg_a", usage(1000, 200, 300)), cost(0.4486078)])
+        self.session("c-two", [slash("demo-skill", days_ago(4), cwd="/srv/app")])
+        before = self.find()
+        self.junie("j-none", days_ago(1), transcript="### Read skill demo-lib\n", checkpoints=[task("/demo-lib")])
+        after = self.find()
+        self.assertEqual((after.returncode, after.stdout, after.stderr), (before.returncode, before.stdout, ""))
+        self.assertEqual([r[:5] for r in table_rows(after.stdout)],
+                         [[when[:10], "Claude Code", "~/app", "c-cost", "1.5K tokens · $0.45"],
+                          [days_ago(4)[:10], "Claude Code", "/srv/app", "c-two", "0 tokens · $ unknown"]])
+
+    def test_the_date_bound_uses_the_local_date_of_created_at(self):
+        # In UTC+9, 2026-11-10 00:30 local is 2026-11-09 15:30 UTC; 2026-11-09 23:30 local is 14:30 UTC.
+        self.junie("j-inside", utc_ms("2026-11-09T15:30:00"), transcript=read_skill())
+        self.junie("j-outside", utc_ms("2026-11-09T14:30:00"), transcript=read_skill())
+        result = self.find("--since", "2026-11-10", tz="JST-9")
+        self.assertEqual(self.summary(result), "demo-skill: 1 of 1 sessions since 2026-11-10, newest first.")
+        self.assertEqual([r[:4] for r in table_rows(result.stdout)],
+                         [["2026-11-10", "Junie", "/work/app", "j-inside"]])
+
+    def test_a_repeated_session_id_is_listed_once_from_its_last_line(self):
+        self.junie("j-twice", days_ago(5), project_dir="/srv/first", transcript=read_skill())
+        self.junie("j-twice", days_ago(2), project_dir="/srv/last")
+        self.junie("j-dropped", days_ago(3), transcript=read_skill())
+        self.index({"sessionId": "j-dropped", "createdAt": 1.0, "projectDir": "/srv/x"})
+        self.assertEqual([r[:4] for r in self.listed()], [[days_ago(2)[:10], "Junie", "/srv/last", "j-twice"]])
+
+    def test_lines_and_files_that_are_not_json_and_odd_records_are_skipped(self):
+        when = days_ago(1)
+        self.index("not json at all", "[1, 2, 3]", '"a string"', "", "{broken",
+                   {"sessionId": 5, "createdAt": created_ms(when)},
+                   {"sessionId": ["j-list"], "createdAt": created_ms(when)},
+                   {"createdAt": created_ms(when)})
+        # A session id that doesn't name one folder under sessions/ is never read, even when the
+        # folder it would reach holds a skill load.
+        (self.home / ".junie" / "transcript.md").write_text(read_skill())
+        (self.sessions / "nested").mkdir(parents=True)
+        (self.sessions / "nested" / "transcript.md").write_text(read_skill())
+        self.index(*({"sessionId": sid, "createdAt": created_ms(when)} for sid in ("..", ".", "", "nested/..")))
+        for sid, created in {"j-float": float(created_ms(when)), "j-true": True, "j-false": False,
+                             "j-text": str(created_ms(when)), "j-missing": None, "j-huge": 10 ** 30}.items():
+            line = {"sessionId": sid, "projectDir": "/srv/odd"}
+            if created is not None:
+                line["createdAt"] = created
+            self.index(line)
+            self.junie(sid, when, transcript=read_skill(), indexed=False)
+        self.junie("j-checkpoints", when, checkpoints=[
+            "not json", "[1, 2]", '"text"', {"agentState": "x"}, {"agentState": {"event": {"agentEvent": {"blob": 5}}}},
+            {"agentState": {"event": {"agentEvent": {"blob": "not json"}}}},
+            {"agentState": {"event": {"agentEvent": {"blob": '"/demo-skill"'}}}},
+            {"agentState": {"event": {"agentEvent": {"blob": '{"lastAgentState": {"issue": {"description": 5}}}'}}}},
+            {"agentState": {"event": {"agentEvent": {"blob": '{"lastAgentState": ["/demo-skill"]}'}}}}])
+        self.junie("j-good", when, project_dir="/srv/good", checkpoints=["not json", task("/demo-skill")])
+        result = self.find()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual([r[:4] for r in table_rows(result.stdout)], [[when[:10], "Junie", "/srv/good", "j-good"]])
+
+
+def by_model(*entries):
+    return {"stats": {"byModel": list(entries)}}
+
+
+def model(cost=None, input_tokens=None, cache_input=None, cache_create=None, output_tokens=None):
+    entry = {"model": "claude-sonnet-5-5", "cost": cost, "inputTokens": input_tokens,
+             "cacheInputTokens": cache_input, "cacheCreateTokens": cache_create, "outputTokens": output_tokens}
+    return {k: v for k, v in entry.items() if v is not None}
+
+
+class JunieCostTest(JunieBase, unittest.TestCase):
+    def costs(self):
+        return {r[3]: r[4] for r in self.listed()}
+
+    def test_tokens_and_dollars_add_up_over_every_model(self):
+        # 18 + 154751 + 38121 + 2254 = 195144; 6 + 15000 + 1200 + 350 = 16556; 211700 tokens.
+        # 0.1333536 + 0.0056039 = 0.1389575 dollars.
+        self.junie("j-cost", days_ago(1), transcript=read_skill(),
+                   stats=by_model(model(0.1333536, 18, 154751, 38121, 2254), model(0.0056039, 6, 15000, 1200, 350)))
+        self.assertEqual(self.costs(), {"j-cost": "211.7K tokens · $0.14"})
+
+    def test_token_and_dollar_formats(self):
+        cases = {"j-m": (model(1.2349, 2_000_000, 300_000), "2.3M tokens · $1.23"),
+                 "j-k": (model(0.5, output_tokens=1000), "1.0K tokens · $0.50"),
+                 "j-small": (model(0.004, 999), "999 tokens · $0.00"),
+                 "j-zero": (model(0), "0 tokens · $0.00")}
+        for sid, (entry, _) in cases.items():
+            self.junie(sid, days_ago(1), transcript=read_skill(), stats=by_model(entry))
+        self.junie("j-empty", days_ago(1), transcript=read_skill(), stats=by_model())
+        self.assertEqual(self.costs(), {**{sid: want for sid, (_, want) in cases.items()},
+                                        "j-empty": "0 tokens · $0.00"})
+
+    def test_odd_fields_add_nothing(self):
+        stats = ('{"stats": {"byModel": ['
+                 '{"cost": 0.25, "inputTokens": "500", "outputTokens": true, "cacheInputTokens": 20},'
+                 '{"cost": "1", "cacheCreateTokens": false, "outputTokens": NaN},'
+                 '{"cost": true, "inputTokens": [5]}, {"cost": Infinity}, "x", 7, null]}}')
+        self.junie("j-odd", days_ago(1), transcript=read_skill(), stats=stats)
+        self.assertEqual(self.costs(), {"j-odd": "20 tokens · $0.25"})
+
+    def test_no_recorded_totals_shows_unknown_and_still_lists(self):
+        cases = {"j-missing": None, "j-not-json": "{not json", "j-no-stats": {"other": 1},
+                 "j-stats-not-object": {"stats": [1]}, "j-no-list": {"stats": {}},
+                 "j-list-not-list": {"stats": {"byModel": {"model": "x"}}}, "j-top-list": "[1, 2]"}
+        for sid, stats in cases.items():
+            self.junie(sid, days_ago(1), transcript=read_skill(), stats=stats)
+        self.assertEqual(self.costs(), {sid: "unknown" for sid in cases})
+
+
+class JunieStaleTest(JunieBase, unittest.TestCase):
+    change = StaleTest.change
+
+    def stale(self):
+        return {r[3]: r[5] for r in self.listed()}
+
+    def test_a_session_before_the_skills_newest_commit_is_marked(self):
+        short = self.change("skills/personal/demo-skill/NOTES.md", "demo-skill: tighten the notes", utc(3))
+        self.junie("j-before", utc_ms(utc(5)), transcript=read_skill())
+        self.junie("j-after", utc_ms(utc(1)), transcript=read_skill())
+        self.session("c-before", [started(utc(4))])
+        self.assertEqual(self.stale(), {"j-before": f"before {short}: demo-skill: tighten the notes", "j-after": "",
+                                        "c-before": f"before {short}: demo-skill: tighten the notes"})
+
+    def test_a_newer_commit_to_a_named_library_is_the_one_marked(self):
+        self.change("skills/personal/demo-skill/NOTES.md", "skill change", utc(6))
+        short = self.change("skills/shared/demo-lib/SKILL.md", "library change", utc(3))
+        self.junie("j-before", utc_ms(utc(4)), transcript=read_skill())
+        self.assertEqual(self.stale(), {"j-before": f"before {short}: library change"})
+
+    def test_only_a_start_before_the_commits_second_is_marked(self):
+        self.change("skills/personal/demo-skill/NOTES.md", "skill change", utc(3))
+        commit_ms = utc_ms(utc(3))
+        self.junie("j-same", commit_ms, transcript=read_skill())
+        self.junie("j-later-in-the-second", commit_ms + 500, transcript=read_skill())
+        self.junie("j-just-before", commit_ms - 1, transcript=read_skill())
+        stale = self.stale()
+        self.assertEqual((stale["j-same"], stale["j-later-in-the-second"]), ("", ""))
+        self.assertTrue(stale["j-just-before"].startswith("before "), stale)
+
+    def test_a_pipe_in_the_subject_is_escaped(self):
+        short = self.change("skills/personal/demo-skill/NOTES.md", "a | b", utc(3))
+        self.junie("j-pipe", utc_ms(utc(5)), transcript=read_skill())
+        line = self.find().stdout.splitlines()[-1]
+        self.assertTrue(line.endswith(f"| before {short}: a \\| b |"), line)
+
+    def test_unreadable_history_shows_unknown_and_still_lists(self):
+        outside = self.tmp / "no-git" / "firstmate"
+        shutil.copytree(self.checkout, outside, ignore=shutil.ignore_patterns(".git"))
+        self.junie("j-one", utc_ms(utc(5)), transcript=read_skill())
+        result = run(outside / SCRIPT_REL, "find", "demo-skill", home=self.home)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({r[3]: r[5] for r in table_rows(result.stdout)}, {"j-one": "unknown"})
+
+
 if __name__ == "__main__":
     unittest.main()
