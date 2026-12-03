@@ -784,7 +784,10 @@ class JunieWindowTest(JunieBase, unittest.TestCase):
 
     def test_lines_and_files_that_are_not_json_and_odd_records_are_skipped(self):
         when = days_ago(1)
-        self.index("not json at all", "[1, 2, 3]", '"a string"', "", "{broken",
+        # A line nested too deep for the decoder, and a createdAt past the integer digit limit,
+        # are skipped like any other line that can't be read.
+        self.index("not json at all", "[1, 2, 3]", '"a string"', "", "{broken", "[" * 100000,
+                   '{"sessionId": "j-digits", "createdAt": ' + "1" * 5000 + "}",
                    {"sessionId": 5, "createdAt": created_ms(when)},
                    {"sessionId": ["j-list"], "createdAt": created_ms(when)},
                    {"createdAt": created_ms(when)})
@@ -793,7 +796,7 @@ class JunieWindowTest(JunieBase, unittest.TestCase):
         (self.home / ".junie" / "transcript.md").write_text(read_skill())
         (self.sessions / "nested").mkdir(parents=True)
         (self.sessions / "nested" / "transcript.md").write_text(read_skill())
-        self.index(*({"sessionId": sid, "createdAt": created_ms(when)} for sid in ("..", ".", "", "nested/..")))
+        self.index(*({"sessionId": sid, "createdAt": created_ms(when)} for sid in ("..", ".", "", "nested/..", "a\0b")))
         for sid, created in {"j-float": float(created_ms(when)), "j-true": True, "j-false": False,
                              "j-text": str(created_ms(when)), "j-missing": None, "j-huge": 10 ** 30}.items():
             line = {"sessionId": sid, "projectDir": "/srv/odd"}

@@ -94,7 +94,9 @@ def records(path):
             for line in fh:
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
+                    # JSONDecodeError is a ValueError, as is an integer past Python's digit limit;
+                    # a line nested too deep for the decoder raises RecursionError.
                     continue
                 if isinstance(record, dict):
                     yield record
@@ -253,7 +255,7 @@ def junie_index(sessions_folder):
     last = {}
     for line in records(sessions_folder / "index.jsonl"):
         session_id = field(line, "sessionId", str)
-        if session_id is None or session_id in ("", ".", "..") or "/" in session_id:
+        if session_id is None or session_id in ("", ".", "..") or "/" in session_id or "\0" in session_id:
             continue
         last[session_id] = line
     found = []
