@@ -1545,6 +1545,8 @@ class StretchCommandLineTest(StretchBase, unittest.TestCase):
             "a glob in the id": ["stretch", "c-*", "--from", "1", "--to", "2"],
             "an empty id": ["stretch", "", "--from", "1", "--to", "2"],
             "unknown option": ["stretch", "c-five", "--from", "1", "--to", "2", "--out", "x"],
+            "unknown option before the id": ["stretch", "--bogus", "--from", "1", "--to", "2"],
+            "unknown option alone before the id": ["stretch", "--bogus", "c-five", "--from", "1", "--to", "2"],
             "--from twice": ["stretch", "c-five", "--from", "1", "--from", "1", "--to", "2"],
             "--to twice": ["stretch", "c-five", "--from", "1", "--to", "2", "--to", "2"],
             "an extra argument": ["stretch", "c-five", "--from", "1", "--to", "2", "extra"],
@@ -1651,12 +1653,14 @@ class StretchClaudeCodeTest(StretchBase, unittest.TestCase):
                                   {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": 3,
                                                                                  "input": {"a": [1]}}, "y"]}},
                                   {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": 5}},
+                                  '{"type": "user", "message": {"content": "bad \\ud83d end"}}',
                                   user("still read")])
-        self.assertEqual(self.stretch_text("c-broken", 1, 8),
-                         "# c-broken · lines 1-8 of 8\n\n"
+        self.assertEqual(self.stretch_text("c-broken", 1, 9),
+                         "# c-broken · lines 1-9 of 9\n\n"
                          '[6] call · unknown: {"a": [1]}\n'
                          "[7] compacted\n"
-                         "[8] user: still read\n")
+                         "[8] user: bad \ufffd end\n"
+                         "[9] user: still read\n")
 
     def test_a_long_text_is_printed_whole(self):
         expected = "[26] user: long line 1\n" + "".join(f"  long line {n}\n" for n in range(2, 31)) + \

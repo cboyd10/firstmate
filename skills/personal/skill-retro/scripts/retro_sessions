@@ -780,9 +780,15 @@ def digest(session_ids, out):
     return 0
 
 
+# json.loads joins a valid surrogate pair into one character, so any surrogate left is lone.
+LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def entry_lines(number, text):
     """An entry's lines: `[<n>] ` and the text's first line, then each further line after two
-    spaces; an empty text is `[<n>]` alone."""
+    spaces; an empty text is `[<n>]` alone. A lone surrogate, from a JSON escape such as \\ud83d
+    with no partner, becomes U+FFFD, as invalid bytes do in numbered_lines, so it always prints."""
+    text = LONE_SURROGATE.sub("\ufffd", text)
     first, *further = text.split("\n")
     return [f"[{number}] {first}" if text else f"[{number}]"] + ["  " + line for line in further]
 
@@ -942,6 +948,8 @@ def parse_stretch(rest):
             if arg in lines or not rest or not re.fullmatch(r"[0-9]+", rest[0]) or int(rest[0]) < 1:
                 raise ValueError
             lines[arg], rest = int(rest[0]), rest[1:]
+        elif arg.startswith("--"):  # an unknown option, never a session id
+            raise ValueError
         elif SESSION_ID.fullmatch(arg):
             session_ids.append(arg)
         else:
