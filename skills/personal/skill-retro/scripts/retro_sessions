@@ -3,6 +3,7 @@
   retro_sessions find <skill> [--sessions N] [--since YYYY-MM-DD]
   retro_sessions home
   retro_sessions digest <session id>... --out <dir>
+  retro_sessions stretch <session id> --from <first> --to <last>
 
 retro_sessions: the Claude Code and Junie sessions that ran a skill, for the
 skill retro's session list, and the firstmate checkout the retro's effort
@@ -34,10 +35,17 @@ digest writes a digest of each session, Claude Code or Junie, to
        main transcript (<session id>.jsonl or transcript.md) it came from.
        Subagent transcripts add only to the Cost. A session id holds only
        letters, digits, `-`, and `_`.
+stretch prints lines <first> through <last> of one session's main
+       transcript, the digest's turn indexes, in full: a title line, a blank
+       line, then each line's entries as `[<n>] <text>`. A Claude Code line
+       is rendered: user, meta, and compact summary text, tool calls and
+       results (result or error), assistant text and thinking, and
+       compactions; records carrying no conversation print nothing. A Junie
+       line is printed verbatim. A --to past the last line stops there.
 
 Exit codes: 0 done (also when no session matches), 1 no single skill by
-that name, or a session id matching no single session, 2 a malformed
-command line.
+that name, a session id matching no single session, or a --from past the
+transcript's last line, 2 a malformed command line.
 
 Standard library only.
 """
@@ -467,12 +475,13 @@ class Digest:
 
 
 def numbered_lines(path):
-    """(line number from 1, line without its newline) for each line of a file, split only at
-    newlines, as the turn index counts them; a file that can't be read gives nothing."""
+    """(line number from 1, line) for each line of a file, as the turn index counts them: read as
+    bytes and split only at \\n, each line decoded as UTF-8 with invalid bytes replaced and one
+    trailing \\r removed; a final newline starts no line, and a file that can't be read gives nothing."""
     try:
-        with open(path, encoding="utf-8", errors="replace", newline="\n") as fh:
+        with open(path, "rb") as fh:
             for number, line in enumerate(fh, 1):
-                yield number, line.removesuffix("\n")
+                yield number, line.removesuffix(b"\n").removesuffix(b"\r").decode("utf-8", errors="replace")
     except OSError:
         return
 
@@ -731,30 +740,176 @@ def junie_index_line(sessions_folder, session_id):
     return found
 
 
-def digest(session_ids, out):
-    """Look up every session id in both stores, then write each one's digest to out."""
+def single_session(session_id):
+    """The one session with that id in either store: (TOOL, main transcript path) for a
+    ~/.claude/projects/*/<session id>.jsonl file, or (JUNIE, session folder, last index line) for
+    a line of ~/.junie/sessions/index.jsonl; None, after printing the error, when no session or
+    more than one has that id."""
     projects = pathlib.Path.home() / ".claude" / "projects"
     sessions_folder = pathlib.Path.home() / ".junie" / "sessions"
+    matches = [(TOOL, path) for path in sorted(projects.glob(f"*/{session_id}.jsonl")) if path.is_file()]
+    index_line = junie_index_line(sessions_folder, session_id)
+    if index_line is not None:
+        matches.append((JUNIE, sessions_folder / session_id, index_line))
+    if len(matches) != 1:
+        print(f'retro_sessions: no single session "{session_id}" under ~/.claude/projects or ~/.junie/sessions',
+              file=sys.stderr)
+        return None
+    return matches[0]
+
+
+def digest(session_ids, out):
+    """Look up every session id in both stores, then write each one's digest to out."""
     found, failed = [], False
     for session_id in session_ids:
-        matches = [(claude_code_digest, (path,)) for path in sorted(projects.glob(f"*/{session_id}.jsonl"))
-                   if path.is_file()]
-        index_line = junie_index_line(sessions_folder, session_id)
-        if index_line is not None:
-            matches.append((junie_digest, (sessions_folder / session_id, session_id, index_line)))
-        if len(matches) != 1:
-            print(f'retro_sessions: no single session "{session_id}" under ~/.claude/projects or ~/.junie/sessions',
-                  file=sys.stderr)
+        match = single_session(session_id)
+        if match is None:
             failed = True
-        found.append((session_id, *matches[:1]))
+        elif match[0] == TOOL:
+            found.append((session_id, claude_code_digest, (match[1],)))
+        else:
+            found.append((session_id, junie_digest, (match[1], session_id, match[2])))
     if failed:
         return 1
     folder = pathlib.Path(out)
     folder.mkdir(parents=True, exist_ok=True)
-    for session_id, (reader, args) in found:
+    for session_id, reader, args in found:
         path = folder / f"{session_id}.md"
         path.write_text(reader(*args).text(), encoding="utf-8")
         print(path)
+    return 0
+
+
+def entry_lines(number, text):
+    """An entry's lines: `[<n>] ` and the text's first line, then each further line after two
+    spaces; an empty text is `[<n>]` alone."""
+    first, *further = text.split("\n")
+    return [f"[{number}] {first}" if text else f"[{number}]"] + ["  " + line for line in further]
+
+
+def without_trailing_newlines(text):
+    return text.rstrip("\n")
+
+
+def other_block(block):
+    """`(<type> block)` for a block of a type no entry form names; None when it has no type."""
+    kind = field(block, "type", str)
+    return f"({kind} block)" if kind is not None else None
+
+
+def tool_result_text(block, tool_names):
+    """A tool_result block's entry: `result · <tool>: <text>`, or `error · ...` when is_error."""
+    verdict = "error" if block.get("is_error") is True else "result"
+    tool = tool_names.get(field(block, "tool_use_id", str), "unknown")
+    content = field(block, "content", (str, list))
+    if isinstance(content, list):
+        parts = [field(part, "text", str) if field(part, "type", str) == "text" else other_block(part)
+                 for part in content]
+        content = "\n".join(part for part in parts if part is not None)
+    return f"{verdict} · {tool}: {without_trailing_newlines(content or '')}"
+
+
+def user_entries(record, content, tool_names):
+    """A user record's entries: its string content, or each block of its list in order."""
+    label = ("meta" if record.get("isMeta") is True
+             else "compact summary" if record.get("isCompactSummary") is True else "user")
+    if isinstance(content, str):
+        return [f"{label}: {without_trailing_newlines(content)}"]
+    entries = []
+    for block in content if isinstance(content, list) else []:
+        kind, text = field(block, "type", str), field(block, "text", str)
+        if kind == "text":
+            entry = f"{label}: {without_trailing_newlines(text)}" if text is not None else None
+        elif kind == "tool_result":
+            entry = tool_result_text(block, tool_names)
+        else:
+            entry = other_block(block)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def assistant_entries(content):
+    """An assistant record's entries: each block of its content list in order."""
+    entries = []
+    for block in content if isinstance(content, list) else []:
+        kind = field(block, "type", str)
+        if kind == "text":
+            text = field(block, "text", str)
+            entry = f"assistant: {without_trailing_newlines(text)}" if text is not None else None
+        elif kind == "thinking":
+            text = field(block, "thinking", str)
+            entry = f"thinking: {without_trailing_newlines(text)}" if text else None
+        elif kind == "tool_use":
+            name = field(block, "name", str) or "unknown"
+            entry = f"call · {name}: {json.dumps(block.get('input'), ensure_ascii=False)}"
+        else:
+            entry = other_block(block)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def claude_code_entries(record, tool_names):
+    """The texts a Claude Code record's entries print, in their order in the record; none for a
+    record carrying no conversation."""
+    kind = field(record, "type", str)
+    content = field(field(record, "message", dict), "content", (str, list))
+    if kind == "system" and field(record, "subtype", str) == "compact_boundary":
+        trigger = field(field(record, "compactMetadata", dict), "trigger", str)
+        return [f"compacted ({trigger})" if trigger else "compacted"]
+    if kind == "user":
+        return user_entries(record, content, tool_names)
+    if kind == "assistant":
+        return assistant_entries(content)
+    return []
+
+
+def claude_code_tool_names(path):
+    """The name of each tool call in a main transcript, by its id; a later call with an id wins."""
+    tool_names = {}
+    for _, record in numbered_records(path):
+        content = field(field(record, "message", dict), "content", list)
+        if field(record, "type", str) != "assistant" or content is None:
+            continue
+        for block in content:
+            name, call_id = field(block, "name", str), field(block, "id", str)
+            if field(block, "type", str) == "tool_use" and name is not None and call_id is not None:
+                tool_names[call_id] = name
+    return tool_names
+
+
+def stretch(session_id, first, last):
+    """Print lines first through last of the session's main transcript, rendered as entries."""
+    match = single_session(session_id)
+    if match is None:
+        return 1
+    if match[0] == TOOL:
+        transcript = match[1]
+    else:
+        transcript = match[1] / "transcript.md"
+    count, shown_lines = 0, []
+    for number, line in numbered_lines(transcript):
+        count = number
+        if first <= number <= last:
+            shown_lines.append((number, line))
+    if first > count:
+        print(f"retro_sessions: {session_id} has {count} lines", file=sys.stderr)
+        return 1
+    lines = [f"# {session_id} · lines {first}-{min(last, count)} of {count}", ""]
+    tool_names = claude_code_tool_names(transcript) if match[0] == TOOL else None
+    for number, line in shown_lines:
+        if tool_names is None:
+            lines += entry_lines(number, line)
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):  # as in records()
+            continue
+        if isinstance(record, dict):
+            for text in claude_code_entries(record, tool_names):
+                lines += entry_lines(number, text)
+    print("\n".join(lines))
     return 0
 
 
@@ -776,6 +931,24 @@ def parse_digest(rest):
     if not session_ids or out is None:
         raise ValueError
     return session_ids, out
+
+
+def parse_stretch(rest):
+    """(session id, first, last) from stretch's arguments; ValueError when malformed."""
+    session_ids, lines = [], {}
+    while rest:
+        arg, rest = rest[0], rest[1:]
+        if arg in ("--from", "--to"):
+            if arg in lines or not rest or not re.fullmatch(r"[0-9]+", rest[0]) or int(rest[0]) < 1:
+                raise ValueError
+            lines[arg], rest = int(rest[0]), rest[1:]
+        elif SESSION_ID.fullmatch(arg):
+            session_ids.append(arg)
+        else:
+            raise ValueError
+    if len(session_ids) != 1 or len(lines) != 2 or lines["--from"] > lines["--to"]:
+        raise ValueError
+    return session_ids[0], lines["--from"], lines["--to"]
 
 
 def parse_find(rest):
@@ -811,6 +984,8 @@ def main(argv):
     try:
         if args[:1] == ["digest"]:
             session_ids, out = parse_digest(args[1:])
+        elif args[:1] == ["stretch"]:
+            session_id, first, last = parse_stretch(args[1:])
         elif args[:1] == ["find"]:
             skill, sessions, since = parse_find(args[1:])
         else:
@@ -820,6 +995,8 @@ def main(argv):
         return 2
     if args[0] == "digest":
         return digest(session_ids, out)
+    if args[0] == "stretch":
+        return stretch(session_id, first, last)
     return find(skill, sessions, since)
 
 

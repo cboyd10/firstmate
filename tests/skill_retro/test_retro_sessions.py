@@ -1441,6 +1441,335 @@ class DigestJunieTest(DigestBase, unittest.TestCase):
         self.assertEqual(self.sections("j-odd"), {**{name: ["None."] for name in SECTIONS}, "Ended": ["- [3] ok"]})
 
 
+NO_SINGLE_SESSION = 'retro_sessions: no single session "{}" under ~/.claude/projects or ~/.junie/sessions\n'
+
+
+class StretchBase(DigestBase):
+    """DigestBase with `stretch` run on the same fixture checkout and HOME."""
+
+    def stretch(self, session_id, first, last):
+        return run(self.script, "stretch", session_id, "--from", str(first), "--to", str(last), home=self.home)
+
+    def stretch_text(self, session_id, first, last):
+        result = self.stretch(session_id, first, last)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        return result.stdout
+
+    def entries(self, session_id, first, last):
+        """The stretch's output after its title line and blank line."""
+        title, blank, *rest = self.stretch_text(session_id, first, last).split("\n")
+        self.assertEqual(blank, "")
+        return "\n".join(rest)
+
+
+class StretchCommandLineTest(StretchBase, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.session("c-five", [user(f"line {n}") for n in range(1, 6)])
+
+    def test_help_names_the_stretch_command(self):
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag):
+                result = run(SCRIPT, flag)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertTrue(result.stdout.startswith("Usage:"), result.stdout[:200])
+                self.assertIn("retro_sessions stretch <session id> --from <first> --to <last>", result.stdout)
+
+    def test_prints_the_title_line_a_blank_line_and_the_lines_in_the_range(self):
+        self.assertEqual(self.stretch_text("c-five", 2, 4),
+                         "# c-five · lines 2-4 of 5\n\n[2] user: line 2\n[3] user: line 3\n[4] user: line 4\n")
+
+    def test_a_range_of_one_line_at_either_end(self):
+        self.assertEqual(self.stretch_text("c-five", 1, 1), "# c-five · lines 1-1 of 5\n\n[1] user: line 1\n")
+        self.assertEqual(self.stretch_text("c-five", 5, 5), "# c-five · lines 5-5 of 5\n\n[5] user: line 5\n")
+
+    def test_to_past_the_last_line_stops_at_the_last_line(self):
+        self.assertEqual(self.stretch_text("c-five", 4, 99),
+                         "# c-five · lines 4-5 of 5\n\n[4] user: line 4\n[5] user: line 5\n")
+
+    def test_a_range_with_no_entries_prints_only_the_title_and_the_blank_line(self):
+        self.session("c-quiet", [user("hi"), {"type": "attachment"}, {"type": "cost-state", "totalCostUSD": 1.0}])
+        self.assertEqual(self.stretch_text("c-quiet", 2, 3), "# c-quiet · lines 2-3 of 3\n\n")
+
+    def test_from_past_the_last_line_is_an_error(self):
+        result = self.stretch("c-five", 6, 9)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", "retro_sessions: c-five has 5 lines\n"))
+
+    def test_a_junie_session_with_no_transcript_has_0_lines(self):
+        self.junie("j-no-transcript", days_ago(1), checkpoints=[checkpoint(4, [], "a prompt")])
+        self.index({"sessionId": "j-no-folder", "createdAt": created_ms(days_ago(1))})
+        for session_id in ("j-no-transcript", "j-no-folder"):
+            with self.subTest(session_id):
+                result = self.stretch(session_id, 1, 1)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, "", f"retro_sessions: {session_id} has 0 lines\n"))
+
+    def test_an_id_matching_no_session_is_an_error(self):
+        self.junie("j-orphan", days_ago(2), transcript="# Session transcript\n", indexed=False)
+        for session_id in ("nope", "j-orphan"):
+            with self.subTest(session_id):
+                result = self.stretch(session_id, 1, 1)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, "", NO_SINGLE_SESSION.format(session_id)))
+
+    def test_an_id_matching_more_than_one_session_is_an_error(self):
+        self.session("c-twice", [user("hello")])
+        self.session("c-twice", [user("hello")], project="-other")
+        self.session("both", [user("hello")])
+        self.junie("both", days_ago(2), transcript="# Session transcript\n")
+        for session_id in ("c-twice", "both"):
+            with self.subTest(session_id):
+                result = self.stretch(session_id, 1, 1)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, "", NO_SINGLE_SESSION.format(session_id)))
+
+    def test_a_malformed_stretch_command_line_prints_the_usage_on_stderr_and_exits_2(self):
+        cases = {
+            "nothing at all": ["stretch"],
+            "no session id": ["stretch", "--from", "1", "--to", "2"],
+            "two session ids": ["stretch", "c-five", "c-six", "--from", "1", "--to", "2"],
+            "no --from": ["stretch", "c-five", "--to", "2"],
+            "no --to": ["stretch", "c-five", "--from", "1"],
+            "--from with no value": ["stretch", "c-five", "--to", "2", "--from"],
+            "--to with no value": ["stretch", "c-five", "--from", "1", "--to"],
+            "--from followed by an option": ["stretch", "c-five", "--from", "--to", "2"],
+            "--from 0": ["stretch", "c-five", "--from", "0", "--to", "2"],
+            "--from negative": ["stretch", "c-five", "--from", "-1", "--to", "2"],
+            "--to not a whole number": ["stretch", "c-five", "--from", "1", "--to", "2.5"],
+            "--to a word": ["stretch", "c-five", "--from", "1", "--to", "two"],
+            "--to empty": ["stretch", "c-five", "--from", "1", "--to", ""],
+            "--from greater than --to": ["stretch", "c-five", "--from", "3", "--to", "2"],
+            "a dot in the id": ["stretch", "c.five", "--from", "1", "--to", "2"],
+            "a slash in the id": ["stretch", "a/b", "--from", "1", "--to", "2"],
+            "a glob in the id": ["stretch", "c-*", "--from", "1", "--to", "2"],
+            "an empty id": ["stretch", "", "--from", "1", "--to", "2"],
+            "unknown option": ["stretch", "c-five", "--from", "1", "--to", "2", "--out", "x"],
+            "--from twice": ["stretch", "c-five", "--from", "1", "--from", "1", "--to", "2"],
+            "--to twice": ["stretch", "c-five", "--from", "1", "--to", "2", "--to", "2"],
+            "an extra argument": ["stretch", "c-five", "--from", "1", "--to", "2", "extra"],
+        }
+        for name, args in cases.items():
+            with self.subTest(name):
+                result = run(self.script, *args, home=self.home)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("Usage:"), result.stderr[:200])
+
+
+STRETCH_LONG = "\n".join([f"long line {n}" for n in range(1, 31)] + ["", "x" * 5000, "", "the end"])
+
+# Line n of the stretch fixture's main transcript is STRETCH_LINES[n - 1].
+STRETCH_LINES = [
+    assistant(call("Bash", {"command": "ls -la"}, "toolu_early")),                                  # 1
+    user("please <b>review</b>\n<system-reminder>a note</system-reminder>\n\n"),                    # 2
+    user([said("first part"), said("second part\n")]),                                              # 3
+    user([said("Base directory for this skill: /h/.agents/skills/demo-skill")], isMeta=True),      # 4
+    user("Summary of the earlier conversation.\n", isCompactSummary=True),                         # 5
+    user([result_of("toolu_early", "file a\nfile b\n", is_error=False)]),                           # 6
+    user([result_of("toolu_early", "Exit code 1\nboom", is_error=True)]),                           # 7
+    user([result_of("toolu_nowhere", [said("first"), {"type": "image", "source": {}}, said("last\n")],
+                    is_error=None)]),                                                               # 8
+    assistant(said("Let me look."), {"type": "thinking", "thinking": "hmm\nmaybe"},                 # 9
+              {"type": "thinking", "thinking": ""}, {"type": "thinking"},
+              call("Read", {"file_path": "/a/ü.md", "limit": 5}, "toolu_read"),
+              {"type": "redacted_thinking", "data": "x"}, {"type": "tool_use", "id": "toolu_bare"}),
+    user([said("look at this"), {"type": "image", "source": {}}]),                                  # 10
+    {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": "manual"}},    # 11
+    {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": "auto"}},      # 12
+    {"type": "system", "subtype": "compact_boundary"},                                              # 13
+    {"type": "attachment", "attachment": {"type": "file", "content": "attached text"}},             # 14
+    {"type": "api-request", "requestId": "req_1"},                                                  # 15
+    {"type": "api-request-blob", "body": {"messages": [{"role": "user", "content": "blob text"}]}},  # 16
+    {"type": "cost-state", "totalCostUSD": 1.5},                                                    # 17
+    {"type": "system", "subtype": "turn_duration", "content": "took 5s"},                           # 18
+    {"type": "file-history-snapshot", "snapshot": {}},                                              # 19
+    user([result_of("toolu_read", "late result", is_error=False)]),                                 # 20
+    "not json at all",                                                                              # 21
+    "[1, 2, 3]",                                                                                    # 22
+    {"type": "user", "message": "text"},                                                            # 23
+    {"type": "assistant", "message": {"content": "just a string"}},                                 # 24
+    {"type": "user", "message": {"content": [7, None, {"type": "text", "text": 3},                  # 25
+                                             {"type": "tool_result", "tool_use_id": 5, "content": 5}]}},
+    user(STRETCH_LONG),                                                                             # 26
+    assistant(call("Bash", {"command": "pwd"}, "toolu_later")),                                     # 27
+]
+
+
+class StretchClaudeCodeTest(StretchBase, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.session("c-stretch", STRETCH_LINES,
+                     subagents=[[user("typed in a subagent"), assistant(said("the subagent's words"))]])
+
+    def test_user_text_is_verbatim_with_tags_and_each_further_line_indented(self):
+        self.assertEqual(self.entries("c-stretch", 2, 3),
+                         "[2] user: please <b>review</b>\n"
+                         "  <system-reminder>a note</system-reminder>\n"
+                         "[3] user: first part\n"
+                         "[3] user: second part\n")
+
+    def test_meta_and_compact_summary_labels(self):
+        self.assertEqual(self.entries("c-stretch", 4, 5),
+                         "[4] meta: Base directory for this skill: /h/.agents/skills/demo-skill\n"
+                         "[5] compact summary: Summary of the earlier conversation.\n")
+
+    def test_results_and_errors_name_the_tool_of_their_call(self):
+        self.assertEqual(self.entries("c-stretch", 6, 7),
+                         "[6] result · Bash: file a\n  file b\n"
+                         "[7] error · Bash: Exit code 1\n  boom\n")
+
+    def test_a_result_with_no_call_names_unknown_and_other_blocks_in_it_name_their_type(self):
+        self.assertEqual(self.entries("c-stretch", 8, 8),
+                         "[8] result · unknown: first\n  (image block)\n  last\n")
+
+    def test_a_result_names_the_tool_of_a_call_before_from(self):
+        self.assertEqual(self.entries("c-stretch", 20, 20), "[20] result · Read: late result\n")
+
+    def test_assistant_text_thinking_calls_and_other_blocks(self):
+        self.assertEqual(self.entries("c-stretch", 9, 9),
+                         "[9] assistant: Let me look.\n"
+                         "[9] thinking: hmm\n  maybe\n"
+                         '[9] call · Read: {"file_path": "/a/ü.md", "limit": 5}\n'
+                         "[9] (redacted_thinking block)\n"
+                         "[9] call · unknown: null\n")
+        self.assertEqual(self.entries("c-stretch", 1, 1), '[1] call · Bash: {"command": "ls -la"}\n')
+
+    def test_another_block_in_a_user_message_names_its_type(self):
+        self.assertEqual(self.entries("c-stretch", 10, 10), "[10] user: look at this\n[10] (image block)\n")
+
+    def test_compactions_with_and_without_a_trigger(self):
+        self.assertEqual(self.entries("c-stretch", 11, 13),
+                         "[11] compacted (manual)\n[12] compacted (auto)\n[13] compacted\n")
+
+    def test_records_with_no_conversation_print_nothing(self):
+        self.assertEqual(self.stretch_text("c-stretch", 14, 19), "# c-stretch · lines 14-19 of 27\n\n")
+
+    def test_lines_that_are_not_json_and_odd_records_are_skipped(self):
+        self.assertEqual(self.entries("c-stretch", 21, 25), "[25] result · unknown: \n")
+        self.session("c-broken", ["{broken", "[" * 100000, '"text"', "", {"type": 5, "message": []},
+                                  {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": 3,
+                                                                                 "input": {"a": [1]}}, "y"]}},
+                                  {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": 5}},
+                                  user("still read")])
+        self.assertEqual(self.stretch_text("c-broken", 1, 8),
+                         "# c-broken · lines 1-8 of 8\n\n"
+                         '[6] call · unknown: {"a": [1]}\n'
+                         "[7] compacted\n"
+                         "[8] user: still read\n")
+
+    def test_a_long_text_is_printed_whole(self):
+        expected = "[26] user: long line 1\n" + "".join(f"  long line {n}\n" for n in range(2, 31)) + \
+                   "  \n  " + "x" * 5000 + "\n  \n  the end\n"
+        self.assertEqual(self.entries("c-stretch", 26, 26), expected)
+
+    def test_nothing_comes_from_a_subagent_transcript(self):
+        whole = self.stretch_text("c-stretch", 1, 99)
+        self.assertTrue(whole.startswith("# c-stretch · lines 1-27 of 27\n\n"), whole[:100])
+        self.assertNotIn("subagent", whole)
+
+    def test_odd_lines_count_once_each_with_the_digests_numbers(self):
+        folder = self.home / ".claude" / "projects" / "-work-app"
+        records = [json.dumps(user("before\u2028after"), ensure_ascii=False).encode() + b"\n",
+                   json.dumps(user("a crlf line")).encode() + b"\r\n",
+                   b'{"type": "user", "message": {"content": "bad \xff byte"}}\n',
+                   json.dumps(user("last")).encode() + b"\n"]
+        (folder / "c-odd.jsonl").write_bytes(b"".join(records))
+        self.assertEqual(self.stretch_text("c-odd", 1, 4),
+                         "# c-odd · lines 1-4 of 4\n\n"
+                         "[1] user: before\u2028after\n"
+                         "[2] user: a crlf line\n"
+                         "[3] user: bad \ufffd byte\n"
+                         "[4] user: last\n")
+        self.assertEqual(self.sections("c-odd")["User turns"],
+                         ["- [1] before\u2028after", "- [2] a crlf line", "- [3] bad \ufffd byte", "- [4] last"])
+
+
+class StretchJunieTest(StretchBase, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.junie("j-stretch", days_ago(1), transcript="\n".join(JUNIE_LINES) + "\n",
+                   checkpoints=[checkpoint(50, [], "never read: a checkpoint prompt")],
+                   subagents=["## User\n\nsub prompt\n\n## Task result\n\nsubagent result\n"])
+
+    def test_each_line_is_printed_verbatim_and_an_empty_line_alone(self):
+        self.assertEqual(self.stretch_text("j-stretch", 1, 6),
+                         "# j-stretch · lines 1-6 of 65\n\n"
+                         "[1] # Session transcript\n[2]\n[3] ## User\n[4]\n[5] Please plan the retro.\n"
+                         "[6] Second line.\n")
+
+    def test_lines_inside_three_and_four_backtick_fences_print_the_same_way(self):
+        self.assertEqual(self.entries("j-stretch", 22, 34),
+                         "[22] ```text\n[23] ## User\n[24] ### Read skill fake\n[25] ```\n[26]\n"
+                         "[27] ### Edited src/a.py\n[28]\n[29] ````diff\n[30] ```\n[31] ## Error\n"
+                         "[32] ### Failed to run fake\n[33] ```\n[34] ````\n")
+
+    def test_to_past_the_last_line_stops_at_the_last_line(self):
+        self.assertEqual(self.stretch_text("j-stretch", 64, 1000),
+                         "# j-stretch · lines 64-65 of 65\n\n[64]\n[65] Final thought.\n")
+
+    def test_from_past_the_last_line_is_an_error(self):
+        result = self.stretch("j-stretch", 66, 70)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, "", "retro_sessions: j-stretch has 65 lines\n"))
+
+    def test_nothing_comes_from_a_subagent_transcript_or_a_checkpoint(self):
+        whole = self.stretch_text("j-stretch", 1, 65)
+        for left_out in ("sub prompt", "subagent result", "never read"):
+            self.assertNotIn(left_out, whole)
+
+    def test_odd_lines_count_once_each_with_the_digests_numbers(self):
+        self.junie("j-odd", days_ago(1))
+        (self.sessions / "j-odd" / "transcript.md").write_bytes(
+            b"# Session transcript\r\nbefore\xe2\x80\xa8after\nbad \xff byte\n## User\r\n\r\ntyped\r\n")
+        self.assertEqual(self.stretch_text("j-odd", 1, 6),
+                         "# j-odd · lines 1-6 of 6\n\n"
+                         "[1] # Session transcript\n[2] before\u2028after\n[3] bad \ufffd byte\n[4] ## User\n[5]\n"
+                         "[6] typed\n")
+        self.assertEqual(self.sections("j-odd")["User turns"], ["- [4] typed"])
+
+
+def first_word(digest_entry):
+    """The first word a digest entry took from its source line: the entry's text without its
+    `[<n>]`, without a `Skill: `, `Read: `, `error · <tool>: `, or `denied · <tool>: ` lead and
+    without a closing `…` cut mark; None when nothing is left."""
+    entry = digest_entry.split("\n")[0].split("] ", 1)[-1]
+    for lead in ("Skill: ", "Read: "):
+        entry = entry.removeprefix(lead)
+    if entry.startswith(("error · ", "denied · ")):
+        entry = entry.split(": ", 1)[-1]
+    words = entry.removesuffix("…").split()
+    return words[0] if words else None
+
+
+class StretchAgreementTest(StretchBase, unittest.TestCase):
+    def digest_entries(self, session_id):
+        """(turn index, entry) for every entry in the session's digest."""
+        return [(int(entry[3:entry.index("]")]), entry) for section in self.sections(session_id).values()
+                for entry in section if entry.startswith("- [")]
+
+    def test_a_claude_code_digest_entrys_turn_index_prints_its_source_record(self):
+        self.session("c-digest", CLAUDE_CODE_LINES)
+        entries = self.digest_entries("c-digest")
+        self.assertGreater(len(entries), 15)
+        for number, entry in entries:
+            with self.subTest(entry):
+                printed = self.entries("c-digest", number, number)
+                self.assertTrue(printed.startswith(f"[{number}] "), printed)
+                self.assertTrue(all(line.startswith((f"[{number}] ", "  ")) for line in printed.splitlines()))
+                word = first_word(entry)
+                if word is not None:
+                    self.assertIn(word, printed)
+
+    def test_a_junie_digest_entrys_turn_index_prints_its_source_line(self):
+        self.junie("j-digest", days_ago(1), transcript="\n".join(JUNIE_LINES) + "\n")
+        entries = self.digest_entries("j-digest")
+        self.assertGreater(len(entries), 8)
+        for number, entry in entries:
+            with self.subTest(entry):
+                self.assertEqual(self.entries("j-digest", number, number), f"[{number}] {JUNIE_LINES[number - 1]}\n")
+
+
 class JunieStaleTest(JunieBase, unittest.TestCase):
     change = StaleTest.change
 
