@@ -92,10 +92,11 @@ inside the work repo. Never read their inputs or a target cache yourself.
 **Effort map.** `"$L/effort_map" <effort folder> <command>` does the
 effort's bookkeeping and checks, so you never hand-edit a ticket row's
 state, id, Size, or Rests on, or the Ready to release list:
-- `check [--set-aside <n,...>] [--writing <n>]`: map consistency, then the
-  next rule and its target (Checkpoint), the files that rule reads, and
-  any bend on it. `--writing` names the ticket a writer is running on
-  (WRITE.md, Writers rule 1).
+- `check [--set-aside <n,...>] [--writing <n>] [--questions-only]`: map
+  consistency, then the next rule and its target (Checkpoint), the files
+  that rule reads, and any bend on it. `--writing` names the ticket a
+  writer is running on (WRITE.md, Writers rule 1). `--questions-only`
+  marks a questions-only session (below).
 - `gather <n>`: what WRITE.md step 1 needs for ticket #n.
 - `lint <n>`: the connector's `lint` checks on ticket #n's file.
 - `draft <n> --size <s> [--rests-on <D...>]`, `ready <n>`, `release <n> <id>`:
@@ -121,6 +122,18 @@ with them, ask the planner.
 (`CONTRACT.md`). `effort_map check` prints a `Bend:` line for each bend on
 the next rule: skip a waived default, do a replaced one as its file says,
 and run a hook at its point.
+
+**Questions-only sessions.** When the planner says this session can't
+write, review, or release (for example, they're on a phone), it's a
+questions-only session: pass `--questions-only` to every `check` for the
+rest of it, and record `Questions only: yes` in SESSION.md. `check` then
+never prints RELEASE, SIGN OFF, or WRITE: it prints a `Skipped:` line
+naming the rule it passed over, then the next rule the session can take,
+and GRILL's pick puts first the question that would make a candidate
+writable. At session start, when SESSION.md still says
+`Questions only: yes`, ask "Last session was questions only. Is this one
+too?" before the loop runs. When the planner can write, review, and
+release again, or pauses, name the clean stop (Checkpoint, Stop points).
 
 ## The loop
 
@@ -323,8 +336,10 @@ when the planner says so.
 
 1. **Pick** the question:
    1. only open questions ANSWERED BY the planner are eligible;
-   2. the one blocking the most candidates;
-   3. ties go to the oldest (lowest Q number).
+   2. in a questions-only session, the one whose answer would make the
+      most candidates writable (WRITE's condition) that aren't writable now;
+   3. the one blocking the most candidates;
+   4. ties go to the oldest (lowest Q number).
 2. **Ask** it per grilling: one question, with your recommended answer and a
    one- or two-sentence reason, worded so "yes" accepts it. Fact lookups
    never block; questions that don't depend on a running lookup go ahead.
@@ -425,10 +440,10 @@ After every action, in order:
    you edit it by hand). Then rewrite SESSION.md whole from its template
    (MAP-FORMAT.md). Never append to it.
 2. **Check.** Run `effort_map <effort folder> check`, passing `--set-aside`
-   with the drafts set aside this session, and `--writing <n>`
-   while a writer runs on #n. Fix every problem it prints and run it again
-   until it prints `Map OK`. An R line pointing nowhere is a breakdown
-   trigger.
+   with the drafts set aside this session, `--questions-only` in a
+   questions-only session, and `--writing <n>` while a writer runs on #n.
+   Fix every problem it prints and run it again until it prints `Map OK`.
+   An R line pointing nowhere is a breakdown trigger.
 3. **Breakdown triggers.** Re-apply the connector's `breakdown` rules only
    if the action added or
    removed a behavior, state, change, or symptom; found a ticket over the
@@ -447,6 +462,8 @@ is safe, but only the planner can clear or compact. Name the command in one
 line, then carry on:
 - After every release, and after a draft the planner isn't reviewing right
   away: "Clean stop: `/clear`, then `/{connector} {effort}` to continue."
+- When the planner leaves a questions-only session or pauses: "Clean
+  stop: `/clear`, then `/{connector} {effort}` to continue."
 - When the loop is about to leave SIGN OFF or WRITE for a discussion (a
   feedback round that raises a new question, a rule change, research, or a
   move into GRILL, CLARIFY, or RECONCILE): "Good time to `/compact` first."

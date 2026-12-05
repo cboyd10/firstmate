@@ -273,6 +273,70 @@ class NextRule(EffortMapTest):
         self.assertEqual(self.next(), "Next: DIAGNOSING (run /debug-jira-issue 009)")
         self.assertEqual(self.next("--writing", "2"), "Next: DIAGNOSING (run /debug-jira-issue 009)")
 
+    def next_two(self, *extra):
+        """The line before `Next:` and the `Next:` line."""
+        lines = self.run_map("check", *extra)[1].splitlines()
+        at = next(i for i, l in enumerate(lines) if l.startswith("Next: "))
+        return lines[at - 1], lines[at]
+
+    def test_questions_only_skips_release_sign_off_and_write(self):
+        # The fixture map: #2 and #5 writable, Q1 the planner's.
+        self.assertEqual(self.next_two("--questions-only"),
+                         ("Skipped: WRITE #2 (questions only)", "Next: GRILL Q1"))
+        _, out = self.run_map("check", "--questions-only")
+        reads = [l for l in out.splitlines() if l.startswith("Read: ")]
+        self.assertEqual(reads[0], "Read: ~/.agents/skills/planning-loop/LOOP.md (5 · GRILL)")
+        self.assertNotIn("WRITE.md", out)
+        drafts = [self.write_issue(2, "show-holds"), self.write_issue(5, "fix-date")]
+        self.set_row(2, "DRAFT")
+        self.set_row(5, "DRAFT")
+        self.assertEqual(self.next_two("--questions-only"),
+                         ("Skipped: SIGN OFF #2 (questions only)", "Next: GRILL Q1"))
+        self.set_row(5, "READY")
+        self.assertEqual(self.next_two("--questions-only"),
+                         ("Skipped: RELEASE #5 (questions only)", "Next: GRILL Q1"))
+        for path in drafts:
+            path.unlink()
+        self.set_row(2, "RELEASED")
+        self.set_row(5, "RELEASED")
+        _, out = self.run_map("check", "--questions-only")
+        self.assertIn("Next: GRILL Q1", out.splitlines())
+        self.assertNotIn("Skipped:", out)
+        # A DIAGNOSING map prints the same line with the flag as without it.
+        (self.dir / "MAP.md").write_text(self.map_text().replace(
+            "**Status:** OPEN · ", "**Status:** DIAGNOSING · **Diagnosed by:** debug-jira-issue · "))
+        _, out = self.run_map("check", "--questions-only")
+        self.assertIn("Next: DIAGNOSING (run /debug-jira-issue 009)", out.splitlines())
+        self.assertEqual(self.next(), "Next: DIAGNOSING (run /debug-jira-issue 009)")
+        self.assertNotIn("Skipped:", out)
+
+    def test_questions_only_grill_puts_unlocking_question_first(self):
+        text = self.map_text().replace(
+            "| Q1 | Can a hold be released twice? | planner | #3 | | |\n",
+            "| Q1 | Can a hold be released twice? | planner | #3 | | |\n"
+            "| Q2 | Is the date format per user? | planner | #5 | | |\n")
+        text = text.replace("| 5 | Fix the date format | fix | CANDIDATE | | — | — | — | |",
+                            "| 5 | Fix the date format | fix | CANDIDATE | | — | Q2 | — | |")
+        (self.dir / "MAP.md").write_text(text)
+        # Answering Q2 makes #5 writable; answering Q1 leaves #3 blocked by #2.
+        self.assertEqual(self.next("--questions-only"), "Next: GRILL Q2")
+        self.assertEqual(self.next(), "Next: WRITE #2")
+        (self.dir / "MAP.md").write_text(text.replace("| planner | #5 | | |", "| planner | #5 | | D1 |"))
+        self.assertEqual(self.next("--questions-only"), "Next: GRILL Q1")
+
+    def test_questions_only_takes_set_aside_in_either_order(self):
+        self.write_issue(2, "show-holds")
+        self.write_issue(5, "fix-date")
+        self.set_row(2, "DRAFT")
+        self.set_row(5, "DRAFT")
+        for flags in (("--questions-only", "--set-aside", "2"), ("--set-aside", "#2", "--questions-only"),
+                      ("--deferred", "2", "--questions-only")):
+            self.assertEqual(self.next_two(*flags),
+                             ("Skipped: SIGN OFF #5 (questions only)", "Next: GRILL Q1"), flags)
+        self.assertEqual(self.run_map("check", "--questions-only", "yes")[0], 2)
+        self.assertEqual(self.run_map("check", "--questions-only", "--questions-only")[0], 2)
+        self.assertEqual(self.run_map("check", "--set-aside", "--questions-only")[0], 2)
+
     def test_grill_clarify_gap_waiting_planned(self):
         self.set_row(2, "RELEASED")
         self.set_row(5, "RELEASED")
