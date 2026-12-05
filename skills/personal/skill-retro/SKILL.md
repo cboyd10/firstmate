@@ -205,6 +205,9 @@ that has no findings:
 
 ## HAND OFF
 
+When `findings.md` has no `- Verdict: kept` line, do VERDICTS step 4
+(the no-finding close) instead, and stop.
+
 Do the work planning's CHART would do, by hand, in `MAP-FORMAT.md`'s
 formats. `{n}` counts the kept findings from 1 in `findings.md`'s order
 (Ranked, then Possibly fixed), never a finding's F number, so `R{n}`,
