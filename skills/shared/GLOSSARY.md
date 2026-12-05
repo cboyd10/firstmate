@@ -138,6 +138,11 @@ whom and which candidates each blocks, note a stale answerer list,
 and stop. In a pickup, the stage a run enters when a question needs the
 user; the same command resumes it.
 
+**QUESTIONS-ONLY SESSION**:
+A planning session where the planner answers questions but doesn't write,
+review, or release tickets; the loop offers only the rules that need no
+ticket work.
+
 **REVISION**:
 A whole rewrite of a **RELEASED** **TICKET**'s description, written as if
 planned that way from the start and released by replacing the description
