@@ -152,7 +152,11 @@ and run a hook at its point.
 **Questions-only sessions.** When the planner says this session can't
 write, review, or release (for example, they're on a phone), it's a
 questions-only session: pass `--questions-only` to every `check` for the
-rest of it, and record `Questions only: yes` in SESSION.md. `check` then
+rest of it, and record `Questions only: yes` in SESSION.md.
+`effort_map <effort folder> start` runs `check` without it, so in a
+questions-only session run `effort_map <effort folder> check --questions-only`
+right after `start` and take its `Next:` line in place of the one under
+`## Check`. `check` then
 never prints RELEASE, SIGN OFF, or WRITE: it prints a `Skipped:` line
 naming the rule it passed over, then the next rule the session can take,
 and GRILL's pick puts first the question that would make a candidate
