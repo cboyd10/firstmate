@@ -143,6 +143,11 @@ A planning session where the planner answers questions but doesn't write,
 review, or release tickets; the loop offers only the rules that need no
 ticket work.
 
+**BATCH SESSION**:
+A planning session where the planner picks a set of independent candidates
+and their writers run at the same time, 3 by default and at most 5; drafts
+wait for SIGN OFF until the batch's writers have reported.
+
 **REVISION**:
 A whole rewrite of a **RELEASED** **TICKET**'s description, written as if
 planned that way from the start and released by replacing the description
