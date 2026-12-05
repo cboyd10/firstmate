@@ -5,6 +5,7 @@ MAP.md, so the session never hand-edits a ticket row's state, id, Size, or
 Rests on, or the Ready to release list.
 
 Usage:
+  effort_map <effort folder> start
   effort_map <effort folder> check [--set-aside n,...] [--writing n] [--questions-only]
   effort_map <effort folder> gather <n>
   effort_map <effort folder> lint <n>
@@ -24,6 +25,15 @@ found by name under the skills root, gives the id pattern, the tickets
 heading, the kinds WRITE picks first, the lint command, the files each rule
 reads, and its bends.
 
+start    session start's checks in one call, each part under its own
+         heading: `## Intake` (the connector's `intake` command, when the
+         map has a container id or any ticket id), `## Drift` (what drift
+         prints), `## Code check` (the connector's `source_drift`
+         command), `## Hooks` (a `Bend:` line per `session-start` hook,
+         only when there is one), and `## Check` (what check prints, on
+         the map as drift left it). A part that can't run says why on a
+         `Skipped:` line; a command that fails is followed by
+         `Exited N.` and the rest still run. The exit code is check's.
 check    map consistency (the Connector line, R targets, Q Blocks, Ready to
          release, file presence, no Review in READY files, duplicate IDs,
          Key cells against the id pattern, Rests on and Interim decisions,
@@ -1304,14 +1314,78 @@ def dispatch_lines(m, next_text):
     if parts:
         out.append("Read: " + "; ".join(parts))
     owned = {b for r in rules for b in RULES[r][3]}
-    for bend in c.bends:
-        where = bend.get("point") or bend.get("target")
-        if where not in owned:
-            continue
-        action = bend.get("do") or bend.get("run") or ""
-        out.append(f"Bend: {bend['kind']} {where}" + (f": {action}" if action else "")
-                   + f" ({bend.get('reason', '')})")
+    out += [bend_line(bend) for bend in c.bends if bend_where(bend) in owned]
     return out
+
+
+def bend_where(bend):
+    """The hook point or default a bend is on."""
+    return bend.get("point") or bend.get("target")
+
+
+def bend_line(bend):
+    """`Bend: {kind} {where}: {action} ({reason})`, as check and start print a bend."""
+    action = bend.get("do") or bend.get("run") or ""
+    return (f"Bend: {bend['kind']} {bend_where(bend)}" + (f": {action}" if action else "")
+            + f" ({bend.get('reason', '')})")
+
+
+# ---------------------------------------------------------------- session start
+
+NO_CONNECTOR_SKIP = "Skipped: the map has no usable connector."
+
+
+def has_target_id(m, c):
+    """True when the map has a container id (the header field the connector's container label
+    names, set to something other than none) or any ticket id (a Key cell, a reserved id included)."""
+    label = c.slots["container"].get("value", {}).get("label", "") if c.filled("container") else ""
+    if label and m.header_field(label) not in NONE_CELLS:
+        return True
+    return any(r.get("Key").strip() not in NONE_CELLS for r in m.rows)
+
+
+def command_part(m, c, slot):
+    """A connector command's lines for start: its standard output, then its standard error,
+    then `Exited N.` when it exits non-zero."""
+    code, out, err = c.run(slot, effort=str(m.dir))
+    lines = out.rstrip("\n").splitlines() + err.rstrip("\n").splitlines()
+    return lines + ([f"Exited {code}."] if code != 0 else [])
+
+
+def cmd_start(m):
+    """Session start's checks in one call: Intake, Drift, Code check, Hooks, then Check on
+    the map as drift left it. The exit code is check's."""
+    parts = []
+    c = m.connector
+    if m.status != "DIAGNOSING":
+        if not c:
+            parts += [("Intake", [NO_CONNECTOR_SKIP]), ("Drift", [NO_CONNECTOR_SKIP]),
+                      ("Code check", [NO_CONNECTOR_SKIP])]
+        else:
+            if not c.filled("intake"):
+                intake = ["Skipped: the connector waives intake."]
+            elif not has_target_id(m, c):
+                intake = ["Skipped: the map has no container id or ticket id yet."]
+            else:
+                intake = command_part(m, c, "intake")
+            try:
+                drift = cmd_drift(m)
+            except Refused as refusal:
+                drift = [f"Refused: {refusal}"]
+            if c.filled("source_drift"):
+                code_check = command_part(m, c, "source_drift")
+            else:
+                code_check = ["Skipped: the connector waives source_drift."]
+            parts += [("Intake", intake), ("Drift", drift), ("Code check", code_check)]
+            hooks = [bend_line(b) for b in c.bends if b.get("kind") == "hook" and b.get("point") == "session-start"]
+            if hooks:
+                parts.append(("Hooks", hooks))
+    check, code = cmd_check(Map(m.dir), set())  # read again: drift may have written fingerprints
+    parts.append(("Check", check))
+    out = []
+    for heading, lines in parts:
+        out += ([""] if out else []) + [f"## {heading}"] + lines
+    return out, code
 
 
 # ---------------------------------------------------------------- CLI
@@ -1361,6 +1435,8 @@ def main(argv):
                 else:
                     raise ValueError
             out, code = cmd_check(m, set_aside or set(), writing, questions_only)
+        elif command == "start" and not rest:
+            out, code = cmd_start(m)
         elif command == "gather" and len(rest) == 1:
             out, code = cmd_gather(m, int(rest[0].lstrip("#"))), 0
         elif command == "lint" and len(rest) == 1:
