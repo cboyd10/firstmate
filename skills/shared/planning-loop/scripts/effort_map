@@ -5,7 +5,7 @@ MAP.md, so the session never hand-edits a ticket row's state, id, Size, or
 Rests on, or the Ready to release list.
 
 Usage:
-  effort_map <effort folder> check [--set-aside n,...] [--writing n]
+  effort_map <effort folder> check [--set-aside n,...] [--writing n] [--questions-only]
   effort_map <effort folder> gather <n>
   effort_map <effort folder> lint <n>
   effort_map <effort folder> draft <n> --size <s> [--rests-on [<D...>]]
@@ -35,6 +35,10 @@ check    map consistency (the Connector line, R targets, Q Blocks, Ready to
          With --writing n (a writer is running on #n), Next is only SIGN
          OFF on a draft other than #n or GRILL, by the same pick orders,
          else `Next: WRITING #n (wait for its report)` with no Read lines.
+         With --questions-only, Next skips RELEASE, SIGN OFF, and WRITE;
+         a `Skipped: {rule} (questions only)` line before it names the
+         rule passed over, and GRILL picks first the question whose answer
+         makes the most candidates writable.
 gather   what WRITE.md step 1 needs for ticket #n: the row and its feature, the
          R lines naming it, each Rests on decision in full, each blocker, and
          each Waits on question with its interim decision in full.
@@ -1145,31 +1149,33 @@ def fmt_nums(nums):
     return ", ".join(f"#{n}" for n in sorted(nums)) or "none"
 
 
-def next_rule(m, set_aside, writing=None):
+def next_rule(m, set_aside, writing=None, questions_only=False):
     """LOOP.md's loop table. With `writing` (a writer is running on that ticket, WRITE.md
-    Writers rule 1), only SIGN OFF on another draft or GRILL, else the wait line."""
+    Writers rule 1), only SIGN OFF on another draft or GRILL, else the wait line. With
+    `questions_only` (LOOP.md's questions-only session), never RELEASE, SIGN OFF, or WRITE,
+    and GRILL picks first the question whose answer makes the most candidates writable."""
     if m.status == "DIAGNOSING":
         debug = m.header_field("Diagnosed by")
         return f"DIAGNOSING (run /{debug} {m.dir.name[:3]})" if debug else "DIAGNOSING (no Diagnosed by line)"
     rows, by_num, open_qs = m.rows, m.by_num, m.open_qs
     by_key = m.by_key
     ready = [r for r in rows if r.state == "READY"]
-    if ready and writing is None:
+    if ready and writing is None and not questions_only:
         return "RELEASE " + ", ".join(f"#{r.num}" for r in m.release_order(ready))
     drafts = sorted((r for r in rows if r.state == "DRAFT" and r.num not in set_aside
                      and r.num != writing), key=lambda r: r.num)
-    if drafts:
+    if drafts and not questions_only:
         return f"SIGN OFF #{drafts[0].num}"
 
     candidates = [r for r in rows if r.state == "CANDIDATE"]
 
-    def writable(r):
-        waits_ok = all(q not in open_qs or open_qs[q].interim() for q in r.waits_on())
+    def writable(r, answered=None):
+        waits_ok = all(q == answered or q not in open_qs or open_qs[q].interim() for q in r.waits_on())
         blockers_ok = all(b in by_num and by_num[b].state == "RELEASED" for b in r.blockers(by_key))
         return waits_ok and blockers_ok
 
     eligible = [r for r in candidates if writable(r)]
-    if eligible and writing is None:
+    if eligible and writing is None and not questions_only:
         def blocking(r):
             return sum(1 for c in candidates if r.num in c.blockers(by_key))
         first = m.connector.write_first if m.connector else ()
@@ -1179,7 +1185,14 @@ def next_rule(m, set_aside, writing=None):
     planner_qs = [q for q in m.questions if q.answered_by == "planner"]
     if planner_qs:
         candidate_nums = {c.num for c in candidates}
-        pick = min(planner_qs, key=lambda q: (-len(set(q.blocks()) & candidate_nums), q.num))
+
+        def unlocks(q):
+            """Candidates waiting on q, not writable now, that would be once q is closed."""
+            if not questions_only:
+                return 0
+            return sum(1 for c in candidates
+                       if q.num in c.waits_on() and not writable(c) and writable(c, answered=q.num))
+        pick = min(planner_qs, key=lambda q: (-unlocks(q), -len(set(q.blocks()) & candidate_nums), q.num))
         return f"GRILL Q{pick.num}"
     if writing is not None:
         return f"WRITING #{writing} (wait for its report)"
@@ -1205,10 +1218,17 @@ def next_rule(m, set_aside, writing=None):
     return "none"
 
 
-def cmd_check(m, set_aside, writing=None):
+SKIPPED_IN_QUESTIONS_ONLY = ("RELEASE", "SIGN OFF", "WRITE")
+
+
+def cmd_check(m, set_aside, writing=None, questions_only=False):
     problems = check_problems(m)
     out = problems or ["Map OK"]
-    rule = next_rule(m, set_aside, writing)
+    rule = next_rule(m, set_aside, writing, questions_only)
+    if questions_only:
+        unflagged = next_rule(m, set_aside, writing)
+        if rules_of(unflagged) and rules_of(unflagged)[0] in SKIPPED_IN_QUESTIONS_ONLY:
+            out.append(f"Skipped: {unflagged} (questions only)")
     out.append(f"Next: {rule}")
     out += dispatch_lines(m, rule)
     return out, 1 if problems else 0
@@ -1323,11 +1343,16 @@ def main(argv):
             return 0
         m = Map(folder)
         if command == "check":
-            set_aside, writing = None, None
-            pairs = list(zip(rest[::2], rest[1::2]))
-            if len(rest) % 2:
-                raise ValueError
-            for flag, value in pairs:
+            set_aside, writing, questions_only = None, None, False
+            flags = list(rest)
+            while flags:
+                flag = flags.pop(0)
+                if flag == "--questions-only" and not questions_only:
+                    questions_only = True  # a bare flag: what follows it is the next flag
+                    continue
+                if not flags:
+                    raise ValueError
+                value = flags.pop(0)
                 # --deferred: the old name, kept so an older SESSION.md's command still runs.
                 if flag in ("--set-aside", "--deferred") and set_aside is None:
                     set_aside = {int(n) for n in re.findall(r"\d+", value)}
@@ -1335,7 +1360,7 @@ def main(argv):
                     writing = int(value.lstrip("#"))
                 else:
                     raise ValueError
-            out, code = cmd_check(m, set_aside or set(), writing)
+            out, code = cmd_check(m, set_aside or set(), writing, questions_only)
         elif command == "gather" and len(rest) == 1:
             out, code = cmd_gather(m, int(rest[0].lstrip("#"))), 0
         elif command == "lint" and len(rest) == 1:

@@ -224,6 +224,7 @@ last: {date} · next rule: {rule name}
 
 ## This session
 - Drafts set aside: #n, #n
+- Questions only: yes | no
 - Take-back offered: yes | no
 - Intake applied: {one line each}
 - Writer discards: {#n: reason (a-c), one line each}
