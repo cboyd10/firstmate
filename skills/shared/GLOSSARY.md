@@ -173,8 +173,10 @@ The **PLANNING LOOP** step between the writer's checks and DRAFT: a fresh
 agent at the **PICKUP FLOOR**, reading only the **TICKET** and the repo,
 reports each question it would ask, each assumption a developer could
 plausibly make the other way, and the plan it would follow. It runs once
-per writing; its failures go to one writer fix, which the planner checks
-at SIGN OFF. A **CONNECTOR** fills it or waives it.
+per writing, and again after a SIGN OFF feedback round that changes a
+binding section or a section the **CONNECTOR**'s cold_read matches; its
+failures go to one writer fix, which the planner checks at SIGN OFF. A
+**CONNECTOR** fills it or waives it.
 _Avoid_: dry run, review
 
 **PICKUP FLOOR**:
