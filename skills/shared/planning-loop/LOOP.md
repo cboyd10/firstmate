@@ -12,6 +12,17 @@ SKILL.md names the file and heading, or the command, for each, and
 waives a slot, skip what uses it. A bare file name here (`WRITE.md`,
 `MAP-FORMAT.md`) means planning-loop's own file.
 
+**Reading this file.** At session start, read it from the top through
+the loop table (up to `### 0 · RECONCILE`), then `## Checkpoint` and
+`## Conduct`. Read each other section only when it's needed: a loop
+rule's section (`### 0` to `### 10`) when a `Read:` line from
+`effort_map` names it, and `### 0 · RECONCILE` whenever intake holds an
+item not yet applied; `## Defer and adopt` when the planner defers or
+adopts, or session start's argument calls for it; `## Corrections` when
+the planner corrects you or states a rule. Never read the whole file at
+once, and don't read a section again in the same session unless the
+session was compacted since.
+
 ## The principle
 
 Planning exists to put high-quality tickets into the connector's target:
@@ -60,29 +71,40 @@ Run once per session, in order:
    session, before the first question. In this flow, domain-modeling records ADR candidates in the
    effort's DECISIONS.md (format in MAP-FORMAT.md), never as ADR files.
 3. **Read**, from the shared-doc root:
-   - for the effort (skip for CHART): run `effort_map <effort folder> check`,
-     read SESSION.md and ORIENTATION.md, and read only MAP.md's header (the
-     lines above `## Ready to release`, or `## Ready to paste` on an older
-     map). Read any other map section when the
-     step that needs it starts (`grep -n '^## '` for its lines), never the
-     whole map;
+   - for the effort (skip for CHART): read SESSION.md and ORIENTATION.md,
+     and only MAP.md's header (the lines above `## Ready to release`, or
+     `## Ready to paste` on an older map). Read any other map section
+     when the step that needs it starts (`grep -n '^## '` for its
+     lines), never the whole map;
    - `.claude/context/GLOSSARY.md`, moving it from CONTEXT.md first if
      needed (domain-modeling's "Moving from CONTEXT.md");
    - `.claude/context/RELATED-REPOS.md` and `.claude/context/PLANNING-RULES.md`
      if they exist, and the map's `## Planning rules`.
 4. **Intake** (skip for CHART):
    - Ask "Anything new since {the map's Updated date}?"
-   - If the map has a container id or any ticket id, run the connector's
-     `intake` command and keep its output for this session. When the
+   - Run `effort_map <effort folder> start`, once, and keep its output
+     for this session. It runs, each under its own heading, the
+     connector's `intake` command (when the map has a container id or
+     any ticket id), `drift`, the connector's `source_drift` check, and
+     `check`, and prints a `Bend:` line for each `session-start` hook.
+   - Every finding under Intake is an intake item; when it says the
      target can't be reached, do what the connector's `intake` says.
-   - When the connector fills `fingerprint` and a ticket is RELEASED, run
-     `effort_map <effort folder> drift`, after the intake. Every ticket it
-     says changed is a target-edit item. Name the tickets it started or
-     couldn't check in one line.
-   - Run the connector's `source_drift` check. Every row under "Cited
-     files that changed" is a code-changed item.
-   - Then run any `session-start` hook.
-5. Run the loop from the top.
+     Every ticket Drift says changed is a target-edit item; name the
+     tickets it started or couldn't check in one line. Every row under
+     "Cited files that changed" is a code-changed item.
+   - Then run each `session-start` hook its `Bend:` lines name.
+5. Run the loop from the top: `start`'s `Next:` line is the first
+   checkpoint's `check` (Checkpoint step 4), and its `Read:` lines name
+   what that rule reads.
+
+**Every step is kept.** Each step above runs once in every session, in
+order, whatever its mode (a questions-only session included), even when
+an earlier session that day ran it or found nothing. A step is skipped
+only where its own text says so: CHART skips the effort reads and
+intake, a `defer` argument stops after Defer, and `start` skips what the
+map or the connector makes moot and says so under that part's heading.
+Nothing else is skipped, shortened, or reordered, and a session never
+decides on its own that a step isn't needed.
 
 **Scripts.** The loop's scripts live in planning-loop's `scripts/` folder:
 `L=~/.agents/skills/planning-loop/scripts`. The connector's SKILL.md sets
@@ -92,6 +114,10 @@ inside the work repo. Never read their inputs or a target cache yourself.
 **Effort map.** `"$L/effort_map" <effort folder> <command>` does the
 effort's bookkeeping and checks, so you never hand-edit a ticket row's
 state, id, Size, or Rests on, or the Ready to release list:
+- `start`: session start's checks in one call (Session start step 4):
+  the connector's `intake`, `drift`, the `source_drift` check, and
+  `check`, each under its own heading, with a `Bend:` line for each
+  `session-start` hook.
 - `check [--set-aside <n,...>] [--writing <n>] [--questions-only]`: map
   consistency, then the next rule and its target (Checkpoint), the files
   that rule reads, and any bend on it. `--writing` names the ticket a

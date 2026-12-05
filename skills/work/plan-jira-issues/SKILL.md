@@ -16,9 +16,11 @@ ends. Jira access is read-only, through the fetch scripts. Never create or edit
 Jira issues; the user pastes your output by hand.
 
 This skill is the planning loop's Jira connector: its ticket is a Jira
-parent issue, released when the user pastes it and gives its key. Read
-`~/.agents/skills/planning-loop/LOOP.md` now and follow it; the files below
-fill its slots (named in parentheses).
+parent issue, released when the user pastes it and gives its key.
+Read `~/.agents/skills/planning-loop/LOOP.md` from its top through the
+loop table (up to `### 0 · RECONCILE`), then its `## Checkpoint` and
+`## Conduct`, now, and follow it; its Reading paragraph says when to
+read the rest. The files below fill its slots (named in parentheses).
 
 ## Reference files
 

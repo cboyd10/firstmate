@@ -17,9 +17,11 @@ reached through the `gh` CLI. Nothing is created or edited on GitHub until
 the user says "release" (RELEASE.md).
 
 This skill is the planning loop's GitHub connector: its ticket is a GitHub
-issue, released when `gh_release` creates it after the user's go. Read
-`~/.agents/skills/planning-loop/LOOP.md` now and follow it; the files below
-fill its slots (named in parentheses).
+issue, released when `gh_release` creates it after the user's go.
+Read `~/.agents/skills/planning-loop/LOOP.md` from its top through the
+loop table (up to `### 0 · RECONCILE`), then its `## Checkpoint` and
+`## Conduct`, now, and follow it; its Reading paragraph says when to
+read the rest. The files below fill its slots (named in parentheses).
 
 ## Reference files
 
