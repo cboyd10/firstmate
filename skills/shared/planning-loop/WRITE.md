@@ -30,8 +30,21 @@ Each ticket is written by the first of these that works:
 The writer is never a planning agent or plan mode. It runs Procedure steps
 1-8; the main session runs steps 9 and 10.
 
-1. **One at a time.** One writer runs at a time, and the main session waits
-   for its report before doing anything else.
+1. **One at a time.** One writer runs at a time. Start it in the
+   background when your tool can; otherwise wait for its report before
+   doing anything else. While it runs on #n, checkpoint with
+   `effort_map check --writing <n>`, which offers only these:
+   - **SIGN OFF** on another draft: present it and take an approval or
+     "Later". Check a feedback verdict and ask its questions as usual;
+     its rewrite run starts once #n is recorded, ahead of the next rule.
+   - **GRILL:** ask and record as usual.
+
+   Everything else waits for the report: intake, RELEASE, and any other
+   writer run. When the report comes, finish the question or verdict in
+   progress and record it, then run steps 9 and 10 for #n before
+   anything else. When an answer recorded during the run reshaped #n or
+   superseded a decision it rests on, discard the run's files instead
+   (rule 7c).
 2. **Its files only.** The writer writes only its ticket file and the
    attachments that ticket lists. Any map, DECISIONS.md, or SESSION.md change
    comes back under Map changes for the main session to apply.

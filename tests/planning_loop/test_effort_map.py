@@ -232,6 +232,47 @@ class NextRule(EffortMapTest):
         self.set_row(5, "READY")
         self.assertEqual(self.next(), "Next: RELEASE #5")
 
+    def test_writing_offers_sign_off_then_grill_then_waits(self):
+        # #2 is being written; #5 is writable and Q1 is the planner's, so GRILL beats WRITE #5.
+        self.assertEqual(self.next("--writing", "2"), "Next: GRILL Q1")
+        self.write_issue(5, "fix-date")
+        self.set_row(5, "DRAFT")
+        self.assertEqual(self.next("--writing", "2"), "Next: SIGN OFF #5")
+        # #5 under rewrite is never offered for its own sign-off; draft #2 is.
+        self.write_issue(2, "show-holds")
+        self.set_row(2, "DRAFT")
+        self.assertEqual(self.next("--writing", "5"), "Next: SIGN OFF #2")
+        self.set_row(5, "READY")
+        self.assertEqual(self.next("--writing", "4"), "Next: SIGN OFF #2")  # a READY ticket never outranks it
+        (self.dir / "issues" / "2-show-holds.md").unlink()
+        self.set_row(2, "CANDIDATE")
+        # A READY ticket waits for the report: no RELEASE, and no line of its own.
+        self.set_row(5, "READY")
+        _, out = self.run_map("check", "--writing", "2")
+        self.assertEqual([l for l in out.splitlines() if l.startswith("Next: ")], ["Next: GRILL Q1"])
+        self.assertNotIn("RELEASE", out)
+        # No other draft, no planner question: wait, with no files to read.
+        (self.dir / "MAP.md").write_text(self.map_text().replace("| planner | #3 |", "| customer group | #3 |"))
+        _, out = self.run_map("check", "--writing", "2")
+        self.assertIn("Next: WRITING #2 (wait for its report)", out.splitlines())
+        self.assertNotIn("Read:", out)
+        self.assertNotIn("RELEASE", out)
+        self.assertNotIn("WRITE #", out)
+
+    def test_writing_takes_set_aside_in_either_order(self):
+        self.write_issue(5, "fix-date")
+        self.set_row(5, "DRAFT")
+        self.assertEqual(self.next("--writing", "2", "--set-aside", "5"), "Next: GRILL Q1")
+        self.assertEqual(self.next("--set-aside", "#5", "--writing", "#2"), "Next: GRILL Q1")
+        self.assertEqual(self.run_map("check", "--writing", "two")[0], 2)
+        self.assertEqual(self.run_map("check", "--writing", "2", "--writing", "5")[0], 2)
+        self.assertEqual(self.run_map("check", "--writing")[0], 2)
+        # A DIAGNOSING map prints the same line with the flag as without it.
+        (self.dir / "MAP.md").write_text(self.map_text().replace(
+            "**Status:** OPEN · ", "**Status:** DIAGNOSING · **Diagnosed by:** debug-jira-issue · "))
+        self.assertEqual(self.next(), "Next: DIAGNOSING (run /debug-jira-issue 009)")
+        self.assertEqual(self.next("--writing", "2"), "Next: DIAGNOSING (run /debug-jira-issue 009)")
+
     def test_grill_clarify_gap_waiting_planned(self):
         self.set_row(2, "RELEASED")
         self.set_row(5, "RELEASED")
