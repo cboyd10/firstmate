@@ -1350,8 +1350,8 @@ def main(argv):
                 if flag == "--questions-only" and not questions_only:
                     questions_only = True  # a bare flag: what follows it is the next flag
                     continue
-                if not flags:
-                    raise ValueError
+                if not flags or flags[0].startswith("--"):
+                    raise ValueError  # a flag with no value
                 value = flags.pop(0)
                 # --deferred: the old name, kept so an older SESSION.md's command still runs.
                 if flag in ("--set-aside", "--deferred") and set_aside is None:

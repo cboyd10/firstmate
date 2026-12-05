@@ -335,6 +335,7 @@ class NextRule(EffortMapTest):
                              ("Skipped: SIGN OFF #5 (questions only)", "Next: GRILL Q1"), flags)
         self.assertEqual(self.run_map("check", "--questions-only", "yes")[0], 2)
         self.assertEqual(self.run_map("check", "--questions-only", "--questions-only")[0], 2)
+        self.assertEqual(self.run_map("check", "--set-aside", "--questions-only")[0], 2)
 
     def test_grill_clarify_gap_waiting_planned(self):
         self.set_row(2, "RELEASED")
