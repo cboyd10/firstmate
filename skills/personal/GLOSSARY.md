@@ -31,3 +31,17 @@ closing reference names (`Closes #41`), else the one its `issue-N` branch
 names. Its key is `owner/repo#N`. A PR with neither gets a review without
 Purpose or Coverage, and a batch lists it without reviewing it.
 _Avoid_: related issue, mentioned issue
+
+### Personal skill retros
+
+**RETRO FINDING**:
+A friction point a skill retro found in a skill's recent sessions or the
+lead's intake, with its category, signal, cited evidence, sessions
+affected, cost, and suggested fix. The lead keeps, declines, or merges
+each; a kept one becomes a requirement of the planning effort the retro
+hands off.
+_Avoid_: issue, problem, suggestion
+
+**LEAD ONLY**:
+A **RETRO FINDING** that rests on the lead's intake alone: no session
+shows it. It is ranked and given a verdict like any other.
