@@ -92,8 +92,10 @@ inside the work repo. Never read their inputs or a target cache yourself.
 **Effort map.** `"$L/effort_map" <effort folder> <command>` does the
 effort's bookkeeping and checks, so you never hand-edit a ticket row's
 state, id, Size, or Rests on, or the Ready to release list:
-- `check [--set-aside <n,...>]`: map consistency, then the next rule and its
-  target (Checkpoint), the files that rule reads, and any bend on it.
+- `check [--set-aside <n,...>] [--writing <n>]`: map consistency, then the
+  next rule and its target (Checkpoint), the files that rule reads, and
+  any bend on it. `--writing` names the ticket a writer is running on
+  (WRITE.md, Writers rule 1).
 - `gather <n>`: what WRITE.md step 1 needs for ticket #n.
 - `lint <n>`: the connector's `lint` checks on ticket #n's file.
 - `draft <n> --size <s> [--rests-on <D...>]`, `ready <n>`, `release <n> <id>`:
@@ -307,8 +309,9 @@ when the planner says so.
    checkpoint without writing. Otherwise run any `before-write` hook.
 3. **Write** it per WRITE.md's Writers. If the writer stops on a question
    only the planner can close, add it as an open question the candidate
-   waits on and checkpoint; the writer's files stay, and the answer goes
-   to a new writer run (Writers rule 5).
+   waits on and ask it at once, per GRILL steps 2 to 4, before any other
+   WRITE starts; then checkpoint. The writer's files stay, and the answer
+   goes to a new writer run (Writers rule 5).
 4. From the writer's report, run WRITE.md steps 9 and 10: the cold read,
    when the connector fills `cold_read`, then the record, which sets it
    DRAFT. Name its target line (the connector's `release`): "#2 drafted;
@@ -422,9 +425,10 @@ After every action, in order:
    you edit it by hand). Then rewrite SESSION.md whole from its template
    (MAP-FORMAT.md). Never append to it.
 2. **Check.** Run `effort_map <effort folder> check`, passing `--set-aside`
-   with the drafts set aside this session. Fix every problem it prints and
-   run it again until it prints `Map OK`. An R line pointing nowhere is a
-   breakdown trigger.
+   with the drafts set aside this session, and `--writing <n>`
+   while a writer runs on #n. Fix every problem it prints and run it again
+   until it prints `Map OK`. An R line pointing nowhere is a breakdown
+   trigger.
 3. **Breakdown triggers.** Re-apply the connector's `breakdown` rules only
    if the action added or
    removed a behavior, state, change, or symptom; found a ticket over the

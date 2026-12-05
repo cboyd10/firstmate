@@ -5,7 +5,7 @@ MAP.md, so the session never hand-edits a ticket row's state, id, Size, or
 Rests on, or the Ready to release list.
 
 Usage:
-  effort_map <effort folder> check [--set-aside n,...]
+  effort_map <effort folder> check [--set-aside n,...] [--writing n]
   effort_map <effort folder> gather <n>
   effort_map <effort folder> lint <n>
   effort_map <effort folder> draft <n> --size <s> [--rests-on [<D...>]]
@@ -32,6 +32,9 @@ check    map consistency (the Connector line, R targets, Q Blocks, Ready to
          reads) and a `Bend:` line for each connector bend on it. It can't
          see intake, so it never prints RECONCILE, and it doesn't judge
          breakdown triggers.
+         With --writing n (a writer is running on #n), Next is only SIGN
+         OFF on a draft other than #n or GRILL, by the same pick orders,
+         else `Next: WRITING #n (wait for its report)` with no Read lines.
 gather   what WRITE.md step 1 needs for ticket #n: the row and its feature, the
          R lines naming it, each Rests on decision in full, each blocker, and
          each Waits on question with its interim decision in full.
@@ -1142,16 +1145,19 @@ def fmt_nums(nums):
     return ", ".join(f"#{n}" for n in sorted(nums)) or "none"
 
 
-def next_rule(m, set_aside):
+def next_rule(m, set_aside, writing=None):
+    """LOOP.md's loop table. With `writing` (a writer is running on that ticket, WRITE.md
+    Writers rule 1), only SIGN OFF on another draft or GRILL, else the wait line."""
     if m.status == "DIAGNOSING":
         debug = m.header_field("Diagnosed by")
         return f"DIAGNOSING (run /{debug} {m.dir.name[:3]})" if debug else "DIAGNOSING (no Diagnosed by line)"
     rows, by_num, open_qs = m.rows, m.by_num, m.open_qs
     by_key = m.by_key
     ready = [r for r in rows if r.state == "READY"]
-    if ready:
+    if ready and writing is None:
         return "RELEASE " + ", ".join(f"#{r.num}" for r in m.release_order(ready))
-    drafts = sorted((r for r in rows if r.state == "DRAFT" and r.num not in set_aside), key=lambda r: r.num)
+    drafts = sorted((r for r in rows if r.state == "DRAFT" and r.num not in set_aside
+                     and r.num != writing), key=lambda r: r.num)
     if drafts:
         return f"SIGN OFF #{drafts[0].num}"
 
@@ -1163,7 +1169,7 @@ def next_rule(m, set_aside):
         return waits_ok and blockers_ok
 
     eligible = [r for r in candidates if writable(r)]
-    if eligible:
+    if eligible and writing is None:
         def blocking(r):
             return sum(1 for c in candidates if r.num in c.blockers(by_key))
         first = m.connector.write_first if m.connector else ()
@@ -1175,6 +1181,8 @@ def next_rule(m, set_aside):
         candidate_nums = {c.num for c in candidates}
         pick = min(planner_qs, key=lambda q: (-len(set(q.blocks()) & candidate_nums), q.num))
         return f"GRILL Q{pick.num}"
+    if writing is not None:
+        return f"WRITING #{writing} (wait for its report)"
 
     free = sorted((u for u in m.unknowns if u["waits_on"].lower().startswith("nothing")), key=lambda u: u["num"])
     if free:
@@ -1197,10 +1205,10 @@ def next_rule(m, set_aside):
     return "none"
 
 
-def cmd_check(m, set_aside):
+def cmd_check(m, set_aside, writing=None):
     problems = check_problems(m)
     out = problems or ["Map OK"]
-    rule = next_rule(m, set_aside)
+    rule = next_rule(m, set_aside, writing)
     out.append(f"Next: {rule}")
     out += dispatch_lines(m, rule)
     return out, 1 if problems else 0
@@ -1315,13 +1323,19 @@ def main(argv):
             return 0
         m = Map(folder)
         if command == "check":
-            set_aside = set()
-            # --deferred: the old name, kept so an older SESSION.md's command still runs.
-            if rest[:1] in (["--set-aside"], ["--deferred"]) and len(rest) == 2:
-                set_aside = {int(n) for n in re.findall(r"\d+", rest[1])}
-            elif rest:
+            set_aside, writing = None, None
+            pairs = list(zip(rest[::2], rest[1::2]))
+            if len(rest) % 2:
                 raise ValueError
-            out, code = cmd_check(m, set_aside)
+            for flag, value in pairs:
+                # --deferred: the old name, kept so an older SESSION.md's command still runs.
+                if flag in ("--set-aside", "--deferred") and set_aside is None:
+                    set_aside = {int(n) for n in re.findall(r"\d+", value)}
+                elif flag == "--writing" and writing is None and re.fullmatch(r"#?\d+", value):
+                    writing = int(value.lstrip("#"))
+                else:
+                    raise ValueError
+            out, code = cmd_check(m, set_aside or set(), writing)
         elif command == "gather" and len(rest) == 1:
             out, code = cmd_gather(m, int(rest[0].lstrip("#"))), 0
         elif command == "lint" and len(rest) == 1:
