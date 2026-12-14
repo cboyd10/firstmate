@@ -37,7 +37,8 @@ The script runs on its own too: `scripts/team_board --help`.
   over first, with who moves it next (developer, reviewer, or tester).
 - **Board:** a lane per status, cards sorted by time in the status, each
   with a bar toward the limit. An Other status lane appears when an issue
-  sits in a status the board doesn't time (On Hold, for example).
+  sits in a status the board doesn't time (Deployment ready, for
+  example); On Hold issues are hidden, like In Planning.
 - **Parents out of step:** cleanup, not stuck work. A parent whose status
   lags its tasks, or that gained tasks after it started (those become a
   new issue).
@@ -50,6 +51,8 @@ The script runs on its own too: `scripts/team_board --help`.
   clock counts weekday hours only, in your machine's time zone, from the
   latest move into the issue's current status; an issue moved back
   starts over.
+- Times over 24 hours show as days and hours (1d = 24 weekday hours);
+  time over the limit shows in whole days, rounded up.
 - Technical tasks and defects are timed in In Progress and In Review. A
   task is timed through testing when its *Criteria met* names an
   acceptance criterion, and every defect is.

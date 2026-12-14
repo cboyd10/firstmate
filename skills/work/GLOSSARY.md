@@ -112,9 +112,9 @@ _Avoid_: ready, released (in Jira; RELEASED is the effort map's state)
 A **PARENT ISSUE** is started when it or any of its **TECHNICAL TASK**s is in
 a status past **READY FOR DEVELOPMENT** (In Progress, In Review, Ready For
 Testing, In Testing, Resolved). A parent with technical tasks moves to In
-Progress with its first task and to Ready For Testing once every task is past
-In Review; its status can lag (see **OUT OF STEP**), so the parent's status
-alone doesn't decide it. A started issue is never revised; a change to it
+Progress with its first task, to In Review when its last task reaches In
+Review, and to Ready For Testing once every task is past In Review; its status
+can lag (see **OUT OF STEP**), so the parent's status alone doesn't decide it. A started issue is never revised; a change to it
 becomes a new issue for the difference.
 
 **RESOLVED**:

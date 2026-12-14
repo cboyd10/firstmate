@@ -27,6 +27,7 @@ moves the output folder. Read-only toward Jira.
 import datetime
 import html
 import json
+import math
 import pathlib
 import re
 import sys
@@ -55,11 +56,40 @@ TESTING = ("Ready For Testing", "In Testing")
 RANK = {s: i for i, s in enumerate((firstmate_issue.IN_PLANNING, firstmate_issue.READY)
                                      + firstmate_issue.BOARD_ORDER)}
 UNSTARTED = (firstmate_issue.IN_PLANNING, firstmate_issue.READY)
+ON_HOLD = "On Hold"  # hidden like In Planning; ignored by the parent rule
+HIDDEN = UNSTARTED + (ON_HOLD,)
 OWNER = {"In Progress": "developer", "In Review": "reviewer",
          "Ready For Testing": "tester", "In Testing": "tester"}
 NEXT = {"In Progress": "Developer opens a PR", "In Review": "Reviewer finishes review",
         "Ready For Testing": "Tester starts testing", "In Testing": "Tester resolves or files a defect"}
 HANDOFF_NEXT = "Developer moves the parent to Ready For Testing"
+DAY = 24  # hours in a board day: one weekday on the clock
+LATE_DAYS = 2  # up to this many days over shows amber; past it, red
+SEVERITY_NOTE = "Amber: up to 2 days over. Red: more than 2."
+
+# What each label means: the page's legend, and the chips' hover text.
+TERMS = [
+    ("Needs attention", "Sat in one status longer than its limit (24 weekday hours). \u201c+1 day\u201d is how far "
+     "past the limit, rounded up to whole days. " + SEVERITY_NOTE),
+    ("The clock", "Counts Monday through Friday only, from the issue\u2019s latest move into its status. "
+     "1d = 24 weekday hours."),
+    ("Tests on its own", "A defect, or a technical task whose Criteria met names at least one of its parent\u2019s "
+     "acceptance criteria. It can be tested alone, so it stays timed through Ready For Testing and In Testing. "
+     "Test: lines and \u201cnone yet\u201d don\u2019t count."),
+    ("Waiting on parent", "A reviewed technical task that names no acceptance criterion, so it\u2019s tested along "
+     "with its parent. Not timed."),
+    ("Parent", "An issue with technical tasks. Timed only in Ready For Testing and In Testing, plus the handoff: "
+     "its clock starts once its last task passes In Review."),
+    ("Parents out of step", "A parent whose status lags its tasks, or that gained tasks after it started. This is "
+     "cleanup, not stuck work."),
+    ("Other status", "A status the board doesn\u2019t time (Deployment ready, for example). Shown, never timed. "
+     "On Hold is hidden, like In Planning."),
+    ("In flight", "Every timed issue on the board."),
+    ("Reviewed tasks test on their own (n/m)", "Of m reviewed tasks, n test on their own; the rest wait on their "
+     "parent."),
+    ("no estimate", "An In Progress issue with no original estimate in Jira."),
+]
+TERM = dict(TERMS)
 TASK, DEFECT = "technical task", "defect"
 
 
@@ -221,7 +251,7 @@ def placement(issue, worked):
     """Where the board shows an issue: 'timed' (a lane, with a clock), 'waiting'
     (waiting on parent), 'other' (Other status lane), or None (not shown)."""
     status, kind = status_of(issue), issue_kind(issue)
-    if kind is None or type_of(issue) not in worked or status == "Resolved" or status in UNSTARTED:
+    if kind is None or type_of(issue) not in worked or status == "Resolved" or status in HIDDEN:
         return None
     if status not in TIMED:
         return "other"
@@ -322,8 +352,7 @@ def compute(data, params, now):
                  "estimate_hours": None if estimate is None else round(estimate / 3600, 2),
                  "note": note}
         if hours is not None:
-            entry.update(hours=round(hours, 1), limit=limit, over=hours > limit,
-                         over_by=round(max(0.0, hours - limit), 1))
+            entry.update(clock(hours, limit))
         return entry
 
     for key in sorted(issues, key=key_order):
@@ -352,8 +381,7 @@ def compute(data, params, now):
                     for k in task_keys(parent))
         hours = working_hours(since, now)
         limit = limits["Ready For Testing"]
-        row.update(hours=round(hours, 1), limit=limit, over=hours > limit,
-                   over_by=round(max(0.0, hours - limit), 1))
+        row.update(clock(hours, limit))
         if hours > limit:
             entry = item(parent, "handoff", status_of(parent), hours, limit,
                          "all tasks done; parent not in testing")
@@ -376,6 +404,19 @@ def compute(data, params, now):
         "attention": attention, "lanes": lanes, "other": other,
         "out_of_step": {"lag": lag, "added": added}, "waiting": waiting,
     }
+
+
+def clock(hours, limit):
+    over_by = max(0.0, hours - limit)
+    days = days_over(over_by)
+    return {"hours": round(hours, 1), "limit": limit, "over": hours > limit,
+            "over_by": round(over_by, 1), "over_days": days,
+            "severity": None if not days else "late" if days <= LATE_DAYS else "over"}
+
+
+def days_over(over_by):
+    """Whole board days past the limit, rounded up: any time over is at least 1."""
+    return math.ceil(round(over_by, 6) / DAY) if over_by > 0 else 0
 
 
 def parent_note(issue, issues):
@@ -404,7 +445,10 @@ def out_of_step(issues, title, worked):
         status = status_of(issue)
         if not tasks or issue_kind(issue) != "parent" or status not in RANK or type_of(issue) not in worked:
             continue
-        task_status = {s["key"]: s["fields"]["status"]["name"] for s in tasks}
+        task_status = {s["key"]: s["fields"]["status"]["name"] for s in tasks
+                       if s["fields"]["status"]["name"] != ON_HOLD}
+        if not task_status:
+            continue
         started = [k for k, s in task_status.items() if RANK.get(s, RANK["In Progress"]) > RANK[firstmate_issue.READY]]
         if status == "Resolved":
             late = [k for k, s in task_status.items() if s != "Resolved"]
@@ -420,12 +464,16 @@ def out_of_step(issues, title, worked):
             continue
         if not started:
             continue
-        expected = "Ready For Testing" if len(started) == len(tasks) and all(
-            past_review(s) for s in task_status.values()) else "In Progress"
+        ranks = [RANK.get(s, -1) for s in task_status.values()]
+        if all(r > RANK["In Review"] for r in ranks):
+            expected, why = "Ready For Testing", "every task is past In Review"
+        elif all(r >= RANK["In Review"] for r in ranks):
+            expected, why = "In Review", "every task is in review or later"
+        else:
+            expected, why = "In Progress", f"{len(started)} of {plural(len(task_status), 'task')} started"
         if RANK[status] < RANK[expected]:
             lag.append({**row, "kind": "lag", "expected": expected, "tasks": sorted(started, key=key_order),
-                        "why": ("every task is past In Review" if expected == "Ready For Testing"
-                                else f"{len(started)} of {plural(len(tasks), 'task')} started")})
+                        "why": why})
     return lag, added
 
 
@@ -437,6 +485,23 @@ def esc(text):
 
 def hours_text(h):
     return f"{h:g}" if h == int(h) else f"{h:.1f}"
+
+
+def duration_text(h):
+    """Hours up to a day ('5.5 h', '24 h'); past that, days and whole hours ('1d 5h', '2d')."""
+    if round(h, 1) <= DAY:
+        return f"{hours_text(round(h, 1))} h"
+    days, rest = divmod(round(h), DAY)
+    return f"{days}d {rest}h" if rest else f"{days}d"
+
+
+def days_text(n):
+    return f"+{n} day{'' if n == 1 else 's'}"
+
+
+def short_name(name):
+    """A Jira display name without its trailing parenthetical (the department)."""
+    return re.sub(r"\s*\([^()]*\)\s*$", "", name) or name if name else name
 
 
 def render(board):
@@ -452,7 +517,7 @@ def render(board):
     def estimate(e):
         if e["estimate_hours"] is None:
             return '<span class="est none">no estimate</span>'
-        return f'<span class="est">est {hours_text(e["estimate_hours"])} h</span>'
+        return f'<span class="est">est {duration_text(e["estimate_hours"])}</span>'
 
     def where(e):
         if e["kind"] in ("parent", "single", "handoff"):
@@ -462,8 +527,8 @@ def render(board):
 
     limits = board["limits"]
     distinct = sorted(set(limits.values()))
-    limit_text = (f"each status gets {hours_text(distinct[0])} h to move on" if len(distinct) == 1
-                  else "limits: " + ", ".join(f"{s} {hours_text(h)} h" for s, h in limits.items()))
+    limit_text = (f"each status gets {duration_text(distinct[0])} to move on" if len(distinct) == 1
+                  else "limits: " + ", ".join(f"{s} {duration_text(h)}" for s, h in limits.items()))
     as_of = datetime.datetime.fromisoformat(board["as_of"])
     as_of_text = f"{as_of:%a, %b} {as_of.day}, {as_of:%I:%M %p}".replace(" 0", " ") + f" {board['timezone'] or ''}"
     c = board["counts"]
@@ -479,19 +544,22 @@ def render(board):
                           (c["in_flight"], "issues in flight", ""),
                           (f'{c["solo"]}/{c["reviewed"]}', "reviewed tasks test on their own", "")):
         out.append(f'<div class="tile {cls}"><b>{esc(n)}</b><span>{label}</span></div>')
-    out += ["</div>", "</header>"]
+    out += ["</div>", '<details class="legend"><summary>What the labels mean</summary><dl>',
+            "".join(f"<dt>{esc(t)}</dt><dd>{esc(d)}</dd>" for t, d in TERMS),
+            "</dl></details>", "</header>"]
 
     out += ["<section>", "<div>", f'<h2>Needs attention <span class="count">{c["attention"]}</span></h2>',
-            '<p class="sub">Over the limit in one status, most overdue first. Each row names who makes the next move.</p>',
+            '<p class="sub">Over the limit in one status, most overdue first. Each row names who makes the next move. '
+            f'{SEVERITY_NOTE}</p>',
             "</div>"]
     if board["attention"]:
         out.append('<ol class="attn">')
         for e in board["attention"]:
-            who = f' ({esc(e["assignee"])})' if e["status"] == "In Progress" and e["assignee"] else ""
+            who = f' ({esc(short_name(e["assignee"]))})' if e["status"] == "In Progress" and e["assignee"] else ""
             est = f" · {estimate(e)}" if e["status"] == "In Progress" else ""
-            out.append(f'<li><div class="what"><div class="line1">{link(e["key"])}<span class="title">{esc(e["title"])}</span></div>'
+            out.append(f'<li class="{e["severity"]}"><div class="what"><div class="line1">{link(e["key"])}<span class="title">{esc(e["title"])}</span></div>'
                        f'<div class="why">{esc(e["status"])} · next: <strong>{esc(e["next"])}</strong>{who} · {where(e)}{est}</div></div>'
-                       f'<div class="over-by">+{hours_text(e["over_by"])} h<small>{hours_text(e["hours"])} h in status</small></div></li>')
+                       f'<div class="over-by">{days_text(e["over_days"])}<small>{duration_text(e["hours"])} in status</small></div></li>')
         out.append("</ol>")
     else:
         out.append('<div class="empty">Nothing over its limit</div>')
@@ -499,17 +567,18 @@ def render(board):
 
     def card(e):
         pct = min(100, round(e["hours"] / e["limit"] * 100)) if e.get("limit") else 0
-        chip = ('<span class="chip parent-chip">Parent</span>' if e["kind"] == "parent"
-                else '<span class="chip solo">Tests on its own</span>' if e["kind"] == "solo" else "")
+        chip = (f'<span class="chip parent-chip" title="{esc(TERM["Parent"])}">Parent</span>' if e["kind"] == "parent"
+                else f'<span class="chip solo" title="{esc(TERM["Tests on its own"])}">Tests on its own</span>'
+                if e["kind"] == "solo" else "")
         meter = ""
         if "hours" in e:
-            over = f' · +{hours_text(e["over_by"])}' if e["over"] else ""
-            meter = (f'<div class="meter" aria-label="{hours_text(e["hours"])} of {hours_text(e["limit"])} hours in status">'
-                     f'<div class="bar"><i style="width:{pct}%"></i></div><span class="hrs">{hours_text(e["hours"])} h{over}</span></div>')
+            over = f' · {days_text(e["over_days"])}' if e["over"] else ""
+            meter = (f'<div class="meter" aria-label="{duration_text(e["hours"])} of {duration_text(e["limit"])} in status">'
+                     f'<div class="bar"><i style="width:{pct}%"></i></div><span class="hrs">{duration_text(e["hours"])}{over}</span></div>')
         est = f"<div>{estimate(e)}</div>" if e["status"] == "In Progress" else ""
         status = f'<div class="parent">{esc(e["status"])}</div>' if "hours" not in e else ""
-        return (f'<div class="card{" is-over" if e.get("over") else ""}">'
-                f'<div class="top">{link(e["key"])}<span class="who">{esc(e["assignee"] or "unassigned")}</span></div>'
+        return (f'<div class="card{" is-over " + e["severity"] if e.get("over") else ""}">'
+                f'<div class="top">{link(e["key"])}<span class="who">{esc(short_name(e["assignee"]) or "unassigned")}</span></div>'
                 f'<div class="title">{esc(e["title"])}</div>'
                 f'<div class="parent">{where(e)} {chip}</div>{status}{meter}{est}</div>')
 
@@ -538,8 +607,8 @@ def render(board):
                 f'<span><span class="should">{link_keys(should)}</span> <span class="is">· {esc(row["why"])}</span></span></li>')
 
     out += ["<section>", "<div>", f'<h2>Parents out of step <span class="count">{c["out_of_step"]}</span></h2>',
-            '<p class="sub">Cleanup, not stuck work. A parent moves to In Progress with its first task and to '
-            'Ready For Testing once every task is past In Review.</p>', "</div>", '<div class="steps">',
+            '<p class="sub">Cleanup, not stuck work. A parent moves to In Progress with its first task, to In Review '
+            'when its last task reaches In Review, and to Ready For Testing once every task is past In Review.</p>', "</div>", '<div class="steps">',
             f'<div class="step-group"><h3>Status lags its tasks · {len(lag)}</h3><p>Move the parent to match its tasks.</p>'
             f'<ul class="step-list">{"".join(step(r, "Should be " + r["expected"]) for r in lag)}</ul></div>',
             f'<div class="step-group"><h3>Tasks added after it started · {len(added)}</h3>'
@@ -548,11 +617,11 @@ def render(board):
             "</div>", "</section>"]
 
     waiting = board["waiting"]
-    out += ["<section>", f"<details><summary>Waiting on parent · {plural(len(waiting), "task")}, not timed</summary>",
+    out += ["<section>", f'<details><summary title="{esc(TERM["Waiting on parent"])}">Waiting on parent · {plural(len(waiting), "task")}, not timed</summary>',
             '<p class="sub">Reviewed tasks that don\'t name an acceptance criterion they meet, so they\'re tested with their parent.</p>',
             '<div class="wait-grid">']
     for e in waiting:
-        out.append(f'<div class="card waiting"><div class="top">{link(e["key"])}<span class="who">{esc(e["assignee"] or "unassigned")}</span></div>'
+        out.append(f'<div class="card waiting"><div class="top">{link(e["key"])}<span class="who">{esc(short_name(e["assignee"]) or "unassigned")}</span></div>'
                    f'<div class="title">{esc(e["title"])}</div>'
                    f'<div class="parent">{esc(e["status"])} · waiting on {link(e["parent"]["key"])}</div></div>')
     out += ["</div>", "</details>", "</section>"]
@@ -630,7 +699,8 @@ def main(argv):
     print(f"{c['attention']} need attention · {c['out_of_step']} parents out of step · "
           f"{c['in_flight']} in flight · {c['solo']}/{c['reviewed']} reviewed tasks test on their own")
     for e in board["attention"][:5]:
-        print(f"  {e['key']} · {e['status']} · {e['hours']:g} h of {e['limit']:g} · {e['next']} · {e['title']}")
+        print(f"  {e['key']} · {e['status']} · {duration_text(e['hours'])} of {duration_text(e['limit'])} · "
+              f"{days_text(e['over_days'])} · {e['next']} · {e['title']}")
     return 0
 
 

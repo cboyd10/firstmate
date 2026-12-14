@@ -295,8 +295,8 @@ Planning reads these and never sets them.
   Resolved). A started issue is never revised; a change becomes a new
   issue for the difference.
 - **Parent status:** a parent with technical tasks moves to In Progress
-  with its first task and to Ready For Testing once every task is past In
-  Review. Its status can lag, so planning decides Started from the tasks
+  with its first task, to In Review when its last task reaches In Review,
+  and to Ready For Testing once every task is past In Review. Its status can lag, so planning decides Started from the tasks
   too.
 - **Resolved:** finished and accepted; the only done status.
 

@@ -74,6 +74,30 @@ class Clock(unittest.TestCase):
         self.assertEqual(tb.entered_at(issue(created="2026-11-25 08:30"), "In Progress"), at("2026-11-25 08:30"))
 
 
+class Durations(unittest.TestCase):
+    def test_hours_up_to_24(self):
+        self.assertEqual([tb.duration_text(h) for h in (0, 5.5, 23.94, 24)], ["0 h", "5.5 h", "23.9 h", "24 h"])
+
+    def test_days_and_hours_past_24(self):
+        self.assertEqual([tb.duration_text(h) for h in (24.4, 29, 47.6, 48, 77.2)],
+                         ["1d", "1d 5h", "2d", "2d", "3d 5h"])
+
+    def test_days_over_round_up(self):
+        self.assertEqual([tb.days_over(h) for h in (0, 0.01, 24, 24.01, 48, 48.01)], [0, 1, 1, 2, 2, 3])
+
+    def test_amber_up_to_two_days_over_red_after(self):
+        got = [tb.clock(24 + over, 24)["severity"] for over in (0, 0.5, 47.9, 48, 48.01, 100)]
+        self.assertEqual(got, [None, "late", "late", "late", "over", "over"])
+
+    def test_days_text(self):
+        self.assertEqual([tb.days_text(n) for n in (1, 3)], ["+1 day", "+3 days"])
+
+    def test_short_name_drops_trailing_parenthetical(self):
+        self.assertEqual(tb.short_name("Boyd, Christopher P (IT Application Development)"), "Boyd, Christopher P")
+        self.assertEqual(tb.short_name("Pat (Ops) Lee"), "Pat (Ops) Lee")
+        self.assertIsNone(tb.short_name(None))
+
+
 class TestsOnItsOwn(unittest.TestCase):
     def solo(self, description, type="Technical task"):
         return tb.tests_on_own(issue(description=description, type=type, parent="X-0"))
@@ -125,7 +149,7 @@ def board_jira():
     j.add("LDB-21", type="Defect", status="In Testing", parent="LDB-20",
           history=[moved("2026-11-27 09:00", "Ready For Testing", "In Testing")])
     # A status off the board.
-    j.add("LDB-25", type="Story", status="On Hold")
+    j.add("LDB-25", type="Story", status="Deployment ready")
     # A resolved parent with an open task: missing parent fetched, tasks added after it started.
     j.add("LDB-30", type="Story", status="Resolved", summary="Nightly extract")
     j.add("LDB-31", type="Technical Task", status="In Progress", parent="LDB-30", created=ts("2026-11-30 11:00"))
@@ -155,6 +179,10 @@ class Board(unittest.TestCase):
     def test_needs_attention_most_over_first(self):
         got = [(e["key"], e["over_by"]) for e in self.board["attention"]]
         self.assertEqual(got, [("LDB-10", 24), ("LDB-13", 24), ("LDB-2", 3), ("LDB-21", 3)])
+
+    def test_over_days(self):
+        got = {e["key"]: e["over_days"] for e in self.board["attention"]}
+        self.assertEqual(got, {"LDB-10": 1, "LDB-13": 1, "LDB-2": 1, "LDB-21": 1})
 
     def test_next_move(self):
         nxt = {e["key"]: e["next"] for e in self.board["attention"]}
@@ -212,6 +240,57 @@ class Board(unittest.TestCase):
 
     def test_missing_parent_fetched(self):
         self.assertEqual(self.jira.searches[1], "key in (LDB-30) ORDER BY key")
+
+
+class OnHold(unittest.TestCase):
+    def test_hidden_like_in_planning(self):
+        j = FakeJira().lead("LDB", "me")
+        j.add("LDB-1", type="Story", status="On Hold")
+        j.add("LDB-2", type="Story", status="In Progress")
+        j.add("LDB-3", type="Technical Task", status="On Hold", parent="LDB-2")
+        board = tb.build(PARAMS, now=NOW, client=j)
+        shown = keys(board["attention"] + board["other"] + board["waiting"]
+                     + [e for lane in board["lanes"].values() for e in lane])
+        self.assertEqual([k for k in shown if k != "LDB-2"], [])
+        self.assertNotIn("Other status ·", tb.render(board))
+
+    def test_on_hold_task_is_not_added_after_start(self):
+        j = FakeJira().lead("LDB", "me")
+        j.add("LDB-1", type="Story", status="In Progress")
+        j.add("LDB-2", type="Technical Task", status="In Progress", parent="LDB-1")
+        j.add("LDB-3", type="Technical Task", status="On Hold", parent="LDB-1")
+        step = tb.build(PARAMS, now=NOW, client=j)["out_of_step"]
+        self.assertEqual((step["added"], step["lag"]), ([], []))
+
+    def test_on_hold_task_ignored_for_the_parent_rule(self):
+        j = FakeJira().lead("LDB", "me")
+        j.add("LDB-1", type="Story", status="In Progress")
+        j.add("LDB-2", type="Technical Task", status="In Review", parent="LDB-1")
+        j.add("LDB-3", type="Technical Task", status="On Hold", parent="LDB-1")
+        lag = tb.build(PARAMS, now=NOW, client=j)["out_of_step"]["lag"]
+        self.assertEqual([(r["expected"], r["why"]) for r in lag], [("In Review", "every task is in review or later")])
+
+
+class ParentInReview(unittest.TestCase):
+    def lag(self, parent_status, *task_statuses):
+        j = FakeJira().lead("LDB", "me")
+        j.add("LDB-1", type="Story", status=parent_status)
+        for n, status in enumerate(task_statuses, start=2):
+            j.add(f"LDB-{n}", type="Technical Task", status=status, parent="LDB-1")
+        return [(r["expected"], r["why"]) for r in tb.build(PARAMS, now=NOW, client=j)["out_of_step"]["lag"]]
+
+    def test_last_task_in_review_expects_parent_in_review(self):
+        self.assertEqual(self.lag("In Progress", "In Review", "Ready For Testing"),
+                         [("In Review", "every task is in review or later")])
+
+    def test_parent_in_review_is_in_step(self):
+        self.assertEqual(self.lag("In Review", "In Review", "In Review"), [])
+
+    def test_one_task_still_in_progress_expects_in_progress(self):
+        self.assertEqual(self.lag("In Progress", "In Progress", "In Review"), [])
+
+    def test_every_task_past_review_still_expects_ready_for_testing(self):
+        self.assertEqual(self.lag("In Review", "Ready For Testing", "Resolved")[0][0], "Ready For Testing")
 
 
 class Handoff(unittest.TestCase):
@@ -327,6 +406,45 @@ class Render(unittest.TestCase):
         self.assertIn("Projects: LDB", page)
         self.assertIn("2/3</b><span>reviewed tasks test on their own", page)
 
+    def test_overage_shown_in_days(self):
+        page = self.page(board_jira())
+        self.assertIn('<div class="over-by">+1 day<small>2d in status</small></div>', page)
+        self.assertNotIn(" h<small>", page)
+
+    def test_amber_rows_and_cards(self):
+        page = self.page(board_jira())
+        self.assertIn('<li class="late">', page)
+        self.assertNotIn('<li class="over">', page)
+        self.assertIn('class="card is-over late"', page)
+        self.assertIn("Amber: up to 2 days over. Red: more than 2.", page)
+
+    def test_red_past_two_days(self):
+        j = FakeJira().lead("LDB", "me")
+        j.add("LDB-1", type="Story", status="In Review", history=[moved("2026-11-02 09:00", "In Progress", "In Review")])
+        page = self.page(j)
+        self.assertIn('<li class="over">', page)
+        self.assertIn('class="card is-over over"', page)
+
+    def test_labels_explained(self):
+        page = self.page(board_jira())
+        self.assertIn("<summary>What the labels mean</summary>", page)
+        for term in ("Tests on its own", "Waiting on parent", "Parents out of step", "Other status", "no estimate"):
+            self.assertIn(f"<dt>{term}</dt>", page)
+        self.assertIn('<span class="chip solo" title="', page)
+
+    def test_names_shortened(self):
+        j = FakeJira().lead("LDB", "me")
+        j.add("LDB-1", type="Story", status="In Review", assignee="Boyd, Chris (IT Application Development)")
+        page = self.page(j)
+        self.assertIn(">Boyd, Chris</span>", page)
+        self.assertNotIn("IT Application Development", page)
+
+    def test_long_names_wrap(self):
+        css = (pathlib.Path(tb.HERE) / "board.css").read_text()
+        who = css[css.index(".who {"):]
+        self.assertNotIn("nowrap", who[:who.index("}")])
+        self.assertIn("minmax(0, 1fr)", css)
+
     def test_mixed_limits_listed(self):
         board = tb.build({**PARAMS, "limits": {**PARAMS["limits"], "In Review": 8.0}}, now=NOW, client=board_jira())
         self.assertIn("limits: In Progress 24 h, In Review 8 h", tb.render(board))
@@ -370,7 +488,7 @@ class Main(unittest.TestCase):
         rows = [line.strip() for line in out.splitlines() if line.startswith("  ")]
         self.assertEqual(code, 0)
         self.assertEqual([r.split(" · ")[0] for r in rows], ["LDB-90", "LDB-91", "LDB-92", "LDB-93", "LDB-94"])
-        self.assertRegex(rows[0], r"^LDB-90 · In Review · [\d.]+ h of 24 · Reviewer finishes review · Over 0$")
+        self.assertRegex(rows[0], r"^LDB-90 · In Review · \d+d( \d+h)? of 24 h · \+\d+ days · Reviewer finishes review · Over 0$")
 
     def test_json_writes_nothing(self):
         code, out, _ = self.run_main("--json", "--parameters", self.params)
