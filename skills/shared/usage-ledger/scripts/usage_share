@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""usage_share: each Claude Code session's cost, and its share of the Claude plan's
+5-hour limit or of the JetBrains Air credits, read from the usage ledger.
+
+    usage_share [SESSION ... | --last N] [--intervals] [--kinds] [--skills] [--check-weights] [--sort KEY] [--markdown] [--ledger PATH] [--projects DIR]
+
+SESSION is a session id (or a unique prefix of one) or a transcript path.
+With no SESSION, every session active while the ledger was recording
+is listed, highest share first. --last N lists the N most recently active
+sessions instead, newest first. --sort usage ranks by cost (the order of
+Est. %), highest first.
+
+Where the numbers come from:
+
+- Context: the main conversation's size at its last API call, and Peak, its
+  largest (input + cache read + cache writes; subagents left out). A
+  session's Tokens is roughly its calls x its average context.
+- Tokens: every API call in the session's transcript and its subagents'
+  transcripts (<session>/subagents/*.jsonl), counted once per message id.
+- $: list-price dollars. Per-token rates per model are fitted from the
+  `cost-state` records Claude Code writes at the end of each session
+  (exact to cents), so no price table is hard-coded.
+- Billing: the ledger's session records say whether a session billed the
+  Claude plan or Air credits (from the time each start or resume was
+  recorded). Sessions with no record bill the Claude plan. The column, and
+  the Air columns, appear only when the table holds an Air session.
+- Logged %: the ledger's Claude limit readings (five-hour % and reset time,
+  account-wide) merged into one timeline; each rise in the % is split
+  across the Claude-plan sessions by what each spent since the last rise.
+  Air sessions are never charged. Only the part of a session inside the
+  ledger's coverage counts.
+- Est. %: Claude-plan $ x the calibrated rate (total rise / total spend
+  over the whole ledger). Works for sessions from before the ledger started.
+- Air credits, Est. credits: the same split and calibration on the ledger's
+  Air credit readings, across Air sessions only.
+
+Blind spots: usage that writes no transcript on this machine (claude.ai
+chat, the desktop or web app, cloud sessions, other machines, other Air
+agents such as Junie) still raises the % or spends credits, and the rise
+gets charged to whatever sessions here were running. A rise with no spend
+here at all is reported as "unexplained"; a Claude rise far above the
+calibrated rate is counted as "possible outside use" (--intervals lists
+them).
+
+Standard library only.
+"""
+
+import argparse
+import collections
+import datetime as dt
+import glob
+import json
+import os
+import pathlib
+import re
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import ledger  # noqa: E402
+
+HOME = pathlib.Path.home()
+COMMAND = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
+DEFAULT_PROJECTS = HOME / ".claude" / "projects"
+WINDOW = dt.timedelta(hours=5)
+OUTLIER_FACTOR = 3.0
+MIN_FIT_RISES = 10       # --check-weights fits nothing below this
+TRUSTED_FIT_RISES = 100  # and calls its fit provisional below this
+FAIR_BAND = (0.7, 1.3)   # a kind's fitted rate within this x the others' average counts as fair
+# Slash commands that are Claude Code built-ins, not skills (--skills leaves them out).
+BUILTIN_COMMANDS = {
+    "add-dir", "agents", "artifacts", "bug", "clear", "compact", "config", "context", "cost",
+    "doctor", "effort", "exit", "export", "fast", "help", "hooks", "ide", "init", "login",
+    "logout", "mcp", "memory", "model", "permissions", "plan", "plugin", "pr-comments",
+    "release-notes", "resume", "rewind", "status", "statusline", "tasks", "terminal-setup",
+    "theme", "upgrade", "usage", "vim",
+}
+KINDS = ["Input", "Output", "Cache read", "Cache write"]  # PRICE_FIELDS order; both cache writes go last
+
+# cost-state modelUsage field -> per-call usage extractor
+PRICE_FIELDS = [
+    "inputTokens",
+    "outputTokens",
+    "cacheReadInputTokens",
+    "cacheCreationEphemeral5mInputTokens",
+    "cacheCreationEphemeral1hInputTokens",
+]
+
+
+parse_ts = ledger.parse_ts
+
+
+def lines(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            yield from handle
+    except OSError:
+        return
+
+
+def main_transcripts(projects):
+    return [p for p in glob.glob(str(projects / "*" / "*.jsonl"))]
+
+
+# ── Prices ────────────────────────────────────────────────────────────────
+
+
+def solve(rows, values):
+    """Least squares by normal equations; None when singular."""
+    k = len(rows[0])
+    m = [[sum(r[i] * r[j] for r in rows) for j in range(k)]
+         + [sum(r[i] * y for r, y in zip(rows, values))] for i in range(k)]
+    for c in range(k):
+        pivot = max(range(c, k), key=lambda r: abs(m[r][c]))
+        if abs(m[pivot][c]) < 1e-9:
+            return None
+        m[c], m[pivot] = m[pivot], m[c]
+        for r in range(k):
+            if r != c:
+                f = m[r][c] / m[c][c]
+                m[r] = [a - f * b for a, b in zip(m[r], m[c])]
+    return [m[i][k] / m[i][i] for i in range(k)]
+
+
+def fit_prices(transcripts):
+    """{model: [rate per token for each PRICE_FIELDS entry]}."""
+    data = collections.defaultdict(list)
+    for path in transcripts:
+        for line in lines(path):
+            if '"cost-state"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            for model, usage in (record.get("modelUsage") or {}).items():
+                if isinstance(usage, dict) and usage.get("costUSD") is not None:
+                    data[model].append(([usage.get(f, 0) or 0 for f in PRICE_FIELDS], usage["costUSD"]))
+    prices = {}
+    for model, rows in data.items():
+        cols = [i for i in range(len(PRICE_FIELDS)) if any(r[0][i] for r in rows)]
+        if not cols:
+            continue
+        fitted = solve([[r[0][i] for i in cols] for r in rows], [r[1] for r in rows])
+        if fitted is None:
+            continue
+        rates = [0.0] * len(PRICE_FIELDS)
+        for i, rate in zip(cols, fitted):
+            rates[i] = max(rate, 0.0)
+        prices[model] = rates
+    return prices
+
+
+def call_vector(usage):
+    cache = usage.get("cache_creation") or {}
+    five = cache.get("ephemeral_5m_input_tokens")
+    hour = cache.get("ephemeral_1h_input_tokens")
+    if five is None and hour is None:
+        five, hour = usage.get("cache_creation_input_tokens", 0) or 0, 0
+    return [usage.get("input_tokens", 0) or 0, usage.get("output_tokens", 0) or 0,
+            usage.get("cache_read_input_tokens", 0) or 0, five or 0, hour or 0]
+
+
+# ── Calls ─────────────────────────────────────────────────────────────────
+
+
+Call = collections.namedtuple("Call", "when session model tokens dollars vector kind_dollars main billing",
+                              defaults=("claude",))
+
+
+def session_files(main_path):
+    main_path = pathlib.Path(main_path)
+    sid = main_path.stem
+    return sid, [main_path] + sorted((main_path.parent / sid / "subagents").glob("*.jsonl"))
+
+
+def read_calls(main_path, prices, unpriced):
+    sid, paths = session_files(main_path)
+    seen = set()
+    calls = []
+    for path in paths:
+        is_main = path == paths[0]
+        for line in lines(path):
+            if '"usage"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            message = record.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
+                continue
+            key = message.get("id") or record.get("requestId") or record.get("uuid")
+            if key in seen:
+                continue
+            seen.add(key)
+            model = message.get("model") or "?"
+            if model.startswith("<"):
+                continue
+            vector = call_vector(message["usage"])
+            rates = prices.get(model)
+            if rates is None:
+                unpriced.add(model)
+                dollars = 0.0
+                kind_dollars = [0.0] * len(vector)
+            else:
+                kind_dollars = [r * v for r, v in zip(rates, vector)]
+                dollars = sum(kind_dollars)
+            when = parse_ts(record.get("timestamp"))
+            if when is not None:
+                calls.append(Call(when, sid, model, sum(vector), dollars, vector, kind_dollars, is_main))
+    return calls
+
+
+# ── Ledger ────────────────────────────────────────────────────────────────
+
+
+# value: the reading (% or credits used); reset: what changes when a new
+# window or period begins; start: when that window or period began.
+Sample = collections.namedtuple("Sample", "when pct reset start")
+
+
+def read_samples(records):
+    """(Claude limit samples, Air credit samples), oldest first."""
+    claude, air = [], []
+    for rec in records:
+        when = parse_ts(rec.get("ts"))
+        if rec.get("kind") == "claude-limit":
+            pct, reset = rec.get("five_pct"), rec.get("five_reset")
+            if isinstance(pct, (int, float)) and isinstance(reset, (int, float)):
+                start = dt.datetime.fromtimestamp(reset, dt.timezone.utc) - WINDOW
+                claude.append(Sample(when, float(pct), int(reset), start))
+        elif rec.get("kind") == "air-limit":
+            used, period = rec.get("used"), rec.get("period_start")
+            if isinstance(used, (int, float)) and isinstance(period, (int, float)):
+                air.append(Sample(when, float(used), int(period),
+                                  dt.datetime.fromtimestamp(period, dt.timezone.utc)))
+    return sorted(claude), sorted(air)
+
+
+def allocate(samples, calls):
+    """Split each rise in the % across sessions by their spend since the last rise.
+
+    Returns (share {sid: pct}, covered {sid: $ inside allocated intervals},
+    intervals [(start, end, rise, spend, {sid: $})], unexplained pct,
+    per-interval [output $, cache read $, cache write + input $]).
+    """
+    calls = sorted(calls)
+    share = collections.defaultdict(float)
+    covered = collections.defaultdict(float)
+    intervals = []
+    interval_kinds = []  # per rise: [output $, cache read $, cache write + input $]
+    kinds = [0.0, 0.0, 0.0]
+    unexplained = 0.0
+    pending = collections.defaultdict(float)
+    pending_start = samples[0].when if samples else None
+    i = 0
+    while i < len(calls) and pending_start and calls[i].when <= pending_start:
+        i += 1
+    # The first rise after the log starts finishes a percent that began before it,
+    # so it only sets the baseline (a window reset starts a fresh baseline at 0).
+    primed = False
+    for prev, cur in zip(samples, samples[1:]):
+        if cur.reset != prev.reset:
+            # A new window or period: it started from 0 at its start; spend before that is lost.
+            start = cur.start
+            pending = collections.defaultdict(float)
+            kinds = [0.0, 0.0, 0.0]
+            pending_start = max(start, prev.when)
+            while i < len(calls) and calls[i].when <= pending_start:
+                i += 1
+            rise = cur.pct
+            primed = True
+        else:
+            rise = max(cur.pct - prev.pct, 0.0)
+        while i < len(calls) and calls[i].when <= cur.when:
+            pending[calls[i].session] += calls[i].dollars
+            kd = calls[i].kind_dollars
+            kinds[0] += kd[1]
+            kinds[1] += kd[2]
+            kinds[2] += kd[0] + kd[3] + kd[4]
+            i += 1
+        if rise <= 0:
+            continue
+        if not primed:
+            primed = True
+            pending = collections.defaultdict(float)
+            kinds = [0.0, 0.0, 0.0]
+            pending_start = cur.when
+            continue
+        spend = sum(pending.values())
+        if spend <= 0:
+            unexplained += rise
+        else:
+            for sid, dollars in pending.items():
+                share[sid] += rise * dollars / spend
+                covered[sid] += dollars
+        intervals.append((pending_start, cur.when, rise, spend, dict(pending)))
+        interval_kinds.append(kinds)
+        pending = collections.defaultdict(float)
+        kinds = [0.0, 0.0, 0.0]
+        pending_start = cur.when
+    return share, covered, intervals, unexplained, interval_kinds
+
+
+# ── Output ────────────────────────────────────────────────────────────────
+
+
+def fmt_tokens(n):
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1000:
+        return f"{n / 1000:.1f}K"
+    return str(n)
+
+
+def local(when):
+    return when.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def find_transcript(arg, transcripts):
+    if os.path.exists(arg):
+        return arg
+    matches = [p for p in transcripts if pathlib.Path(p).stem.startswith(arg)]
+    if len(matches) == 1:
+        return matches[0]
+    sys.exit(f"usage_share: {'no' if not matches else 'more than one'} session matches {arg!r}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("sessions", nargs="*", help="session id, id prefix, or transcript path")
+    parser.add_argument("--ledger", type=pathlib.Path, default=None,
+                        help="the usage ledger (default ~/firstmate/usage/ledger.jsonl)")
+    parser.add_argument("--projects", type=pathlib.Path, default=DEFAULT_PROJECTS)
+    parser.add_argument("--intervals", action="store_true", help="list every rise and who it was charged to")
+    parser.add_argument("--last", type=int, metavar="N", help="the N most recently active sessions, newest first")
+    parser.add_argument("--kinds", action="store_true",
+                        help="break Tokens into input, output, cache read, and cache write, with each one's cost")
+    parser.add_argument("--skills", action="store_true", help="add a column of the skills each session ran")
+    parser.add_argument("--check-weights", action="store_true",
+                        help="test whether the limit charges each token kind in proportion to its price")
+    parser.add_argument("--sort", choices=["usage", "logged", "coverage", "started"],
+                        help="usage: cost, the order of Est. %%, highest first; logged: Logged %%; "
+                             "coverage: how much of the session the ledger saw; started: newest first")
+    parser.add_argument("--markdown", action="store_true", help="print Markdown tables (for reports and agents)")
+    args = parser.parse_args(argv)
+    ledger_file = args.ledger or ledger.ledger_path()
+
+    transcripts = main_transcripts(args.projects)
+    prices = fit_prices(transcripts)
+    records = ledger.read(ledger_file)
+    samples, air_samples = read_samples(records)
+    spans = ledger.billing_spans(records)
+    unpriced = set()
+
+    def tagged(calls):
+        return [c._replace(billing=ledger.billing_at(spans, c.session, c.when)) for c in calls]
+
+    # Every session that could have spent while the ledger recorded.
+    log_calls = []
+    first = min([s[0].when for s in (samples, air_samples) if s], default=None)
+    if first:
+        since = first.timestamp() - 3600
+        for path in transcripts:
+            sid, paths = session_files(path)
+            if any(os.path.getmtime(p) >= since for p in paths if os.path.exists(p)):
+                log_calls += tagged(read_calls(path, prices, unpriced))
+    claude_calls = [c for c in log_calls if c.billing != "air"]
+    air_calls = [c for c in log_calls if c.billing == "air"]
+    share, covered, intervals, unexplained, interval_kinds = (
+        allocate(samples, claude_calls) if len(samples) > 1 else ({}, {}, [], 0.0, []))
+    air_share, air_covered, air_intervals, air_unexplained, _ = (
+        allocate(air_samples, air_calls) if len(air_samples) > 1 else ({}, {}, [], 0.0, []))
+    total_rise = sum(r for _, _, r, _, _ in intervals)
+    total_spend = sum(s for _, _, _, s, _ in intervals)
+    rate = total_rise / total_spend if total_spend > 0 else None  # % per $
+    air_rise = sum(r for _, _, r, _, _ in air_intervals)
+    air_spend = sum(s for _, _, _, s, _ in air_intervals)
+    air_rate = air_rise / air_spend if air_spend > 0 else None  # credits per $
+    outliers = [iv for iv in intervals if rate and iv[3] > 0 and iv[2] / iv[3] > OUTLIER_FACTOR * rate]
+
+    if args.last is not None and args.last < 1:
+        parser.error("--last needs a number of 1 or more")
+    if args.sessions:
+        targets = [find_transcript(a, transcripts) for a in args.sessions]
+    elif args.last:
+        def active_at(path):
+            _, paths = session_files(path)
+            return max(os.path.getmtime(p) for p in paths if os.path.exists(p))
+        targets = sorted(transcripts, key=active_at, reverse=True)
+    else:
+        active = {c.session for c in log_calls if first and c.when >= first}
+        targets = [p for p in transcripts if pathlib.Path(p).stem in active]
+
+    rows = []
+    for path in targets:
+        if args.last and len(rows) >= args.last:
+            break
+        calls = tagged(read_calls(path, prices, unpriced))
+        if args.last and not calls:  # opened and closed without an API call
+            continue
+        sid = pathlib.Path(path).stem
+        dollars = sum(c.dollars for c in calls)
+        air_dollars = sum(c.dollars for c in calls if c.billing == "air")
+        plan_dollars = dollars - air_dollars
+        tokens = sum(c.tokens for c in calls)
+        # Context: what the main conversation sent per call (input + cache read + cache writes);
+        # subagents have their own contexts and are left out.
+        sizes = [c.vector[0] + sum(c.vector[2:]) for c in sorted(calls) if c.main]
+        context = (sizes[-1], max(sizes)) if sizes else (0, 0)
+        skills = session_skills(path) if args.skills else []
+        # Kinds: input, output, cache read, cache write (5-minute and 1-hour together).
+        kinds = [[0, 0.0] for _ in KINDS]
+        for c in calls:
+            for k, (v, d) in enumerate(zip(c.vector, c.kind_dollars)):
+                slot = kinds[min(k, len(KINDS) - 1)]
+                slot[0] += v
+                slot[1] += d
+        start = min((c.when for c in calls), default=None)
+        billed = {c.billing for c in calls} or {ledger.billing_at(spans, sid, start)}
+        billing = "Both" if len(billed) > 1 else ("Air" if billed == {"air"} else "Claude")
+        logged = share.get(sid)
+        cover = (covered.get(sid, 0.0) + air_covered.get(sid, 0.0)) / dollars if dollars else 0.0
+        est = plan_dollars * rate if rate and billing != "Air" else None
+        air = (air_share.get(sid), air_dollars * air_rate if air_rate and billing != "Claude" else None)
+        rows.append((logged if logged is not None else -1, sid, start, tokens, dollars, logged, cover, est,
+                     kinds, context, skills, billing, air))
+    oldest = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    sort = args.sort or ("started" if args.last else "logged")
+    keys = {
+        "usage": lambda r: r[4],                      # Est. % = Cost x one rate
+        "logged": lambda r: (r[0], r[4]),
+        "coverage": lambda r: (r[6], r[4]),
+        "started": lambda r: r[2] or oldest,
+    }
+    rows.sort(key=keys[sort], reverse=True)
+
+    show_air = any(r[11] != "Claude" for r in rows)
+    money = lambda v: f"{v:.2f}" if v is not None else "-"
+    headers = (["Session", "Started"] + (["Billing"] if show_air else []) + ["Context", "Peak", "Tokens"]
+               + (KINDS if args.kinds else []) + ["Cost", "Logged %", "Coverage", "Est. %"]
+               + (["Air credits", "Est. credits"] if show_air else []) + (["Skills"] if args.skills else []))
+    table = [[sid[:8], local(start) if start else "?"] + ([billing] if show_air else [])
+             + [fmt_tokens(context[0]), fmt_tokens(context[1]), fmt_tokens(tokens)]
+             + ([f"{fmt_tokens(v)} (${d:.2f})" for v, d in kinds] if args.kinds else [])
+             + [f"${dollars:.2f}",
+              f"{logged:.1f}%" if logged is not None else "-", f"{cover:.0%}",
+              f"{est:.1f}%" if est is not None else "-"]
+             + ([money(air[0]), money(air[1])] if show_air else [])
+             + ([", ".join(skills) or "-"] if args.skills else [])
+             for _, sid, start, tokens, dollars, logged, cover, est, kinds, context, skills, billing, air in rows]
+    align = ("ll" + ("l" if show_air else "") + "rrr" + ("r" * len(KINDS) if args.kinds else "") + "rrrr"
+             + ("rr" if show_air else "") + ("l" if args.skills else ""))
+    print_table(headers, table, align, args.markdown)
+
+    notes = []
+    if samples:
+        notes.append(("Ledger", f"{len(samples)} Claude limit readings, {local(samples[0].when)} to {local(samples[-1].when)}"))
+        notes.append(("Rises", f"{len(intervals)}, totaling {total_rise:.0f}% over ${total_spend:.2f} of Claude-plan spend"))
+    else:
+        notes.append(("Ledger", f"no Claude limit readings in {ledger_file}; Logged % and Est. % need them"))
+    if rate:
+        notes.append(("Calibration", f"{rate:.2f}% of the 5-hour window per $1 (1% = about ${1 / rate:.2f})"))
+        if len(intervals) < 30:
+            notes.append(("", "few rises so far, so Est. % is rough"))
+    if unexplained:
+        notes.append(("Unexplained", f"{unexplained:.0f}% rose with no Claude-plan spend here (other clients or machines)"))
+    if outliers:
+        notes.append(("Outside use?", f"{len(outliers)} rise(s) over {OUTLIER_FACTOR:.0f}x the calibrated rate (see --intervals)"))
+    if air_samples:
+        notes.append(("Air credits", f"{len(air_samples)} readings, {local(air_samples[0].when)} to {local(air_samples[-1].when)}; "
+                                     f"{air_samples[-1].pct:.2f} used this period"))
+        notes.append(("Air rises", f"{len(air_intervals)}, totaling {air_rise:.2f} credits over ${air_spend:.2f} of Air spend"))
+    if air_rate:
+        notes.append(("Air calibration", f"{air_rate:.2f} credits per $1 of list price"))
+    if air_unexplained:
+        notes.append(("Air unexplained", f"{air_unexplained:.2f} credits used with no Air Claude Code spend here "
+                                         "(other Air agents or machines)"))
+    if unpriced:
+        notes.append(("Unpriced", f"{', '.join(sorted(unpriced))} (no cost record yet; counted as $0)"))
+    print()
+    width = max(len(k) for k, _ in notes)
+    for key, value in notes:
+        print(f"{(key + ':') if key else '':<{width + 1}}  {value}")
+
+    if args.check_weights:
+        print()
+        check_weights(intervals, interval_kinds, rate)
+
+    if args.intervals:
+        for title, ivs, fmt, unit in (("Claude limit", intervals, "{:.0f}%", "%"),
+                                      ("Air credits", air_intervals if air_samples else [], "{:.2f}", "")):
+            if not ivs:
+                continue
+            print()
+            print(f"{title} rises:")
+            table = []
+            for start, end, rise, spend, parts in ivs:
+                flag = " !" if unit and any(iv[1] == end for iv in outliers) else ""
+                who = ", ".join(f"{s[:8]} {rise * d / spend:.2f}{unit}"
+                                for s, d in sorted(parts.items(), key=lambda x: -x[1]) if d) or "unexplained"
+                table.append([local(start), local(end)[11:], fmt.format(rise) + flag, f"${spend:.2f}", who])
+            print_table(["From", "To", "Rise", "Spend", "Charged to"], table, "llrrl", args.markdown)
+
+
+def session_skills(main_path):
+    """Skills the main conversation ran, in first-use order: slash commands the
+    lead typed (built-ins left out) and the agent's Skill tool calls."""
+    found = []
+    for line in lines(main_path):
+        if "<command-name>" not in line and '"Skill"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        names = []
+        if isinstance(content, str):
+            names += COMMAND.findall(content)
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text":
+                    names += COMMAND.findall(part.get("text") or "")
+                elif part.get("type") == "tool_use" and part.get("name") == "Skill":
+                    name = (part.get("input") or {}).get("skill")
+                    if isinstance(name, str):
+                        names.append(name.lstrip("/"))
+        for name in names:
+            if name not in BUILTIN_COMMANDS and name not in found:
+                found.append(name)
+    return found
+
+
+def check_weights(intervals, interval_kinds, rate):
+    """Fit each rise against the dollars spent per token kind; equal fitted rates
+    mean the limit charges the kinds in proportion to price."""
+    names = ["Output", "Cache read", "Cache write"]
+    data = [(iv[2], k) for iv, k in zip(intervals, interval_kinds) if iv[3] > 0]
+    print(f"Check weights: {len(data)} rise(s) with Claude Code spend.")
+    if len(data) < MIN_FIT_RISES or not rate:
+        print(f"  Not enough data: the fit needs at least {MIN_FIT_RISES} rises "
+              f"(and about {TRUSTED_FIT_RISES} to trust it). Keep the log running.")
+        return
+    # Non-negative least squares by trying every subset of kinds (three kinds: 7 subsets).
+    best = None
+    for mask in range(1, 8):
+        cols = [j for j in range(3) if mask >> j & 1]
+        fitted = solve([[k[j] for j in cols] for _, k in data], [r for r, _ in data])
+        if fitted is None or min(fitted) < 0:
+            continue
+        coef = [0.0] * 3
+        for j, c in zip(cols, fitted):
+            coef[j] = c
+        sse = sum((r - sum(c * x for c, x in zip(coef, k))) ** 2 for r, k in data)
+        if best is None or sse < best[0]:
+            best = (sse, coef)
+    if best is None:
+        print("  The fit failed (the kinds move together too closely). Keep the log running.")
+        return
+    coef = best[1]
+    # Variety: how much each kind's share of spend moves between rises.
+    shares = [[x / sum(k) for x in k] for _, k in data if sum(k) > 0]
+    spread = [statistics_pstdev([s[j] for s in shares]) for j in range(3)]
+    # Each kind against the average of the other two: 1.0x everywhere means price-proportional.
+    rel = []
+    for j in range(3):
+        others = (sum(coef) - coef[j]) / 2
+        rel.append(coef[j] / others if others > 0 else float("inf"))
+    table = [[n, f"{c:.2f}%", f"{r:.2f}x", f"{sp:.0%}"] for n, c, r, sp in zip(names, coef, rel, spread)]
+    print_table(["Kind", "% per $1", "vs others", "Mix varies"], table, "lrrr")
+    low = [n for n, sp in zip(names, spread) if sp < 0.03]
+    off = [(n, r) for n, r in zip(names, rel) if not FAIR_BAND[0] <= r <= FAIR_BAND[1]]
+    print()
+    if low:
+        print(f"  Too little variety in {', '.join(low)}: its share of spend barely changes between rises,")
+        print("  so its weight can't be told apart from the others yet. Sonnet sessions and")
+        print("  output-heavy work add variety.")
+    if len(data) < TRUSTED_FIT_RISES:
+        print(f"  Provisional: {len(data)} of the {TRUSTED_FIT_RISES} rises a trustworthy fit needs.")
+    if not off:
+        print(f"  Verdict: every kind is within {FAIR_BAND[0]}-{FAIR_BAND[1]}x the others, "
+              "so dollars are a fair proxy for the limit.")
+    else:
+        worst = max(off, key=lambda x: abs(x[1] - 1))
+        print(f"  Verdict: per dollar, {worst[0]} counts {worst[1]:.1f}x the other kinds; "
+              "Est. % misjudges sessions heavy in it.")
+
+
+def statistics_pstdev(values):
+    if not values:
+        return 0.0
+    mean = sum(values) / len(values)
+    return (sum((v - mean) ** 2 for v in values) / len(values)) ** 0.5
+
+
+def print_table(headers, rows, align, markdown=False):
+    """An aligned plain-text table, or a Markdown one with --markdown."""
+    if markdown:
+        print("| " + " | ".join(headers) + " |")
+        print("|" + "|".join("---:" if a == "r" else "---" for a in align) + "|")
+        for row in rows:
+            print("| " + " | ".join(row) + " |")
+        return
+    widths = [max(len(str(c)) for c in col) for col in zip(headers, *rows)]
+    def line(cells):
+        return "  ".join(c.rjust(w) if a == "r" else c.ljust(w)
+                         for c, w, a in zip(cells, widths, align)).rstrip()
+    print(line(headers))
+    print("  ".join("-" * w for w in widths))
+    for row in rows:
+        print(line(row))
+
+if __name__ == "__main__":
+    main()

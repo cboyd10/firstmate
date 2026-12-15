@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""
+usage_ledger: write and read the usage ledger, and set Claude Code up to feed it.
+
+Usage:
+  usage_ledger statusline [-- CMD ...]  status line command: record the Claude
+                                        limits from the JSON on stdin, then run
+                                        CMD with the same input (your own status
+                                        line), or print a short default line
+  usage_ledger hook [--wait]            SessionStart/SessionEnd hook command:
+                                        record the session and its billing; in
+                                        an Air session also sample the credits
+                                        (in the background unless --wait)
+  usage_ledger air [--source NAME]      sample the Air credit balance now
+                                        (exit 1 when `air` is missing or fails)
+  usage_ledger status [--json]          the latest Claude limit and Air credit
+                                        readings, with their age
+  usage_ledger migrate OLD_LOG          convert an old status-line usage log
+                                        (one JSON line per refresh) once
+  usage_ledger install [--settings F] [--bin DIR] [--no-statusline] [--dry-run]
+  usage_ledger uninstall [--settings F] [--bin DIR] [--dry-run]
+                                        add or remove the status line wrapper,
+                                        the two session hooks, and the
+                                        usage_ledger/usage_share links in DIR
+                                        (default ~/.claude/settings.json and
+                                        ~/.local/bin)
+
+The ledger: ~/firstmate/usage/ledger.jsonl ($FIRSTMATE_HOME moves it).
+Record format: see ledger.py. The statusline and hook commands never
+fail and never print to stderr, so they can't break a session.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import shlex
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ledger as lib  # noqa: E402
+
+CLI = HERE / "usage_ledger"
+LINKED = pathlib.Path("~/.claude/skills/usage-ledger/scripts/usage_ledger")
+BIN_NAMES = ("usage_ledger", "usage_share")
+
+
+# ── statusline ──────────────────────────────────────────────────────────────
+
+
+def default_line(status):
+    if not isinstance(status, dict):
+        return "Claude"
+    model = (status.get("model") or {}).get("display_name") or "Claude"
+    if lib.billing() == "air":
+        return f"{model} · Air credits"
+    rec = lib.limit_record(status)
+    if not rec:
+        return model
+    week = f" · week {rec['week_pct']:.0f}%" if rec.get("week_pct") is not None else ""
+    return f"{model} · 5h {rec['five_pct']:.0f}%{week}"
+
+
+def cmd_statusline(args):
+    raw = sys.stdin.read()
+    try:
+        status = json.loads(raw)
+    except ValueError:
+        status = None
+    try:
+        if status is not None and lib.billing() == "claude":
+            lib.append(lib.limit_record(status))
+    except Exception:  # noqa: BLE001 - recording must never break the status line
+        pass
+    if args.command:
+        try:
+            return subprocess.run(args.command, input=raw, text=True).returncode
+        except OSError:
+            pass
+    print(default_line(status))
+    return 0
+
+
+# ── hook and air ────────────────────────────────────────────────────────────
+
+
+def cmd_hook(args):
+    try:
+        hook = json.loads(sys.stdin.read())
+        rec = lib.session_record(hook) if isinstance(hook, dict) else None
+        lib.append(rec)
+        if rec and rec["billing"] == "air":
+            if args.wait:
+                lib.sample_air(source="hook")
+            else:  # `air limit` takes about a second: don't hold the session up
+                subprocess.Popen([sys.executable, str(CLI), "air", "--source", "hook"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:  # noqa: BLE001 - a hook must never break a session
+        pass
+    return 0
+
+
+def cmd_air(args):
+    rec = lib.sample_air(source=args.source)
+    if not rec:
+        print("usage_ledger: `air limit --json` gave no reading (is air installed and signed in?)",
+              file=sys.stderr)
+        return 1
+    print(f"Air credits: {rec['remaining']:.2f} of {rec['maximum']:.2f} left")
+    return 0
+
+
+# ── status ──────────────────────────────────────────────────────────────────
+
+
+def ago(seconds):
+    minutes = seconds // 60
+    return f"{minutes} min ago" if minutes < 120 else f"{minutes // 60} h ago"
+
+
+def when(epoch):
+    import datetime as dt
+    return dt.datetime.fromtimestamp(epoch).strftime("%b %-d %-I:%M %p") if epoch else "?"
+
+
+def cmd_status(args):
+    got = lib.status(lib.read())
+    if args.json:
+        print(json.dumps(got, indent=2))
+        return 0
+    c, a = got["claude"], got["air"]
+    print(f"Ledger: {lib.ledger_path()}")
+    if c:
+        week = f"{c['week_pct']}%" if c.get("week_pct") is not None else "?"
+        print(f"Claude: 5-hour {c['five_pct']}% (resets {when(c['five_reset'])}), "
+              f"week {week} (resets {when(c.get('week_reset'))}), read {ago(c['age_seconds'])}")
+    else:
+        print("Claude: no reading yet")
+    if a:
+        print(f"Air:    {a['remaining']:.2f} of {a['maximum']:.2f} credits left "
+              f"(period ends {when(a.get('period_end'))}), read {ago(a['age_seconds'])}")
+    else:
+        print("Air:    no reading yet")
+    return 0
+
+
+# ── migrate ─────────────────────────────────────────────────────────────────
+
+
+def cmd_migrate(args):
+    if any(r.get("source") == "migrate" for r in lib.read()):
+        print("usage_ledger: the ledger already holds migrated readings; nothing done", file=sys.stderr)
+        return 2
+    count = 0
+    path = lib.ledger_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = []
+    with open(args.old_log, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                old = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(old, dict) or lib.parse_ts(old.get("ts")) is None:
+                continue
+            if lib._num(old.get("five_pct")) is None or lib._num(old.get("five_reset")) is None:
+                continue
+            rec = {"v": lib.VERSION, "ts": old["ts"], "kind": "claude-limit", "source": "migrate",
+                   "session_id": old.get("session_id"), "five_pct": old["five_pct"],
+                   "five_reset": int(old["five_reset"]), "week_pct": lib._num(old.get("week_pct"))}
+            out.append(json.dumps(rec, separators=(",", ":")) + "\n")
+            count += 1
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.writelines(out)
+    print(f"{count} readings migrated from {args.old_log} to {path}")
+    return 0
+
+
+# ── install ─────────────────────────────────────────────────────────────────
+
+
+def _parts(command):
+    try:
+        return shlex.split(command or "")
+    except ValueError:
+        return []
+
+
+def _ours(command, sub):
+    parts = _parts(command)
+    return len(parts) >= 2 and parts[0].endswith("usage_ledger") and parts[1] == sub
+
+
+def _inner(command):
+    """The wrapped status line command, or None."""
+    marker = " statusline -- "
+    return command.split(marker, 1)[1] if marker in command else None
+
+
+def install_settings(settings, cmd, statusline=True):
+    """settings with the wrapper and hooks added; unchanged when already there."""
+    settings = json.loads(json.dumps(settings))
+    if statusline:
+        line = settings.get("statusLine") or {}
+        current = line.get("command") if line.get("type") == "command" else None
+        inner = _inner(current) if current and _ours(current, "statusline") else current
+        new = f"{cmd} statusline" + (f" -- {inner}" if inner else "")
+        settings["statusLine"] = {**line, "type": "command", "command": new}
+    hooks = settings.setdefault("hooks", {})
+    for event in ("SessionStart", "SessionEnd"):
+        groups = hooks.setdefault(event, [])
+        for group in groups:
+            group["hooks"] = [h for h in group.get("hooks", []) if not _ours(h.get("command"), "hook")]
+        groups[:] = [g for g in groups if g.get("hooks")]
+        groups.append({"hooks": [{"type": "command", "command": f"{cmd} hook"}]})
+    return settings
+
+
+def uninstall_settings(settings):
+    settings = json.loads(json.dumps(settings))
+    line = settings.get("statusLine") or {}
+    if _ours(line.get("command"), "statusline"):
+        inner = _inner(line["command"])
+        if inner:
+            line["command"] = inner
+        else:
+            del settings["statusLine"]
+    hooks = settings.get("hooks") or {}
+    for event in list(hooks):
+        for group in hooks[event]:
+            group["hooks"] = [h for h in group.get("hooks", []) if not _ours(h.get("command"), "hook")]
+        hooks[event] = [g for g in hooks[event] if g.get("hooks")]
+        if not hooks[event]:
+            del hooks[event]
+    if "hooks" in settings and not hooks:
+        del settings["hooks"]
+    return settings
+
+
+def command_path():
+    """The path settings name: the skills link when it leads here (survives a
+    checkout move after link-skills.sh), else this file's real path."""
+    linked = LINKED.expanduser()
+    try:
+        if linked.resolve() == CLI.resolve():
+            return str(LINKED)
+    except OSError:
+        pass
+    return str(CLI)
+
+
+def write_settings(path, data):
+    target = path.resolve()  # write through a symlink (e.g. a dotfiles-managed settings.json)
+    tmp = target.with_name(target.name + ".usage-ledger.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(target)
+
+
+def load_settings(path):
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text() or "{}")
+
+
+def link_bin(bindir, dry_run):
+    done = []
+    for name in BIN_NAMES:
+        link, target = bindir / name, HERE / name
+        if link.is_symlink() and link.resolve() == target.resolve():
+            continue
+        if link.exists() or link.is_symlink():
+            print(f"skipped {link}: something else is already there")
+            continue
+        done.append(f"linked {link} -> {target}")
+        if not dry_run:
+            bindir.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+    return done
+
+
+def unlink_bin(bindir, dry_run):
+    done = []
+    for name in BIN_NAMES:
+        link = bindir / name
+        if link.is_symlink() and (link.resolve() == (HERE / name).resolve() or not link.exists()):
+            done.append(f"removed {link}")
+            if not dry_run:
+                link.unlink()
+    return done
+
+
+def cmd_install(args, remove=False):
+    path = pathlib.Path(args.settings).expanduser()
+    try:
+        old = load_settings(path)
+    except ValueError as err:
+        print(f"usage_ledger: {path} is not valid JSON ({err}); nothing changed", file=sys.stderr)
+        return 2
+    new = uninstall_settings(old) if remove else install_settings(old, command_path(), not args.no_statusline)
+    bindir = pathlib.Path(args.bin).expanduser()
+    done = unlink_bin(bindir, args.dry_run) if remove else link_bin(bindir, args.dry_run)
+    if new != old:
+        done.insert(0, f"updated {path}")
+        if args.dry_run:
+            print(json.dumps(new, indent=2))
+        else:
+            write_settings(path, new)
+    prefix = "would have " if args.dry_run else ""
+    for line in done or ["nothing to change"]:
+        print(prefix + line)
+    if not remove and not args.dry_run:
+        print("Start a new Claude Code session for the hooks and status line to take effect.")
+    return 0
+
+
+# ── main ────────────────────────────────────────────────────────────────────
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(prog="usage_ledger", usage=__doc__.strip().split("\n\n")[1],
+                                     add_help=True)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("statusline")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("hook")
+    p.add_argument("--wait", action="store_true")
+    p = sub.add_parser("air")
+    p.add_argument("--source", default="air")
+    p = sub.add_parser("status")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("migrate")
+    p.add_argument("old_log")
+    for name in ("install", "uninstall"):
+        p = sub.add_parser(name)
+        p.add_argument("--settings", default="~/.claude/settings.json")
+        p.add_argument("--bin", default="~/.local/bin")
+        p.add_argument("--dry-run", action="store_true")
+        if name == "install":
+            p.add_argument("--no-statusline", action="store_true")
+    args = parser.parse_args(argv)
+    if args.cmd == "statusline" and args.command[:1] == ["--"]:
+        args.command = args.command[1:]
+    return args
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    args = parse(argv)
+    return {
+        "statusline": cmd_statusline, "hook": cmd_hook, "air": cmd_air, "status": cmd_status,
+        "migrate": cmd_migrate, "install": cmd_install,
+        "uninstall": lambda a: cmd_install(a, remove=True),
+    }[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
