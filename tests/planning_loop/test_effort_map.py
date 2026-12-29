@@ -186,6 +186,16 @@ class Check(EffortMapTest):
         self.set_row(4, "DRAFT")
         self.assertIn("#4 is DRAFT but has 0 files", self.run_map("check")[1])
 
+    def test_stopped_writers_file_kept_on_a_blocked_candidate(self):
+        """A writer that stopped keeps its file until the ticket's next run (WRITE.md rule 5)."""
+        self.write_issue(4, "release-many-holds")  # #4 waits on no question; its blocker #3 isn't released
+        _, out = self.run_map("check")
+        self.assertNotIn("#4 is CANDIDATE but has a file", out)
+        self.write_issue(3, "release-a-hold")  # #3 also waits on the open Q1
+        self.assertNotIn("#3 is CANDIDATE but has a file", self.run_map("check")[1])
+        self.set_row(3, "RELEASED")  # #4's blocker released: the next writer run revises the file
+        self.assertIn("#4 is CANDIDATE but has a file", self.run_map("check")[1])
+
     def test_missing_decisions_duplicates_and_session(self):
         text = self.map_text().replace("| — | D1 | |", "| — | D7 | |", 1).replace("| 5 |", "| 4 |")
         (self.dir / "MAP.md").write_text(text)

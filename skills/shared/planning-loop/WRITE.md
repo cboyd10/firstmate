@@ -57,8 +57,9 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
 5. **Never guess.** A question the writer can't answer from the code, the
    map, or the rules stops it, with the question in its report. On a stop
    it keeps the files it wrote; the map, not the file, says the ticket is
-   still a CANDIDATE. The answer goes to a new run, which revises those
-   files in place.
+   still a CANDIDATE. `effort_map check` accepts them while the ticket
+   still waits on an open question or an unreleased blocker. The answer
+   goes to a new run, which revises those files in place.
 6. **Glossary terms only.** A new term the ticket needs goes under Terms in
    the report. The main session settles it with the planner
    (domain-modeling) and adds it to the glossary before the next writer

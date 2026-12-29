@@ -1104,7 +1104,10 @@ def check_problems(m):
         files = m.issue_files(r.num)
         if r.state in ("DRAFT", "READY") and len(files) != 1:
             problems.append(f"#{r.num} is {r.state} but has {len(files)} files at issues/{r.num}-*.md.")
-        kept = r.state == "CANDIDATE" and any(q in m.open_qs for q in r.waits_on())
+        # A stopped writer's file stays until the ticket's next run (WRITE.md Writers rule 5).
+        kept = r.state == "CANDIDATE" and (
+            any(q in m.open_qs for q in r.waits_on())
+            or any(b not in by_num or by_num[b].state != "RELEASED" for b in r.blockers(m.by_key)))
         if r.state in ("CANDIDATE", "RELEASED") and files and not kept:
             problems.append(f"#{r.num} is {r.state} but has a file: issues/{files[0].name}.")
         if r.state == "READY" and files and re.search(r"(?m)^## Review\s*$", files[0].read_text(encoding="utf-8")):
