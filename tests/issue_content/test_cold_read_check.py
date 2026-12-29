@@ -64,6 +64,39 @@ class Brief(ColdReadTest):
         self.assertIn(f"Repo:     {self.tmp}", out)
 
 
+class Behind(ColdReadTest):
+    """--brief warns on stderr when the repo's checkout is behind its origin branch (021 F9);
+    the brief itself is unchanged, so the reader still gets it word for word."""
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+    def run_brief(self, *extra):
+        result = subprocess.run([str(SCRIPT), str(self.effort), "2", "--brief", *extra],
+                                capture_output=True, text=True)
+        return result.returncode, result.stdout, result.stderr
+
+    def test_warns_when_behind(self):
+        repo = self.effort.parents[2]
+        up = f"{self.tmp}/up"
+        self.git("init", "-q", "-b", "main", up)
+        self.git("-C", up, "commit", "-q", "--allow-empty", "-m", "one")
+        self.git("-C", up, "commit", "-q", "--allow-empty", "-m", "two")
+        self.git("-C", str(repo), "remote", "set-url", "origin", up)
+        self.git("-C", str(repo), "fetch", "-q", "origin")
+        self.git("-C", str(repo), "checkout", "-q", "-B", "main", "origin/main")
+        self.assertEqual(self.run_brief()[2], "")  # up to date
+        self.git("-C", str(repo), "reset", "-q", "--hard", "HEAD~1")
+        code, out, err = self.run_brief()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[1], f"Repo:     {repo.resolve()}")
+        self.assertNotIn("Warning", out)
+        self.assertEqual(err.strip(), f"Warning: {repo.resolve()} is 1 commit behind origin/main (as of its last "
+                         "fetch). Brief the reader on a worktree of origin/main: run --brief again with --repo "
+                         "<it> (WRITE.md, Writers rule 10).")
+        self.assertEqual(self.run_brief("--repo", self.tmp)[2], "")  # no upstream: nothing to warn
+
+
 class Report(ColdReadTest):
     def setUp(self):
         super().setUp()

@@ -182,6 +182,17 @@ class Mechanical(LintTest):
         for fragment in ("{sort order}", "TBD", "issue number", "-not this-", "(updated)"):
             self.assertFails("M5", lines, fragment)
 
+    def test_m5_effort_ids(self):
+        for ref in ("R3", "D12.", "Q7", "F2", "effort 021", "Effort 021-plan-retro"):
+            with self.subTest(ref=ref):
+                _, lines = self.lint(GOOD.replace("newest first (see", f"newest first, per {ref} (see"))
+                self.assertFails("M5", lines, f"effort id: ")
+                self.assertTrue(any(ref.split("-")[0] in l for l in lines if l.startswith("M5")), lines)
+        for text in ("ORA-00904", "a 3D chart", "UTF8", "R2-D2", "version D1.5", "d3 charts", "{{R3Service.java}}"):
+            with self.subTest(text=text):
+                _, lines = self.lint(GOOD.replace("newest first (see", f"newest first, {text} (see"))
+                self.assertFalse([l for l in lines if l.startswith("M5 effort id")], lines)
+
     def test_m7_test_labels(self):
         _, lines = self.lint(GOOD.replace("* Should return open holds newest first.\n\nh3. Manual",
                                           "* Should return open holds newest first.\n* Unit: Should sort.\n\nh3. Manual"))

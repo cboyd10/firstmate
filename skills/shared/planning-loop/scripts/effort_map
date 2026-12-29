@@ -26,12 +26,18 @@ heading, the kinds WRITE picks first, the lint command, the files each rule
 reads, and its bends.
 
 start    session start's checks in one call, each part under its own
-         heading: `## Intake` (the connector's `intake` command, when the
+         heading: `## Read` (every file session start reads, as an
+         absolute path: SESSION.md and ORIENTATION.md when they exist,
+         MAP.md's header lines, and, when the effort sits in
+         `<root>/.claude/efforts/`, the context files there; then a
+         `Warning:` line when <root>'s checkout is behind its upstream
+         branch as of its last fetch), `## Intake` (the connector's `intake` command, when the
          map has a container id or any ticket id), `## Drift` (what drift
          prints), `## Code check` (the connector's `source_drift`
          command), `## Hooks` (a `Bend:` line per `session-start` hook,
          only when there is one), and `## Check` (what check prints, on
-         the map as drift left it). A part that can't run says why on a
+         the map as drift left it, with each `Read:` line's ~/ spelled
+         out). A part that can't run says why on a
          `Skipped:` line; a command that fails is followed by
          `Exited N.` and the rest still run. The exit code is check's.
 check    map consistency (the Connector line, R targets, Q Blocks, Ready to
@@ -41,10 +47,14 @@ check    map consistency (the Connector line, R targets, Q Blocks, Ready to
          table and pick orders, then `Read:` lines (the files that rule
          reads) and a `Bend:` line for each connector bend on it. It can't
          see intake, so it never prints RECONCILE, and it doesn't judge
-         breakdown triggers.
-         With --writing n (a writer is running on #n), Next is only SIGN
-         OFF on a draft other than #n or GRILL, by the same pick orders,
-         else `Next: WRITING #n (wait for its report)` with no Read lines.
+         breakdown triggers. A map made outside CHART gets
+         `Next: CHART (...)` before any other rule: its header (the lines
+         above the first `## `) says preliminary, or its Destination line
+         has no destination (empty, `none`, or `none yet`).
+         With --writing n (a writer is running on #n), Next is only RELEASE
+         of READY tickets other than #n, SIGN OFF on a draft other than #n,
+         or GRILL, by the same pick orders, else
+         `Next: WRITING #n (wait for its report)` with no Read lines.
          With --questions-only, Next skips RELEASE, SIGN OFF, and WRITE;
          a `Skipped: {rule} (questions only)` line before it names the
          rule passed over, and GRILL picks first the question whose answer
@@ -128,6 +138,7 @@ import hashlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -420,6 +431,23 @@ class Map:
             match = re.search(rf"\*\*{name}:\*\*\s*([^·]+)", line)
             if match:
                 return match.group(1).strip()
+        return ""
+
+    def header(self):
+        """The lines above the map's first `## ` heading."""
+        end = next((i for i, line in enumerate(self.lines) if line.startswith("## ")), len(self.lines))
+        return self.lines[:end]
+
+    def chart_reason(self):
+        """Why a map that exists still needs CHART, or '': its header marks it preliminary, or
+        its Destination line is there with no approved destination (a map made outside CHART)."""
+        header = self.header()
+        if any(re.search(r"(?i)\bpreliminary\b", line) for line in header):
+            return "the map is preliminary"
+        for line in header:
+            match = re.search(r"\*\*Destination:\*\*(.*)", line)
+            if match and match.group(1).split("·")[0].strip().lower() in NONE_CELLS | {NO_DESTINATION}:
+                return "no approved Destination"
         return ""
 
     @property
@@ -1161,16 +1189,19 @@ def fmt_nums(nums):
 
 def next_rule(m, set_aside, writing=None, questions_only=False):
     """LOOP.md's loop table. With `writing` (a writer is running on that ticket, WRITE.md
-    Writers rule 1), only SIGN OFF on another draft or GRILL, else the wait line. With
+    Writers rule 1), only RELEASE or SIGN OFF of another ticket, or GRILL, else the wait line. With
     `questions_only` (LOOP.md's questions-only session), never RELEASE, SIGN OFF, or WRITE,
     and GRILL picks first the question whose answer makes the most candidates writable."""
     if m.status == "DIAGNOSING":
         debug = m.header_field("Diagnosed by")
         return f"DIAGNOSING (run /{debug} {m.dir.name[:3]})" if debug else "DIAGNOSING (no Diagnosed by line)"
+    chart = m.chart_reason()
+    if chart:
+        return f"CHART ({chart})"
     rows, by_num, open_qs = m.rows, m.by_num, m.open_qs
     by_key = m.by_key
-    ready = [r for r in rows if r.state == "READY"]
-    if ready and writing is None and not questions_only:
+    ready = [r for r in rows if r.state == "READY" and r.num != writing]
+    if ready and not questions_only:
         return "RELEASE " + ", ".join(f"#{r.num}" for r in m.release_order(ready))
     drafts = sorted((r for r in rows if r.state == "DRAFT" and r.num not in set_aside
                      and r.num != writing), key=lambda r: r.num)
@@ -1251,8 +1282,10 @@ LOOP_ROOT = connector.LINK_ROOT + "planning-loop/"
 # reads, the bend defaults and hook points that belong to it). Each slot here names the
 # rule in CONTRACT.md's Read at column (test_dispatch checks it).
 RULES = {
+    "CHART": (["1 · CHART"], ["coverage-checklist.md"], ["defer", "checklist", "breakdown", "container"],
+              ["chart.orient", "chart.sweeps"]),
     "RELEASE": (["2 · RELEASE"], [], ["release", "container", "verify"], ["after-release"]),
-    "SIGN OFF": (["3 · SIGN OFF"], [], ["release"], ["before-sign-off"]),
+    "SIGN OFF": (["3 · SIGN OFF"], [], ["release", "container"], ["before-sign-off"]),
     "WRITE": (["4 · WRITE"], ["WRITE.md"], ["breakdown", "write", "format", "cold_read"],
               ["write.front_end", "before-write", "before-draft"]),
     "GRILL": (["5 · GRILL"], [], ["grill_scope", "answerers", "delegated"], ["grill.first_ask"]),
@@ -1352,10 +1385,59 @@ def command_part(m, c, slot):
     return lines + ([f"Exited {code}."] if code != 0 else [])
 
 
+def shared_doc_root(m):
+    """The folder holding `.claude/efforts/<effort>`, or None when the effort isn't laid out so."""
+    folder = m.dir.resolve()
+    if folder.parent.name == "efforts" and folder.parent.parent.name == ".claude":
+        return folder.parents[2]
+    return None
+
+
+def behind_warning(repo, why="Writers and cold readers read a worktree of {upstream}"):
+    """A `Warning:` line when the repo's checkout is behind its upstream branch, as of its
+    last fetch (WRITE.md, Writers rule 10); '' when it isn't, or has no upstream."""
+    def git(*args):
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else ""
+    upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+    count = git("rev-list", "--count", "HEAD..@{upstream}") if upstream else ""
+    if not count.isdigit() or count == "0":
+        return ""
+    commits = "commit" if count == "1" else "commits"
+    return (f"Warning: {repo} is {count} {commits} behind {upstream} (as of its last fetch). "
+            + why.format(upstream=upstream) + " (WRITE.md, Writers rule 10).")
+
+
+def read_part(m):
+    """Every file session start reads (LOOP.md, Session start step 3), as an absolute path,
+    then a warning when the home repo is behind its origin branch."""
+    effort = m.dir.resolve()
+    out = [str(effort / name) for name in ("SESSION.md", "ORIENTATION.md") if (effort / name).is_file()]
+    header = len(m.header())
+    out.append(f"{effort / 'MAP.md'} (lines 1-{header}: the header)")
+    root = shared_doc_root(m)
+    if root is None:
+        return out
+    context = root / ".claude" / "context"
+    if (context / "GLOSSARY.md").is_file():
+        out.append(str(context / "GLOSSARY.md"))
+    elif (context / "CONTEXT.md").is_file():
+        out.append(f"{context / 'CONTEXT.md'} (move it to GLOSSARY.md first)")
+    out += [str(context / name) for name in ("RELATED-REPOS.md", "PLANNING-RULES.md") if (context / name).is_file()]
+    warning = behind_warning(root)
+    return out + ([warning] if warning else [])
+
+
+def absolute_reads(lines):
+    """check's lines with each `Read:` line's ~/ spelled out, so no path depends on the shell."""
+    home = str(pathlib.Path.home())
+    return [line.replace("~/", home + "/") if line.startswith("Read: ") else line for line in lines]
+
+
 def cmd_start(m):
-    """Session start's checks in one call: Intake, Drift, Code check, Hooks, then Check on
-    the map as drift left it. The exit code is check's."""
-    parts = []
+    """Session start's checks in one call: Read, Intake, Drift, Code check, Hooks, then Check
+    on the map as drift left it. The exit code is check's."""
+    parts = [("Read", read_part(m))]
     c = m.connector
     if m.status != "DIAGNOSING":
         if not c:
@@ -1381,7 +1463,7 @@ def cmd_start(m):
             if hooks:
                 parts.append(("Hooks", hooks))
     check, code = cmd_check(Map(m.dir), set())  # read again: drift may have written fingerprints
-    parts.append(("Check", check))
+    parts.append(("Check", absolute_reads(check)))
     out = []
     for heading, lines in parts:
         out += ([""] if out else []) + [f"## {heading}"] + lines

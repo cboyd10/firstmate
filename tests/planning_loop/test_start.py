@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import pathlib
+import subprocess
 import tempfile
 import textwrap
 import unittest
@@ -65,6 +66,14 @@ RELEASED = {"epic": "PROJ-1", "state": "RELEASED", "key1": "PROJ-2", "key2": "PR
 DRIFT_STARTED = ["Drift: 0 changed, 0 unchanged, 2 started.",
                  "PROJ-2 (#1): fingerprint started now; earlier edits not checked.",
                  "PROJ-3 (#2): fingerprint started now; earlier edits not checked."]
+
+
+HOME = str(pathlib.Path.home())
+
+
+def absolute(check_lines):
+    """check's lines as start prints them: each Read line's ~/ spelled out."""
+    return [l.replace("~/", HOME + "/") if l.startswith("Read: ") else l for l in check_lines]
 
 
 class StartTest(unittest.TestCase):
@@ -128,8 +137,8 @@ class Parts(StartTest):
     def test_parts_in_order(self):
         code, out, _ = self.run_map("start")
         parts = self.parts(out)
-        self.assertEqual(list(parts), ["Intake", "Drift", "Code check", "Check"])
-        self.assertTrue(out.startswith("## Intake\n"))
+        self.assertEqual(list(parts), ["Read", "Intake", "Drift", "Code check", "Check"])
+        self.assertTrue(out.startswith("## Read\n"))
         self.assertEqual(parts["Intake"], ["intake: PROJ-3 has 1 new comment", "intake: cache is 2 hours old"])
         self.assertEqual(parts["Drift"], DRIFT_STARTED)
         self.assertEqual(parts["Code check"], ["Cited files that changed: src/Hold.java"])
@@ -141,7 +150,8 @@ class Parts(StartTest):
     def test_check_part_matches_check(self):
         code, out, _ = self.run_map("start")
         check_code, check_out, _ = self.run_map("check")  # the map as drift left it
-        self.assertEqual(out.split("## Check\n", 1)[1].strip("\n").splitlines(), check_out.strip("\n").splitlines())
+        self.assertEqual(out.split("## Check\n", 1)[1].strip("\n").splitlines(),
+                         absolute(check_out.strip("\n").splitlines()))
         self.assertEqual(code, check_code)
         self.assertIn("## Released fingerprints", (self.effort / "MAP.md").read_text())
 
@@ -186,7 +196,7 @@ class Waived(StartTest):
                 self.assertEqual(parts["Intake"], ["Skipped: the connector waives intake."])
                 self.assertEqual(parts["Drift"], self.run_map("drift")[1].splitlines())
                 self.assertEqual(parts["Code check"], ["Skipped: the connector waives source_drift."])
-                self.assertEqual(list(parts), ["Intake", "Drift", "Code check", "Check"])
+                self.assertEqual(list(parts), ["Read", "Intake", "Drift", "Code check", "Check"])
                 self.assertEqual(self.ran(), [])
 
     def test_no_released_ticket(self):
@@ -202,7 +212,7 @@ class Failures(StartTest):
         self.exit_with("codecheck", 4)
         code, out, _ = self.run_map("start")
         parts = self.parts(out)
-        self.assertEqual(list(parts), ["Intake", "Drift", "Code check", "Check"])
+        self.assertEqual(list(parts), ["Read", "Intake", "Drift", "Code check", "Check"])
         self.assertEqual(parts["Intake"], ["intake: PROJ-3 has 1 new comment", "intake: cache is 2 hours old",
                                            "Exited 3."])
         self.assertEqual(len(parts["Drift"]), 1)
@@ -210,7 +220,7 @@ class Failures(StartTest):
         self.assertEqual(parts["Drift"], self.run_map("drift")[1].splitlines())
         self.assertEqual(parts["Code check"], ["Cited files that changed: src/Hold.java", "Exited 4."])
         check_code, check_out, _ = self.run_map("check")
-        self.assertEqual(parts["Check"], check_out.splitlines())
+        self.assertEqual(parts["Check"], absolute(check_out.splitlines()))
         self.assertEqual(code, check_code)
 
     def test_exit_code_is_checks(self):
@@ -232,7 +242,7 @@ class Hooks(StartTest):
             {"kind": "hook", "point": "session-start", "run": "intake {effort} --report", "reason": "a report"}])
         _, out, _ = self.run_map("start")
         parts = self.parts(out)
-        self.assertEqual(list(parts), ["Intake", "Drift", "Code check", "Hooks", "Check"])
+        self.assertEqual(list(parts), ["Read", "Intake", "Drift", "Code check", "Hooks", "Check"])
         self.assertEqual(parts["Hooks"], [
             "Bend: hook session-start: RELEASE.md#Say what changed (the lead asked)",
             "Bend: hook session-start: intake {effort} --report (a report)"])
@@ -251,10 +261,10 @@ class Edges(StartTest):
         code, out, _ = self.run_map("start")
         parts = self.parts(out)
         skipped = ["Skipped: the map has no usable connector."]
-        self.assertEqual(list(parts), ["Intake", "Drift", "Code check", "Check"])
+        self.assertEqual(list(parts), ["Read", "Intake", "Drift", "Code check", "Check"])
         self.assertEqual([parts["Intake"], parts["Drift"], parts["Code check"]], [skipped] * 3)
         check_code, check_out, _ = self.run_map("check")
-        self.assertEqual(parts["Check"], check_out.splitlines())
+        self.assertEqual(parts["Check"], absolute(check_out.splitlines()))
         self.assertTrue(any("no Connector line" in line for line in parts["Check"]), parts["Check"])
         self.assertEqual(code, check_code)
         self.assertEqual(self.ran(), [])
@@ -271,10 +281,10 @@ class Edges(StartTest):
             "**Status:** OPEN", "**Status:** DIAGNOSING").replace("**Started:**", "**Diagnosed by:** debug-fake · **Started:**"))
         code, out, _ = self.run_map("start")
         parts = self.parts(out)
-        self.assertEqual(list(parts), ["Check"])
+        self.assertEqual(list(parts), ["Read", "Check"])
         self.assertIn("Next: DIAGNOSING (run /debug-fake 009)", parts["Check"])
         check_code, check_out, _ = self.run_map("check")
-        self.assertEqual(parts["Check"], check_out.splitlines())
+        self.assertEqual(parts["Check"], absolute(check_out.splitlines()))
         self.assertEqual(code, check_code)
         self.assertEqual(self.ran(), [])
 
@@ -286,6 +296,73 @@ class Edges(StartTest):
                 self.assertEqual(out, "")
                 self.assertIn("effort_map <effort folder> check", err)
         self.assertEqual(self.ran(), [])
+
+
+class ReadPart(StartTest):
+    """`## Read`: every file session start reads, as an absolute path, so no step needs a cd or
+    a glob (021 F3); and a warning when the home repo is behind its origin branch (021 F9)."""
+
+    def git(self, *args, cwd):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main",
+                        *args], cwd=cwd, check=True, capture_output=True)
+
+    def move_to_repo(self, repo):
+        """The effort at <repo>/.claude/efforts/009-holds, as a shared-doc root holds it."""
+        target = repo / ".claude" / "efforts" / "009-holds"
+        target.parent.mkdir(parents=True)
+        self.effort.rename(target)
+        self.effort = target
+        return repo / ".claude" / "context"
+
+    def test_bare_effort_lists_the_map_header(self):
+        _, out, _ = self.run_map("start")
+        self.assertEqual(self.parts(out)["Read"], [f"{self.effort.resolve()}/MAP.md (lines 1-5: the header)"])
+
+    def test_lists_effort_and_context_files_absolute(self):
+        repo = pathlib.Path(self.tmp.name) / "app"
+        context = self.move_to_repo(repo)
+        context.mkdir()
+        for name in ("GLOSSARY.md", "PLANNING-RULES.md"):
+            (context / name).write_text("x\n")
+        for name in ("SESSION.md", "ORIENTATION.md"):
+            (self.effort / name).write_text("x\n")
+        effort, ctx = self.effort.resolve(), context.resolve()
+        _, out, _ = self.run_map("start")
+        self.assertEqual(self.parts(out)["Read"], [
+            f"{effort}/SESSION.md", f"{effort}/ORIENTATION.md", f"{effort}/MAP.md (lines 1-5: the header)",
+            f"{ctx}/GLOSSARY.md", f"{ctx}/PLANNING-RULES.md"])
+        (context / "GLOSSARY.md").unlink()
+        (context / "CONTEXT.md").write_text("x\n")
+        (context / "RELATED-REPOS.md").write_text("x\n")
+        _, out, _ = self.run_map("start")
+        self.assertEqual(self.parts(out)["Read"][3:], [
+            f"{ctx}/CONTEXT.md (move it to GLOSSARY.md first)", f"{ctx}/RELATED-REPOS.md",
+            f"{ctx}/PLANNING-RULES.md"])
+
+    def test_check_read_lines_are_absolute(self):
+        _, out, _ = self.run_map("start")
+        reads = [l for l in self.parts(out)["Check"] if l.startswith("Read: ")]
+        self.assertTrue(reads)
+        self.assertFalse([l for l in reads if "~" in l], reads)
+        self.assertIn(f"{HOME}/.agents/skills/planning-loop/LOOP.md", reads[0])
+
+    def test_warns_when_the_home_repo_is_behind_origin(self):
+        origin = pathlib.Path(self.tmp.name) / "origin"
+        origin.mkdir()
+        self.git("init", cwd=origin)
+        self.git("commit", "--allow-empty", "-m", "one", cwd=origin)
+        repo = pathlib.Path(self.tmp.name) / "app"
+        self.git("clone", str(origin), str(repo), cwd=self.tmp.name)
+        self.move_to_repo(repo)
+        _, out, _ = self.run_map("start")
+        self.assertFalse([l for l in self.parts(out)["Read"] if l.startswith("Warning:")])
+        self.git("commit", "--allow-empty", "-m", "two", cwd=origin)
+        self.git("commit", "--allow-empty", "-m", "three", cwd=origin)
+        self.git("fetch", cwd=repo)
+        _, out, _ = self.run_map("start")
+        self.assertEqual(self.parts(out)["Read"][-1],
+                         f"Warning: {repo.resolve()} is 2 commits behind origin/main (as of its last fetch). "
+                         "Writers and cold readers read a worktree of origin/main (WRITE.md, Writers rule 10).")
 
 
 class CheckUnchanged(StartTest):

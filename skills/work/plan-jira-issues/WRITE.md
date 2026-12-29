@@ -46,7 +46,7 @@ issue-content's CONTENT.md).
 | M1 | Description sections appear in the jira-formats order; a section that doesn't apply is absent, never "N/A" |
 | M2 | The opening (text before the first section) is 1-5 sentences |
 | M4 | Blocked by has one line per blocker, `KEY: what it provides`, matching the map's Blocked by exactly, and every key is RELEASED |
-| M5 | No placeholders (`{...}` outside code, `TBD`, `#n` issue numbers), PENDING, strikethrough (`-text-`), or "updated" markers |
+| M5 | No placeholders (`{...}` outside code, `TBD`, `#n` issue numbers), effort ids (requirement, decision, question, or finding numbers such as `R3`, `D12`, `Q7`, `F2`, or `effort 021`), PENDING, strikethrough (`-text-`), or "updated" markers |
 | M7 | Test criteria are plain "Should..." bullets, none starting with a test-type label (`Unit:`, `Integration:`, `E2E:`, `Manual:`, `[unit]`, and similar) |
 | M8 | Every parent criterion is assigned to exactly one technical task, word for word; test criteria carry the `Test:` prefix |
 | M9 | Every task is 3h or 6h and has a Merge check, except in setup slices and investigations, which have no Merge check |

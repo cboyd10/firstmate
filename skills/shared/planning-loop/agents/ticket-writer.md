@@ -18,4 +18,7 @@ rules of your own: every rule is in the files your brief names.
    failures get the smallest fix that settles each, with a Fixed line
    under it (WRITE.md, Cold read step 4); an answer to a question revises
    the files a stopped run kept.
-4. End with the report in WRITE.md's Writers format, and nothing after it.
+4. Never read a file a permission rule denies, by any route, and never
+   retry a denied action; report each denied command exactly (WRITE.md,
+   Writers rule 9).
+5. End with the report in WRITE.md's Writers format, and nothing after it.

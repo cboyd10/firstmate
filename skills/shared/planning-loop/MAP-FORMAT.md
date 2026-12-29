@@ -33,8 +33,8 @@ Line one of each file is an audience comment. Each fact has one home.
   deletes them.
 - **Answerer lists:** the list file an answerer in the connector's
   `answerers` names, under `attachments/`, written only
-  when the planner asks and regenerated whole from the map each time (format
-  below).
+  when the planner asks and regenerated whole from the map each time, with
+  its planner-only companion (format below).
 
 ## MAP.md
 
@@ -253,15 +253,33 @@ Derived: {date} at commit {short-hash}
 
 ## Answerer lists
 
-One file per answerer that has one (the connector's `answerers` names it).
-Business language only: no decision IDs, ticket ids, or code. Per question:
+One file per answerer that has one (the connector's `answerers` names it),
+written for the people who answer it. Business language only: no question
+ids, decision ids, ticket ids, "new" markers, or code. Each item is one plain
+question with enough context for someone who wasn't in the planning to
+answer it, never a multiple choice. Items are grouped under a `#` heading
+per sub-group of the answerer when the connector's `answerers` names how it
+splits (one group when it doesn't). Per question:
 
 ```markdown
-## {The question}
+## {The question, in one plain sentence}
+
+{The context the person answering needs: what the work is, and what they'd
+see or decide.}
 
 **Why it matters:** {...}
 **What we're doing for now:** {the interim, if any}
 **If the answer is different:** {what changes}
+```
+
+Beside it, a planner-only companion, `{list file}` with `-key` before its
+`.md` (`attachments/questions-key.md` for `attachments/questions.md`), is
+regenerated with it and never sent: one line per question, in the list's
+order, keying it to the map:
+
+```markdown
+<!-- Audience: planner only. Never sent with the list. -->
+- {the question's first words} → Q12 (blocks #3, #5)
 ```
 
 ## Repo-level files

@@ -34,13 +34,15 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
    background when your tool can; otherwise wait for its report before
    doing anything else. While it runs on #n, checkpoint with
    `effort_map check --writing <n>`, which offers only these:
+   - **RELEASE** of READY tickets other than #n, as usual: the writer
+     touches neither them nor the map.
    - **SIGN OFF** on another draft: present it and take an approval or
      "Later". Check a feedback verdict and ask its questions as usual;
      its rewrite run starts once #n is recorded, ahead of the next rule.
    - **GRILL:** ask and record as usual.
 
-   Everything else waits for the report: intake, RELEASE, and any other
-   writer run. When the report comes, finish the question or verdict in
+   Everything else waits for the report: intake and any other writer
+   run. When the report comes, finish the question or verdict in
    progress and record it, then run steps 9 and 10 for #n before
    anything else. When an answer recorded during the run reshaped #n or
    superseded a decision it rests on, discard the run's files instead
@@ -79,6 +81,8 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
    Effort folder: <absolute path>
    Ticket:        #<n>
    Connector:     <name>
+   Repo:          <absolute path of the clone to read code in: the home
+                  repo, or its origin worktree (rule 10)>
    Read first:    this file, issue-content's CONTENT.md, and the connector's
                   write and breakdown files, as paths; its format, as a path
                   or "load the <name> skill"
@@ -99,7 +103,28 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
                 write file lists them)
    Sources:     file:line and Dn behind the ticket's facts
    Checks:      judgment checks and lint, with results
+   Denied:      each denied command, exactly as run, or none
    ```
+
+9. **Denied actions.** Never read a file a permission rule denies, by
+   any route: Read, `cat`, `grep --include`, `git show`, or a script. A
+   fact the ticket needs from such a file (a config value, say) is a
+   question for the planner (rule 5). Give each Bash call one purpose,
+   and make an edit in a call of its own, never chained with a read or a
+   check, so a denial can't take an edit with it. When an action is
+   denied, never retry it, narrowed or by another route: record the
+   exact command under Denied and go on, or stop on the question it
+   leaves.
+10. **Current code.** Writers and cold readers read the code as the
+    home repo's origin branch has it, never through `git show`. When
+    `effort_map start` or `cold_read_check --brief` prints a `Warning:`
+    that the checkout is behind its origin branch, the main session
+    makes one worktree of that branch for the session: run
+    `~/.agents/skills/worktree-conventions/scripts/worktree_path
+    origin-<branch>`; when the path is free, `git -C <repo> worktree add
+    -b origin-<branch> <path> origin/<branch>`; when it's reused, `git -C
+    <path> merge --ff-only origin/<branch>`. Name that path on every
+    writer brief's Repo line and in `cold_read_check --brief --repo`.
 
 ## Procedure
 
@@ -109,9 +134,9 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
    questions it waits on with their interims. Don't grep the map or
    DECISIONS.md for these, and read nothing else in the effort folder but
    your own ticket's files.
-2. **Read the code** it touches: the files the change lands in, the pattern
-   to copy, and the shared code a change could break, plus anything the
-   connector's write file adds. Read them
+2. **Read the code** it touches, in the brief's Repo: the files the
+   change lands in, the pattern to copy, and the shared code a change
+   could break, plus anything the connector's write file adds. Read them
    inline, greps included; a writer never sends a search subagent.
 3. **Load the rules.** Read the README.md of each ruleset the connector's
    `rulesets` lists, then the layer
@@ -172,7 +197,8 @@ and one for each SIGN OFF rewrite; no second reader checks a fix (step
    `cold-read/<n>-ticket.md`, and prints the reader's brief
    (issue-content's `COLD-READ.md`, Brief). The brief's repo is the home
    repo; add `--repo <clone>` when the connector's write file says the
-   ticket's code lands in another.
+   ticket's code lands in another, or the origin worktree when it warns
+   the checkout is behind its origin branch (Writers rule 10).
 2. **Read.** Start a fresh `cold-reader` agent with that brief, word for
    word (step 5's retry adds only the printed problems): never the
    writer, never an earlier reader, and never a planning agent or plan

@@ -232,7 +232,6 @@ sections appear.
 ## Trigger
 ## Known so far
 ## Rough size
-## Origin
 ```
 
 The title and the sections are posted; the Labels line becomes the label.

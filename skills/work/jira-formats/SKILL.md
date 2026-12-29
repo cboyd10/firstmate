@@ -274,7 +274,6 @@ h3. Why deferred
 h3. Trigger
 h3. Known so far
 h3. Rough size
-h3. Origin
 ```
 
 An effort that adopts it removes the label; from then on it is a reserved

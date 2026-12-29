@@ -54,7 +54,7 @@ This skill's files, in `~/.agents/skills/plan-jira-issues/`:
   mechanical and Jira judgment checks, and the cold read's pass rule
   (`write`, `lint`, `cold_read`).
 - `RELEASE.md`: how issues reach Jira and are read back: the epic
-  (`container`), what's presented, the keys, and the target line
+  (`container`), the Jira project (a `session-start` hook), what's presented, the keys, and the target line
   (`release`), verify (`verify`), "Pasted" (the combined verdict), intake
   (`intake`, `fingerprint`), keys that don't match (`identity`), status and
   reopen (`status`, `reopen`, `reserved_id`, `description`), done
@@ -64,6 +64,10 @@ This skill's files, in `~/.agents/skills/plan-jira-issues/`:
 - `BREAKDOWN-CASES.md`: worked cases the breakdown rules must reproduce.
 - `~/.agents/skills/jira-formats/SKILL.md` (`format`): issue templates,
   section rules, estimates, and Jira markup.
+
+**SQL for the planner.** SQL you hand the planner to run by hand (to check
+data while grilling, say) follows team-ruleset's SQL-12
+(`~/.agents/skills/team-ruleset/oracle-sql.md`).
 
 **Scripts.** `L=~/.agents/skills/planning-loop/scripts` (LOOP.md) and
 `C=~/.agents/skills/plan-jira-issues/scripts`: `jira_lint`, which

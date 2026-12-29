@@ -30,3 +30,15 @@ constraint would refuse, say), put that SQL in the issue: the Implementation gui
 testing setup for the tester, each naming the database it runs on. Before changing shared dev data, the
 developer tells the team, so no one is confused when their work breaks. The tester works alone in test and
 needn't.
+
+### SQL-12 · SQL a person runs by hand in a database console runs there as written: a schema prefix on every table, and no DEFINE, `&` variables, or SQL*Plus commands
+
+draft · always · added 2026-12-29 · from: maintainer (planning sessions, 2026-12-11 to 2026-12-22)
+
+Why: the person runs it as themselves in IntelliJ's database console, where a table without its schema
+prefix doesn't resolve and DEFINE, `&` substitution, and SQL*Plus commands don't work. A guessed column
+name fails with ORA-00904 and costs a round trip.
+
+Instead: read every column name from the entity or the DDL, never from memory. Combine the checks into one
+SELECT where one query can answer them. Give the full SQL as the reply's last block, every time it changes,
+never only a description of the fix.

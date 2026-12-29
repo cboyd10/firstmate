@@ -11,6 +11,9 @@ Usage:
 (without the audience comment, the file's own `**Field:**` lines, `## Review`,
 or `## Attachments`) and prints the reader's brief. The repo is the home repo
 (the one holding the effort folder) unless --repo names another clone.
+When the repo's checkout is behind its upstream branch (as of its last
+fetch), a `Warning:` line on stderr says to brief the reader on a worktree
+of that branch instead; the brief on stdout is unchanged.
 
 --report checks a reader's JSON report (cold-read/<n>.json) against
 COLD-READ.md's schema and base pass rule, then the connector's `cold_read` value
@@ -134,6 +137,10 @@ def cmd_brief(m, num, repo):
     if not repo.is_dir():
         raise Refused(f"--repo {repo} isn't a folder.")
     syntax = m.connector.ticket.get("heading_syntax", "##")
+    warning = effort_map.behind_warning(
+        repo, "Brief the reader on a worktree of {upstream}: run --brief again with --repo <it>")
+    if warning:
+        print(warning, file=sys.stderr)
     return BRIEF.format(ticket=copy.resolve(), repo=repo, syntax=syntax)
 
 

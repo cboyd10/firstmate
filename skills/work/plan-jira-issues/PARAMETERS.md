@@ -39,7 +39,10 @@ Besides the planner:
 
 - **customer group:** the business people the effort serves. A question
   ANSWERED BY them is a customer question. Its list file is
-  `attachments/customer-questions.md` (MAP-FORMAT.md, Answerer lists).
+  `attachments/customer-questions.md` (MAP-FORMAT.md, Answerer lists),
+  grouped by customer sub-group: the office or role that owns the answer
+  (ask the planner which sub-group when the map doesn't say). Its
+  planner-only companion is `attachments/customer-questions-key.md`.
   WAITING never offers a customer question for take-back.
 
 ## Investigations

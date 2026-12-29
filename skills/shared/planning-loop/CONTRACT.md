@@ -31,14 +31,14 @@ and may waive the outside slots.
 | `description` | required if outside | the command printing one released ticket's current description | RECONCILE, WRITE |
 | `reopen` | required if outside | how an unstarted released ticket is held while it's rewritten | RECONCILE |
 | `intake` | optional | the session-start report command, and what to do when the target can't be reached | Session start |
-| `container` | optional | the target's group for one effort's tickets, its map label, and when RELEASE asks for it | RELEASE step 1, the map header |
+| `container` | optional | the target's group for one effort's tickets, its map label, and when it's asked for: as soon as the map has two tickets (CHART step 8, SIGN OFF), at the latest at RELEASE | CHART step 8, SIGN OFF, RELEASE step 1, the map header |
 | `reserved_id` | optional | how a released id is reused for its rewrite | RECONCILE, the target line |
 | `fingerprint` | optional | the command printing every released ticket as the target holds it, one JSON line each: `{"id", "title", "text", "subtasks": [{"key", "type", "summary", "description", "estimate_hours"}]}`, with an optional `unplanned` list of sub-tasks the target added after release (read by the code check, never fingerprinted); `estimate_hours` is null where an estimate isn't planned | Session start (`effort_map drift`), RELEASE step 4, the `source_drift` check |
 | `source_drift` | optional | the code check: files the tickets cite that changed since the map's `Code checked` | Session start, RECONCILE, CHART step 8 |
 | `done_signal` | optional | how intake says every ticket is done | CLOSE |
 | `delegated` | optional | a question handed to someone as a ticket: its kind, its Answered by text, and its take-back | GRILL step 5, WAITING step 3, breakdown |
 | `cold_read` | optional | the cold read's pass rules beyond issue-content's base rule: the ticket sections the reader's plan must match, and whether a mismatch fails or is flagged | WRITE (WRITE.md step 9), and again after each SIGN OFF rewrite |
-| `defer` | optional | how a deferred issue is written, presented, and released, and its `run`: the command listing open deferred issues, one `<id> · <title> · <origin>` line each (no lines when none; exit 3 with one line when the target can't be reached, exit 4 with one line naming what it needs) | DEFER, CHART step 3, CLOSE step 2 |
+| `defer` | optional | how a deferred issue is written, presented, and released, and its `run`: the command listing open deferred issues, one `<id> · <title>` line each (no lines when none; exit 3 with one line when the target can't be reached, exit 4 with one line naming what it needs) | DEFER, CHART step 3, CLOSE step 2 |
 | `adopt` | required if `defer` | how an adopted deferred issue loses its deferred mark and is held for its rewrite | Adopt step 3 |
 
 ## connector.json

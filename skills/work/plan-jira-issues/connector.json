@@ -46,5 +46,8 @@
     "defer":        {"file": "RELEASE.md#Defer", "run": "jira_intake --deferred"},
     "adopt":        {"file": "RELEASE.md#Adopt"}
   },
-  "bends": []
+  "bends": [
+    {"kind": "hook", "point": "session-start", "do": "RELEASE.md#Jira project",
+     "reason": "Defer and the epic need the project; ask for it before it's guessed."}
+  ]
 }
