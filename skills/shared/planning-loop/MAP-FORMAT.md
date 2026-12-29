@@ -17,6 +17,7 @@ Line one of each file is an audience comment. Each fact has one home.
 | `ORIENTATION.md` | `<!-- Audience: agent. Regenerated; a map, not truth. -->` | regenerated when re-oriented |
 | `issues/` | `<!-- Audience: team. DRAFT or READY; deleted on release. -->` in each file | one file per DRAFT or READY ticket |
 | `attachments/` | (no comment in binary or HTML files) | deleted with the ticket that lists them |
+| `attachments/notes/{n}.md` | `<!-- Audience: agent. Carried notes on one ticket. -->` | one per ticket with carried notes; read only when `check` names it |
 | `cold-read/` | (none: a ticket copy and JSON reports) | the cold read's files per ticket, `<n>-ticket.md` and `<n>-r<k>.json`; only when the connector fills `cold_read`; deleted with the ticket at release |
 
 - **Slug:** `NNN-<name>`. NNN is the next number among the repo's efforts,
@@ -31,6 +32,11 @@ Line one of each file is an audience comment. Each fact has one home.
   `attachments/` (a debug connector's `attachments/DIAGNOSIS.md` and
   `attachments/evidence/`). No ticket lists them, so RELEASE never
   deletes them.
+- **Ticket notes:** `attachments/notes/{n}.md` holds the carried notes
+  about ticket #n (a sign-off flag, a note for an unwritten ticket), so
+  SESSION.md stays small. No ticket lists it. `effort_map check` adds it
+  to its `Read:` lines only when #n is the rule's target; never read it
+  whole at session start.
 - **Answerer lists:** the list file an answerer in the connector's
   `answerers` names, under `attachments/`, written only
   when the planner asks and regenerated whole from the map each time (format
@@ -211,7 +217,9 @@ One entry per decision, appended:
 
 Rewritten whole from this template at every checkpoint, never appended to.
 It holds only what the map doesn't already say: no history and no release
-results, under 40 lines. The one log is writer discards. Before rewriting, move anything in the
+results, at most 40 lines and 4 KB (4096 bytes); `effort_map check` fails
+either. The one log is writer discards. Notes about one ticket go in
+`attachments/notes/{n}.md`, not here; only the planner's to-dos stay. Before rewriting, move anything in the
 old file that isn't recorded elsewhere: a decision to DECISIONS.md, state
 to MAP.md. `Notes for skill changes` carry over until the planner clears them.
 Nothing else is kept.

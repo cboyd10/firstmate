@@ -105,6 +105,40 @@ class JiraReadLines(DispatchTest):
         self.assertEqual(self.check()[1], [f"Read: {LOOP}LOOP.md (4 · WRITE), then {LOOP}WRITE.md"])
 
 
+class TicketNotes(DispatchTest):
+    """MAP-FORMAT.md: a ticket's carried notes, attachments/notes/{n}.md, are read only
+    when that ticket is the rule's target and the file exists."""
+    def notes(self, num):
+        path = self.dir / "attachments" / "notes" / f"{num}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("- a sign-off flag\n")
+        return f"Read: {path}"
+
+    def test_target_notes_are_read_last(self):
+        line = self.notes(2)
+        nxt, lines = self.check()
+        self.assertEqual(nxt, "Next: WRITE #2")
+        self.assertEqual(lines[-1], line)
+        self.assertEqual(len(lines), 3)
+
+    def test_no_notes_file_adds_nothing(self):
+        self.notes(3)
+        self.assertEqual(len(self.check()[1]), 2)
+
+    def test_sign_off_target_notes_without_a_connector(self):
+        line = self.notes(2)
+        self.edit_map("**Connector:** plan-jira-issues · ", "")
+        (self.dir / "issues" / "2-show-holds.md").write_text(ISSUE)
+        self.set_state(2, "DRAFT")
+        self.assertEqual(self.check()[1], [f"Read: {LOOP}LOOP.md (3 · SIGN OFF)", line])
+
+    def test_a_question_or_gap_check_target_reads_no_notes(self):
+        self.notes(2)
+        self.assertEqual(self.em.ticket_targets("GAP CHECK (since R1 and #2)"), [])
+        self.assertEqual(self.em.ticket_targets("GRILL Q2"), [])
+        self.assertEqual(self.em.ticket_targets("RELEASE #2, #3"), [2, 3])
+
+
 class PathsExist(DispatchTest):
     def test_every_read_path_and_heading_exists(self):
         connector = self.em.connector

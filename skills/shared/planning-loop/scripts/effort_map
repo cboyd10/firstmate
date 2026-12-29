@@ -37,9 +37,10 @@ start    session start's checks in one call, each part under its own
 check    map consistency (the Connector line, R targets, Q Blocks, Ready to
          release, file presence, no Review in READY files, duplicate IDs,
          Key cells against the id pattern, Rests on and Interim decisions,
-         SESSION.md length), then `Next: {RULE} {target}` by LOOP.md's loop
-         table and pick orders, then `Read:` lines (the files that rule
-         reads) and a `Bend:` line for each connector bend on it. It can't
+         SESSION.md length and size), then `Next: {RULE} {target}` by
+         LOOP.md's loop table and pick orders, then `Read:` lines (the
+         files that rule reads, and a target ticket's attachments/notes/
+         file when it exists) and a `Bend:` line for each connector bend on it. It can't
          see intake, so it never prints RECONCILE, and it doesn't judge
          breakdown triggers.
          With --writing n (a writer is running on #n), Next is only SIGN
@@ -139,6 +140,7 @@ NO_ID = re.compile(r"(?!)")  # matches nothing: a map with no connector has no i
 READY_NAMES = ("Ready to release", "Ready to paste")
 NONE_CELLS = {"", "—", "-", "–", "none"}
 SESSION_LIMIT = 40
+SESSION_BYTES = 4096
 FINGERPRINTS = "Released fingerprints"
 FINGERPRINT_LINE = re.compile(r"^- #(\d+) · (\S+) · ((?:[0-9a-f]{4} ?)+)$")
 
@@ -1130,6 +1132,9 @@ def check_problems(m):
         count = len(session.read_text(encoding="utf-8").splitlines())
         if count > SESSION_LIMIT:
             problems.append(f"SESSION.md is {count} lines, over {SESSION_LIMIT}.")
+        size = session.stat().st_size
+        if size > SESSION_BYTES:
+            problems.append(f"SESSION.md is {size} bytes, over {SESSION_BYTES}.")
     return problems
 
 
@@ -1288,6 +1293,24 @@ def slot_refs(c, slot):
     return refs
 
 
+TICKET_RULES = ("RELEASE", "SIGN OFF", "WRITE")
+
+
+def ticket_targets(next_text):
+    """The ticket numbers a `Next:` text targets: only RELEASE, SIGN OFF, and WRITE target
+    tickets (`RELEASE #2, #3` targets two)."""
+    first = next_text.split(";")[0]
+    if not rules_of(first) or rules_of(first)[0] not in TICKET_RULES:
+        return []
+    return [int(n) for n in re.findall(r"#(\d+)", first)]
+
+
+def notes_lines(m, next_text):
+    """MAP-FORMAT.md: a target ticket's carried notes file, when it exists."""
+    paths = [m.dir / "attachments" / "notes" / f"{n}.md" for n in ticket_targets(next_text)]
+    return [f"Read: {p}" for p in paths if p.is_file()]
+
+
 def dispatch_lines(m, next_text):
     rules = rules_of(next_text)
     if not rules:
@@ -1297,7 +1320,7 @@ def dispatch_lines(m, next_text):
     out = ["Read: " + ", then ".join(machine)]
     c = m.connector
     if not c:
-        return out
+        return out + notes_lines(m, next_text)
     files, skills = {}, []
     for slot in [s for r in rules for s in RULES[r][2]]:
         for path, heading in slot_refs(c, slot):
@@ -1313,6 +1336,7 @@ def dispatch_lines(m, next_text):
     parts += [f"load the {s} skill" for s in skills]
     if parts:
         out.append("Read: " + "; ".join(parts))
+    out += notes_lines(m, next_text)
     owned = {b for r in rules for b in RULES[r][3]}
     out += [bend_line(bend) for bend in c.bends if bend_where(bend) in owned]
     return out
