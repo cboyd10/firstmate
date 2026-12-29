@@ -71,15 +71,24 @@ Run once per session, in order:
    session, before the first question. In this flow, domain-modeling records ADR candidates in the
    effort's DECISIONS.md (format in MAP-FORMAT.md), never as ADR files.
 3. **Read**, from the shared-doc root:
-   - for the effort (skip for CHART): read SESSION.md and ORIENTATION.md,
-     and only MAP.md's header (the lines above `## Ready to release`, or
+   - for the effort (skip for CHART): read SESSION.md first. When it says
+     `Questions only: yes`, ask "Last session was questions only. Is this
+     one too?" before any other read. Then read ORIENTATION.md, and only
+     MAP.md's header (the lines above `## Ready to release`, or
      `## Ready to paste` on an older map). Read any other map section
      when the step that needs it starts (`grep -n '^## '` for its
-     lines), never the whole map;
+     lines), never the whole map. Never read `attachments/notes/` files
+     here: `check` names a ticket's notes when that ticket is its target;
    - `.claude/context/GLOSSARY.md`, moving it from CONTEXT.md first if
      needed (domain-modeling's "Moving from CONTEXT.md");
    - `.claude/context/RELATED-REPOS.md` and `.claude/context/PLANNING-RULES.md`
      if they exist, and the map's `## Planning rules`.
+
+   **Light start.** In a questions-only session the planner has confirmed,
+   skip ORIENTATION.md and RELATED-REPOS.md, and don't read GLOSSARY.md
+   whole: grep it for each term as it comes up. When a question needs
+   code context, grep ORIENTATION.md for that ticket's area. Every other
+   read in this step is kept.
 4. **Intake** (skip for CHART):
    - Ask "Anything new since {the map's Updated date}?"
    - Run `effort_map <effort folder> start`, once, and keep its output
@@ -101,8 +110,9 @@ Run once per session, in order:
 order, whatever its mode (a questions-only session included), even when
 an earlier session that day ran it or found nothing. A step is skipped
 only where its own text says so: CHART skips the effort reads and
-intake, a `defer` argument stops after Defer, and `start` skips what the
-map or the connector makes moot and says so under that part's heading.
+intake, a `defer` argument stops after Defer, a questions-only session
+takes step 3's light start, and `start` skips what the map or the
+connector makes moot and says so under that part's heading.
 Nothing else is skipped, shortened, or reordered, and a session never
 decides on its own that a step isn't needed.
 
@@ -162,7 +172,7 @@ naming the rule it passed over, then the next rule the session can take,
 and GRILL's pick puts first the question that would make a candidate
 writable. At session start, when SESSION.md still says
 `Questions only: yes`, ask "Last session was questions only. Is this one
-too?" before the loop runs. When the planner can write, review, and
+too?" before step 3's other reads (Session start step 3). When the planner can write, review, and
 release again, or pauses, name the clean stop (Checkpoint, Stop points).
 
 ## The loop
@@ -419,7 +429,13 @@ on and leave it.
    requirements and tickets added since the last gap check, plus any area
    added to either checklist file since then.
 2. Run the three sweeps (see CHART) over the things added since the last gap
-   check.
+   check, one coverage area at a time. Hand each area's sweep to its own
+   Explore subagent (Claude Code's read-only search agent; never a planning
+   agent or plan mode), whatever the expected file count: give it the area,
+   the things added, and the sweeps, and have it report what it found with
+   file paths. Without subagents, run that sweep inline in the main
+   session. Ask that area's questions as soon as its sweep returns, before
+   the next area's sweep starts.
 3. Record each answer as an R line, not needed, or an open question.
 4. Update the line: `Gap check: {date}, through R{n} and #{n}`.
 
@@ -468,7 +484,10 @@ After every action, in order:
 1. **Save.** Update MAP.md and DECISIONS.md first: state changes through
    `effort_map`, everything else by hand (set the map's Updated date when
    you edit it by hand). Then rewrite SESSION.md whole from its template
-   (MAP-FORMAT.md). Never append to it.
+   (MAP-FORMAT.md). Never append to it. A carried note about one
+   ticket (a sign-off flag, a note for an unwritten ticket) goes in
+   `attachments/notes/{n}.md` instead (MAP-FORMAT.md); SESSION.md keeps
+   only the planner's to-dos.
 2. **Check.** Run `effort_map <effort folder> check`, passing `--set-aside`
    with the drafts set aside this session, `--questions-only` in a
    questions-only session, and `--writing <n>` while a writer runs on #n.

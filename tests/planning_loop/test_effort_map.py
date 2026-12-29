@@ -194,6 +194,10 @@ class Check(EffortMapTest):
         self.assertIn("#2 Rests on D7, which isn't in DECISIONS.md.", out)
         self.assertIn("#4 is used more than once.", out)
         self.assertIn("SESSION.md is 41 lines, over 40.", out)
+        (self.dir / "SESSION.md").write_text(("x" * 199 + "\n") * 21)
+        _, out = self.run_map("check")
+        self.assertIn("SESSION.md is 4200 bytes, over 4096.", out)
+        self.assertNotIn("lines, over", out)
 
     def test_deferred_future_ideas(self):
         scope = ("\n## Out of scope\n\n"
