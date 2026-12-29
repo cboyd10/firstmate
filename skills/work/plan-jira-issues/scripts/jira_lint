@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 jira_lint: the Jira connector's mechanical checks (WRITE.md, Mechanical
-checks M1-M20) and judgment-evidence checks on one ticket file. `effort_map
+checks M1-M22) and judgment-evidence checks on one ticket file. `effort_map
 lint` runs it through connector.json's `lint` slot and passes its output and
 exit code through.
 
@@ -17,9 +17,9 @@ skill's WRITE.md. Prints each problem, or `Issue OK`, then the
 judgment footer. With --file it reads only the given file (a pickup's
 REVISION), refuses one with a `## Review` section, and skips the checks
 that need the map row or the effort folder: M4's match against the map's
-blockers, the kind checks (M9's Merge check, M17), M13, and M14's
-attachment files. M10, M16, and judgment evidence read Review, so they
-don't apply. It prints `Issue OK (standalone)` when clean. Exit 0 when OK, 1 on problems or a refusal, 2 on bad usage.
+blockers, the kind checks (M9's Merge check, M17),
+M13, M14's attachment files, and M22. M10, M16, and judgment evidence read
+Review, so they don't apply. It prints `Issue OK (standalone)` when clean. Exit 0 when OK, 1 on problems or a refusal, 2 on bad usage.
 
 Sections come from issue-content's issue_sections: the file by its `##` headings, the description by its `h3.` headings,
 and the criteria from both. Jira's own parts (technical tasks, estimate
@@ -30,7 +30,9 @@ import importlib.machinery
 import importlib.util
 import json
 import pathlib
+import os
 import re
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -123,8 +125,9 @@ def strip_code(text):
     return re.sub(r"(?ms)^```.*?^```\s*$", blank, text)
 
 
-def code_blocks(text):
-    """[(lang, first line, the nonblank line before the block)] for every {code:lang} block."""
+def code_blocks(text, bodies=False):
+    """[(lang, first line, the nonblank line before the block)] for every {code:lang} block,
+    each with its whole body last when bodies is set."""
     out, lines = [], text.splitlines()
     i = 0
     while i < len(lines):
@@ -135,7 +138,8 @@ def code_blocks(text):
             while j < len(lines) and lines[j].strip() != "{code}":
                 j += 1
             body = lines[i + 1:j]
-            out.append((match.group(1) or "", body[0] if body else "", before))
+            out.append((match.group(1) or "", body[0] if body else "", before)
+                       + (("\n".join(body),) if bodies else ()))
             i = j + 1
         else:
             i += 1
@@ -395,6 +399,10 @@ def lint_problems(m, num, path=None):
             seen[found.group(0)] = seen.get(found.group(0), 0) + 1
     p += [f"M20 {path} has {n} code blocks; one per file." for path, n in seen.items() if n > 1]
 
+    # M22: names in binding sections are in the repo, a blocker, or a new file's code block.
+    if row:
+        p += binding_name_problems(m, described, blocked_text, listed, jira_text)
+
     # Judgment evidence.
     if row:
         p += evidence_problems(m, review, without_review)
@@ -496,6 +504,94 @@ def path_problems(guide, plain, code_paths):
         if name.count("/") == 1 and len(bases.get(base, set())) > 1:
             continue  # parent folder only, because two named files share a name
         p.append(f"M19 {{{{{name}}}}}: a full path appears only in Read these first; elsewhere name the file alone.")
+    return p
+
+
+BINDING_PARTS = ("Required behavior", "Technical requirements", "Test criteria")
+ONE_NAME = re.compile(r"[A-Za-z0-9_$-]+(?:[./][A-Za-z0-9_$-]+)*(?:\(\))?")
+IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+FILE_EXTENSIONS = {"java", "ts", "js", "html", "scss", "css", "sql", "xml", "yaml", "yml", "json",
+                   "properties", "sh", "py", "md", "groovy", "kt"}
+
+
+def git_out(*args):
+    """git's stdout, or None when it exits non-zero."""
+    result = subprocess.run(["git", *args], capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def whole_word(name, text):
+    return re.search(rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])", text, re.I) is not None
+
+
+def related_repos(repo):
+    """The git repos `.claude/context/RELATED-REPOS.md`'s **Path:** lines name."""
+    path = repo / ".claude" / "context" / "RELATED-REPOS.md"
+    if not path.is_file():
+        return []
+    found = []
+    for line in re.findall(r"(?m)^\*\*Path:\*\*\s*(.+?)\s*$", path.read_text(encoding="utf-8")):
+        other = os.path.expanduser(line.strip("`"))
+        if git_out("-C", other, "rev-parse", "--git-dir") is not None:
+            found.append(other)
+    return found
+
+
+def binding_name_problems(m, described, blocked_text, attachments, jira_text):
+    """M22: each one-name {{...}} span in a binding part names something in the repo's tracked
+    files (outside .claude/) or at the HEAD of a related repo, its Blocked by part, or a code
+    block for a new file."""
+    spans = []
+    for part_name, body in described:
+        if part_name not in BINDING_PARTS:
+            continue
+        for span in re.findall(r"\{\{(.*?)\}\}", body):
+            if ONE_NAME.fullmatch(span) and span not in attachments:
+                spans.append((span, part_name))
+    if not spans:
+        return []
+    repo = m.dir.resolve().parents[2]  # <repo>/.claude/efforts/<slug>
+    if (git_out("-C", str(repo), "rev-parse", "--is-inside-work-tree") or "").strip() != "true":
+        return [f"M22 {repo} isn't a git work tree, so binding-section names can't be checked."]
+    others = related_repos(repo)
+
+    def outside_claude(listing):
+        return {pathlib.PurePosixPath(f).name for f in (listing or "").splitlines() if not f.startswith(".claude/")}
+    file_names = outside_claude(git_out("-C", str(repo), "ls-files"))
+    tracked = set((git_out("-C", str(repo), "ls-files") or "").splitlines())
+    for other in others:
+        file_names |= outside_claude(git_out("-C", other, "ls-tree", "-r", "--name-only", "HEAD"))
+    new_blocks = []  # (file name, body) of each code block for a file the repo doesn't track
+    for lang, first, before, body in code_blocks(jira_text, bodies=True):
+        found = PATH_TOKEN.search(before if lang.lower() == "json" else first)
+        if found and found.group(0) not in tracked:
+            new_blocks.append((found.group(0).rsplit("/", 1)[-1], body))
+    in_repo = {}
+
+    def identifier_found(name):
+        if name not in in_repo:
+            in_repo[name] = git_out("-C", str(repo), "grep", "-q", "-w", "-i", "-F", "-e", name,
+                                    "--", ":!.claude") is not None or any(
+                git_out("-C", other, "grep", "-q", "-w", "-i", "-F", "-e", name, "HEAD",
+                        "--", ":!.claude") is not None for other in others)
+        return in_repo[name]
+
+    p = []
+    for span, part_name in spans:
+        bare = span[:-2] if span.endswith("()") else span
+        if bare.rsplit(".", 1)[-1] in FILE_EXTENSIONS and "." in bare:
+            file_name = bare.rsplit("/", 1)[-1]
+            missing = [] if (file_name in file_names or file_name in blocked_text
+                             or any(file_name == name for name, _ in new_blocks)) else [file_name]
+        else:
+            missing = []
+            for name in dict.fromkeys(IDENTIFIER.findall(bare)):
+                if not (identifier_found(name) or whole_word(name, blocked_text)
+                        or any(whole_word(name, body) for _, body in new_blocks)):
+                    missing.append(name)
+        p += [f"M22 {{{{{span}}}}} in {part_name}: {name} isn't in the repo; name it in its blocker's "
+              f"Blocked by line, or add it in an Implementation guide code block for a new file."
+              for name in missing]
     return p
 
 

@@ -345,6 +345,120 @@ class Standalone(LintTest):
         self.assertEqual((code, out.getvalue().split(":")[0]), (1, "Refused"))
 
 
+class BindingNames(support.GitRepoMixin, LintTest):
+    """M22: names in binding sections are in the repo, a blocker, or a new file's code block."""
+
+    MISSING = ("M22 {span} in {part}: {name} isn't in the repo; name it in its blocker's Blocked by line, "
+               "or add it in an Implementation guide code block for a new file.")
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.dir.parents[2]
+        self.git(self.root, "init", "-q", "-b", "main")
+        service = self.root / "holds-api/src/main/java/HoldService.java"
+        service.parent.mkdir(parents=True)
+        service.write_text("class HoldService { List<Hold> findOpen() {} }\n")
+        self.git(self.root, "add", "-A")
+
+    def with_requirements(self, *lines, text=GOOD):
+        tr = "h3. Technical requirements\n" + "\n".join(f"# {l}" for l in lines) + "\n\n"
+        return text.replace("h3. Implementation guide", tr + "h3. Implementation guide", 1)
+
+    def m22(self, lines):
+        return [l for l in lines if l.startswith("M22")]
+
+    def test_missing_name_fails(self):
+        code, lines = self.lint(self.with_requirements("Build dates with {{TermDate.of()}}."))
+        self.assertIn(self.MISSING.format(span="{{TermDate.of()}}", part="Technical requirements",
+                                          name="TermDate"), lines)
+        self.assertEqual(code, 1)
+        text = GOOD.replace('* With no holds, the page says "No holds."',
+                            '* With no holds, the page says "No holds."\n* The script {{059-term-date.sql}} runs.')
+        _, lines = self.lint(text)
+        self.assertIn(self.MISSING.format(span="{{059-term-date.sql}}", part="Required behavior",
+                                          name="059-term-date.sql"), lines)
+
+    def test_found_names_pass_in_any_case(self):
+        _, lines = self.lint(self.with_requirements("Call {{holdservice.FINDOPEN()}} in {{HoldService.java}}."))
+        self.assertEqual(self.m22(lines), [], "\n".join(lines))
+
+    def test_names_only_under_claude_fail(self):
+        (self.root / ".claude/context").mkdir(parents=True)
+        (self.root / ".claude/context/notes.md").write_text("TermDate\n")
+        self.git(self.root, "add", "-A")
+        _, lines = self.lint(self.with_requirements("Use {{TermDate}}."))
+        self.assertEqual(len(self.m22(lines)), 1, "\n".join(lines))
+
+    def test_blocker_names_it(self):
+        text = self.with_requirements("Use {{TermDate}}.").replace(
+            "PROJ-2: the project the page lives in", "PROJ-2: the project the page lives in, and TermDate")
+        _, lines = self.lint(text)
+        self.assertEqual(self.m22(lines), [], "\n".join(lines))
+
+    def test_new_files_code_block_adds_it(self):
+        block = ("{code:java}\n// holds-api/src/main/java/TermDate.java\nclass TermDate {}\n{code}\n\n"
+                 "h3. Test criteria")
+        text = self.with_requirements("Use {{TermDate}}.").replace("h3. Test criteria", block, 1)
+        _, lines = self.lint(text)
+        self.assertEqual(self.m22(lines), [], "\n".join(lines))
+        text = self.with_requirements("Use {{TermDate}}.").replace(
+            "List<Hold> list() { return repo.findOpen(); }", "TermDate list() { return null; }")
+        _, lines = self.lint(text)
+        self.assertEqual(len(self.m22(lines)), 1, "\n".join(lines))
+
+    def test_related_repo_head_holds_it(self):
+        other = self.repo(pathlib.Path(self.tmp.name) / "terms")
+        self.commit(other, "src/TermDate.java", "class TermDate {}\n")
+        (self.root / ".claude/context").mkdir(parents=True)
+        (self.root / ".claude/context/RELATED-REPOS.md").write_text(
+            f"# Related repos\n\n## Terms\n\n**Path:** {other}\n\n## Gone\n\n**Path:** /no/such/repo\n")
+        _, lines = self.lint(self.with_requirements("Use {{TermDate}} from {{TermDate.java}}."))
+        self.assertEqual(self.m22(lines), [], "\n".join(lines))
+
+    def test_skipped_spans(self):
+        _, lines = self.lint(self.with_requirements(
+            "Run {{SELECT COUNT(\\*) FROM holds}} on {{/holds/:id}}, as {{hold-list-mockup.png}} shows."))
+        self.assertEqual(self.m22(lines), [], "\n".join(lines))
+
+    def test_good_issue_unchanged(self):
+        code, lines = self.lint()
+        self.assertEqual(lines, ["Issue OK", "Judgment checks are yours (WRITE.md step 8)."], "\n".join(lines))
+        self.assertEqual(code, 0)
+
+    def test_j33_is_a_judgment_number(self):
+        self.assertIn(33, em.judgment_numbers())
+
+    def test_help_names_m22(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            em.main(["jira_lint", "--help"])
+        self.assertIn("checks M1-M22", out.getvalue())
+        self.assertIn("M13, M14's attachment files, and M22.", out.getvalue())
+
+
+class BindingNamesWithoutGit(LintTest):
+    def test_not_a_work_tree_prints_once(self):
+        text = GOOD.replace("h3. Implementation guide",
+                            "h3. Technical requirements\n# Use {{TermDate}} and {{TermWeek}}.\n\n"
+                            "h3. Implementation guide", 1)
+        code, lines = self.lint(text)
+        root = self.dir.resolve().parents[2]
+        self.assertEqual([l for l in lines if l.startswith("M22")],
+                         [f"M22 {root} isn't a git work tree, so binding-section names can't be checked."])
+        self.assertEqual(code, 1)
+
+    def test_file_mode_runs_no_m22(self):
+        text = GOOD[:GOOD.index("\n## Review")] + "\n"
+        text = text.replace("h3. Implementation guide",
+                            "h3. Technical requirements\n# Use {{TermDate}}.\n\nh3. Implementation guide", 1)
+        path = pathlib.Path(self.tmp.name) / "revision.md"
+        path.write_text(text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            em.main(["jira_lint", "--file", str(path)])
+        self.assertNotIn("M22", out.getvalue())
+
+
 class EstimateTableDrift(unittest.TestCase):
     """effort_map's estimate arithmetic matches jira-formats' Estimates section."""
 

@@ -166,3 +166,4 @@ Cold read: pass, 0 questions, 1 assumption, sonnet
 * J26: "Sort in the query, not in the browser"
 * J31: n/a: no criterion states a measurable outcome
 * J32: n/a: not a bug
+* J33: n/a: the binding sections name only the mockup attachments

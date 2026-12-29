@@ -20,6 +20,19 @@ source in `## Review`, never in the issue text. A detail no source settles
 follows issue-content's CONTENT.md, No-source choices: the pick goes in
 the Implementation guide, which stays advisory, with its Reasons line.
 
+Every fact a developer needs is in the issue text, never only in
+`## Review`: the developer and the cold reader never see Review, which
+holds the citation alone. Required behavior and Technical requirements
+name no constructor, transaction, or in-memory structure unless something
+outside the issue depends on it. Every class, member, file, or script a
+binding section (Required behavior, Technical requirements, Acceptance
+Criteria, Test criteria) names is in the repo, added by one of this
+issue's Implementation guide code blocks, or provided by a blocker. A
+blocker's name goes in its Blocked by line, and Technical requirements
+states its shape (a signature, columns, or values) from that blocker's
+description, which `scripts/jira_intake <effort folder> --description
+<KEY>` prints. M22 checks the names lint can find; J33 is the rest.
+
 ## Tasks and estimate
 
 (Step 6.) Form technical tasks per code-breakdown rule 9, with the layer
@@ -38,7 +51,7 @@ stricter-than-needed requirements (J5), and shared-code touchpoints (J8).
 `effort_map lint` runs these over the finished file, through `jira_lint`,
 and prints only
 failures. Don't run them by hand. Where a check has a part lint can't
-decide, that part is a judgment check (J16-J24, here and in
+decide, that part is a judgment check (J16-J24 and J33, here and in
 issue-content's CONTENT.md).
 
 | # | Check |
@@ -60,6 +73,7 @@ issue-content's CONTENT.md).
 | M18 | Only ASCII characters; valid Jira wiki markup in descriptions; no `{...}` inside a `*...*` or `{{...}}` span; emoticon text such as `(*)` escaped outside `{code}` blocks |
 | M19 | Full repo-relative paths in `{{...}}` appear only in the Implementation guide's *Read these first* list and in code blocks' first-line comments; everywhere else a file is named alone in `{{...}}`, with its parent folder only when two named files share a name |
 | M20 | One code block per file, and each block's first line is a comment with the file's full repo-relative path (for JSON, the sentence just before the block names it) |
+| M22 | Every one-name `{{...}}` span in Required behavior, Technical requirements, and Test criteria is in the repo's tracked files outside `.claude/` or at the HEAD of a repo RELATED-REPOS.md lists, named in Blocked by, or added by an Implementation guide code block for a new file |
 
 ## Judgment checks
 
@@ -77,6 +91,7 @@ last.
 | J22 | No test-type label lint's list misses (rest of M7) |
 | J23 | Each mockup frame carries its key; changed front-end code has HTML, SCSS, and TypeScript pseudo-code; text-only changes give old and new text (rest of M12) |
 | J24 | Each frame's staging steps actually stage it (rest of M13) |
+| J33 | Every class, member, file, or script a binding section names is in the repo, added by this issue's Implementation guide, or provided by a blocker its Blocked by line names, with its shape stated in Technical requirements from that blocker's description; Required behavior and Technical requirements name no constructor, transaction, or in-memory structure unless something outside the issue depends on it; every fact a developer needs is in the issue text, not only in Review (rest of M22) |
 
 ## Cold read
 
