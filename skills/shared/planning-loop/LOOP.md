@@ -128,7 +128,7 @@ state, id, Size, or Rests on, or the Ready to release list:
 - `draft <n> --size <s> [--rests-on <D...>]`, `ready <n>`, `release <n> <id>`:
   state changes. Each sets the map's Updated date, and each refuses when
   the row isn't in the state it expects; fix the cause, never edit the row
-  by hand. `draft` also re-records a DRAFT after a SIGN OFF rewrite.
+  by hand. `draft` also re-records a DRAFT after a SIGN OFF feedback round.
 - `drift`: the released tickets whose description changed at the target
   since their fingerprint was recorded, naming what changed.
 - `fingerprint <n>`: records ticket #n's fingerprint as the target holds
@@ -320,11 +320,12 @@ Never read the ticket file into the main session.
   it, or a conflict with a recorded decision. Ask each one first, one at a
   time, and record the answer as any grilled decision is recorded. Then
   send the feedback and the answers to a new `ticket-writer` run (WRITE.md's Writers,
-  rule 4), which rewrites the file whole, in place, as if it had been
-  planned that way from the start (WRITE.md writing rule). When the
-  connector fills `cold_read`, run one cold read on the rewrite (WRITE.md
-  step 9). Then record it (WRITE.md step 10) and present it again from
-  the new report.
+  rule 4), which edits the file in place, changing only what the feedback
+  touches (WRITE.md writing rule). When the connector fills `cold_read`
+  and the report's Changed line says "cold read: yes", run one cold read
+  on the result (WRITE.md step 9); otherwise the Cold read block stands.
+  Then record it (WRITE.md step 10) and present it again from the new
+  report.
 - **Approval:** route each correction the planner made during this review
   (see Corrections), one at a time. An item the planner accepted is routed
   only when the planner says to make it a rule. Then run
@@ -349,7 +350,13 @@ when the planner says so.
 2. **Breakdown check.** Run the full check of the connector's `breakdown`
    rules on it. If a rule is
    broken, reshape the map, record a reshape note (MAP-FORMAT.md), and
-   checkpoint without writing. Otherwise run any `before-write` hook.
+   checkpoint without writing. Then, from `effort_map gather <n>`, name
+   each choice the ticket needs that its requirements and decisions leave
+   open and that GRILL may ask (What GRILL asks, under 5 · GRILL). Add
+   each as an open question the candidate waits on, ask them right away,
+   one at a time, per GRILL steps 2 to 4, before any other WRITE starts,
+   and checkpoint without writing. When none is open, run any
+   `before-write` hook.
 3. **Write** it per WRITE.md's Writers. If the writer stops on a question
    only the planner can close, add it as an open question the candidate
    waits on and ask it at once, per GRILL steps 2 to 4, before any other

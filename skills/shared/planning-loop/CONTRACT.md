@@ -37,7 +37,7 @@ and may waive the outside slots.
 | `source_drift` | optional | the code check: files the tickets cite that changed since the map's `Code checked` | Session start, RECONCILE, CHART step 8 |
 | `done_signal` | optional | how intake says every ticket is done | CLOSE |
 | `delegated` | optional | a question handed to someone as a ticket: its kind, its Answered by text, and its take-back | GRILL step 5, WAITING step 3, breakdown |
-| `cold_read` | optional | the cold read's pass rules beyond issue-content's base rule: the ticket sections the reader's plan must match, and whether a mismatch fails or is flagged | WRITE (WRITE.md step 9), and again after each SIGN OFF rewrite |
+| `cold_read` | optional | the cold read's pass rules beyond issue-content's base rule: the ticket sections the reader's plan must match, and whether a mismatch fails or is flagged | WRITE (WRITE.md step 9), and SIGN OFF after a feedback round that changes a section it checks |
 | `defer` | optional | how a deferred issue is written, presented, and released, and its `run`: the command listing open deferred issues, one `<id> · <title> · <origin>` line each (no lines when none; exit 3 with one line when the target can't be reached, exit 4 with one line naming what it needs) | DEFER, CHART step 3, CLOSE step 2 |
 | `adopt` | required if `defer` | how an adopted deferred issue loses its deferred mark and is held for its rewrite | Adopt step 3 |
 

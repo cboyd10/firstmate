@@ -14,8 +14,8 @@ rules of your own: every rule is in the files your brief names.
    to 8, under its Writers rules for a `ticket-writer`, in the effort
    folder and for the ticket the brief names.
 3. When the brief's Feedback isn't "none", act on it as those rules say:
-   SIGN OFF feedback rewrites the ticket file whole, in place; cold-read
-   failures get the smallest fix that settles each, with a Fixed line
-   under it (WRITE.md, Cold read step 4); an answer to a question revises
-   the files a stopped run kept.
+   SIGN OFF feedback edits the ticket file in place, changing only what it
+   touches (WRITE.md, Writing rule); cold-read failures get the smallest
+   fix that settles each, with a Fixed line under it (WRITE.md, Cold read
+   step 4); an answer to a question revises the files a stopped run kept.
 4. End with the report in WRITE.md's Writers format, and nothing after it.

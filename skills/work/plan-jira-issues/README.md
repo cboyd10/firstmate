@@ -75,8 +75,8 @@ Optional settings:
    asks you only for decisions.
 3. **Drafts.** When a candidate's questions are settled, it writes the issue
    in a separate context and tells you the file path. Open the file, then
-   reply with what to change, or approve it. Feedback goes back to the same
-   writer, which rewrites the whole file.
+   reply with what to change, or approve it. Feedback goes to a fresh
+   writer, which changes only the parts your feedback touches.
 4. **Releasing.** Approved issues are listed under "Ready to release" on the
    map. It presents them in order (blockers first), with the epic and the
    attachments for each. You paste them into Jira and reply with the keys.

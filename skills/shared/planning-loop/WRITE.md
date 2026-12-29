@@ -10,9 +10,14 @@ and loads the format and content files only when it writes a ticket itself.
 
 ## Writing rule
 
-Any change rewrites the ticket as if it had been planned that way from the
-start. Nothing is appended, struck through, or marked "updated". This holds for
-drafts, feedback rounds at SIGN OFF, and revisions.
+Any change leaves the ticket reading as if it had been planned that way
+from the start. Nothing is appended, struck through, or marked "updated".
+This holds for drafts, feedback rounds at SIGN OFF, and revisions.
+
+A feedback round edits the file in place, as a cold-read fix does: it
+changes the sections the feedback touches and any other section the
+change would leave untrue, and nothing else, reading only the code those
+sections need. An attachment changes only when the feedback touches it.
 
 ## Writers
 
@@ -36,7 +41,7 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
    `effort_map check --writing <n>`, which offers only these:
    - **SIGN OFF** on another draft: present it and take an approval or
      "Later". Check a feedback verdict and ask its questions as usual;
-     its rewrite run starts once #n is recorded, ahead of the next rule.
+     its feedback run starts once #n is recorded, ahead of the next rule.
    - **GRILL:** ask and record as usual.
 
    Everything else waits for the report: intake, RELEASE, and any other
@@ -52,8 +57,8 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
    never resumed or messaged: each draft, revision, answer, or fix is a
    new run that reads the files its brief names.
 4. **The main session never reads the ticket.** Sign-off runs on the file.
-   Every revision goes to a new `ticket-writer` run briefed with the
-   feedback, which rewrites the file in place.
+   Every feedback round goes to a new `ticket-writer` run briefed with the
+   feedback, which edits the file in place (Writing rule).
 5. **Never guess.** A question the writer can't answer from the code, the
    map, or the rules stops it, with the question in its report. On a stop
    it keeps the files it wrote; the map, not the file, says the ticket is
@@ -92,6 +97,12 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
    ```
    Status:      WRITTEN | STOPPED | BLOCKED
    File:        issues/<n>-<title>.md, plus attachments
+   Changed:     for a feedback round, the sections it changed, then
+                "cold read: yes" when one is a binding section
+                (issue-content's COLD-READ.md, Base pass rule) or a
+                section the connector's write file, under Cold read,
+                says its cold_read matches, else "cold read: no"; for
+                any other run, none
    Questions:   each with a recommended answer and what it blocks
    Terms:       proposed glossary terms, or none
    Map changes: Size, Rests on, and any other change for the main session
@@ -129,8 +140,8 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
    only the planner can close is an open question (step 7).
    `## Review`'s Cold read block (its line and every bullet under it) is
    never written or changed by the writer, except for the Fixed lines a
-   cold-read fix adds (Cold read step 4); a rewrite keeps the block as it
-   stands.
+   cold-read fix adds (Cold read step 4); a feedback round keeps the
+   block as it stands.
 5. **Front end.** When the ticket adds a screen or changes a layout, follow
    `~/.agents/skills/issue-content/UI-SPEC.md` before writing Required
    behavior.
@@ -162,8 +173,9 @@ The writer is never a planning agent or plan mode. It runs Procedure steps
 
 Step 9, run by the main session after the writer reports WRITTEN: a
 subagent can't start another. One reader report counts for each WRITE,
-and one for each SIGN OFF rewrite; no second reader checks a fix (step
-5's retry after a rejected report reads the same ticket, not a fix).
+and one for each feedback round whose report's Changed line says "cold
+read: yes"; no second reader checks a fix (step 5's retry after a
+rejected report reads the same ticket, not a fix).
 `I=~/.agents/skills/issue-content/scripts`.
 
 1. **Brief.** `"$I/cold_read_check" <effort folder> <n> --brief` copies

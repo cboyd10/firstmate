@@ -5,9 +5,11 @@ A fresh reader at the pickup floor (the `cold-reader` agent) reads one
 ticket the way pickup will: the ticket and the repo, nothing else. It
 reports the questions it would have to ask, the assumptions that could
 send the work the wrong way, and the plan it would follow. The planning
-loop runs it once before a ticket becomes a DRAFT, and once after each
-SIGN OFF rewrite (planning-loop's WRITE.md, Cold read). A pass means the
-weakest model a ticket must work for can start it without asking.
+loop runs it once before a ticket becomes a DRAFT, and again after a
+SIGN OFF feedback round that changes a binding section or a section the
+connector's `cold_read` matches (planning-loop's WRITE.md, Cold read). A
+pass means the weakest model a ticket must work for can start it without
+asking.
 
 ## Brief
 

@@ -37,8 +37,7 @@ detail by the Sources order (PARAMETERS.md), and cite each source in
 (Step 4.) A detail no source settles follows issue-content's CONTENT.md,
 No-source choices. Its "simplest option that meets the criteria" is the
 unattended contract's last tie-break (github-formats), so pickup would
-have picked the same. A veto at SIGN OFF is feedback, and the cold read
-runs again.
+have picked the same. A veto at SIGN OFF is feedback.
 
 ## Plan sections
 
