@@ -40,6 +40,14 @@ order and task granularity in PARAMETERS.md, and the jira-formats task
 template; assign every criterion; estimate per jira-formats. The parent
 estimate is the size step 9 records (`--size 15h`).
 
+When M23 fails on the parent's description, move the Implementation guide
+into the technical tasks (jira-formats, Over Jira's limits) and lint again.
+When the parent has no technical tasks, or a description is still over
+30,000 characters after the move, stop with the character counts under
+Questions (planning-loop's WRITE.md, Writers rule 5): the main session
+carves the issue. A title or criterion over 255 characters is shortened
+to the same meaning.
+
 ## Report flags
 
 The report's Flags line lists what `## Review` flags for the planner:
@@ -74,6 +82,7 @@ issue-content's CONTENT.md).
 | M19 | Full repo-relative paths in `{{...}}` appear only in the Implementation guide's *Read these first* list and in code blocks' first-line comments; everywhere else a file is named alone in `{{...}}`, with its parent folder only when two named files share a name |
 | M20 | One code block per file, and each block's first line is a comment with the file's full repo-relative path (for JSON, the sentence just before the block names it) |
 | M22 | Every one-name `{{...}}` span in Required behavior, Technical requirements, and Test criteria is in the repo's tracked files outside `.claude/` or at the HEAD of a repo RELATED-REPOS.md lists, named in Blocked by, or added by an Implementation guide code block for a new file |
+| M23 | The description and each technical task's description are 30,000 characters at most; the title, each acceptance criterion, and each technical task title are 255 at most (each becomes a Jira summary) |
 
 ## Judgment checks
 

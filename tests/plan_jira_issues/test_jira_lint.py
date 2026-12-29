@@ -115,6 +115,25 @@ GOOD = textwrap.dedent("""\
     """)
 
 
+def description_length(text):
+    _, pairs = em.issue_sections.sections(text, "##")
+    return len(dict(pairs)["Description"].strip())
+
+
+def task_length(text, n):
+    _, pairs = em.issue_sections.sections(text, "##")
+    return len(em.firstmate_issue.tasks(dict(pairs)["Sub-tasks"])[n - 1][2].strip())
+
+
+def padded(text, anchor, length, measure):
+    """text with x's after anchor until measure(text) is length."""
+    return text.replace(anchor, anchor + "x" * (length - measure(text)), 1)
+
+
+M23_PARENT = ("M23 The description is 30,001 characters; Jira takes 30,000 at most. Move the Implementation "
+              "guide into the technical tasks (jira-formats, Over Jira's limits).")
+
+
 class LintTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -277,6 +296,34 @@ class Mechanical(LintTest):
         _, lines = self.lint(text)
         self.assertFalse([l for l in lines if l.startswith("M19")], "\n".join(lines))
 
+    def test_m23_description_limits(self):
+        _, lines = self.lint(padded(GOOD, "Copy the list pattern in", 30000, description_length))
+        self.assertEqual([l for l in lines if l.startswith("M23")], [], "\n".join(lines))
+        code, lines = self.lint(padded(GOOD, "Copy the list pattern in", 30001, description_length))
+        self.assertEqual([l for l in lines if l.startswith("M23")], [M23_PARENT])
+        self.assertEqual(code, 1)
+        _, lines = self.lint(padded(GOOD, "The endpoint the page reads.", 30001, lambda t: task_length(t, 1)))
+        self.assertIn('M23 Task 1 ("Holds endpoint returns open holds") description is 30,001 characters; '
+                      "Jira takes 30,000 at most.", lines)
+
+    def test_m23_summary_limits(self):
+        title, criterion, task = "Show holds", 'Should show "No holds." when there are none.', "Holds page lists holds"
+
+        def pad(length):
+            return (GOOD.replace("# Show holds", "# " + title + "x" * (length - len(title)), 1)
+                    .replace(criterion, criterion + "x" * (length - len(criterion)))
+                    .replace("### 2. " + task, "### 2. " + task + "x" * (length - len(task))))
+        _, lines = self.lint(pad(255))
+        self.assertEqual([l for l in lines if l.startswith("M23")], [], "\n".join(lines))
+        code, lines = self.lint(pad(256))
+        self.assertEqual([l for l in lines if l.startswith("M23")], [
+            "M23 The title is 256 characters; a Jira summary takes 255 at most.",
+            "M23 Acceptance criterion 2 is 256 characters; a Jira summary takes 255 at most.",
+            "M23 Task 2 title is 256 characters; a Jira summary takes 255 at most.",
+        ])
+        self.assertEqual(code, 1)
+
+
 class Evidence(LintTest):
     def test_missing_and_bad_citations(self):
         _, lines = self.lint(evidence_text=evidence({
@@ -343,6 +390,14 @@ class Standalone(LintTest):
         with contextlib.redirect_stdout(out):
             code = em.main(["jira_lint", "--file", self.tmp.name + "/none.md"])
         self.assertEqual((code, out.getvalue().split(":")[0]), (1, "Refused"))
+
+    def test_m23_runs_on_a_revision(self):
+        revision = GOOD[:GOOD.index("\n## Review")] + "\n"
+        pad = 30001 - description_length(revision)
+        code, lines = self.run_file(("Copy the list pattern in", "Copy the list pattern in" + "x" * pad))
+        self.assertIn(M23_PARENT, lines)
+        self.assertNotIn("Issue OK (standalone)", lines)
+        self.assertEqual(code, 1)
 
 
 class BindingNames(support.GitRepoMixin, LintTest):
@@ -432,7 +487,7 @@ class BindingNames(support.GitRepoMixin, LintTest):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             em.main(["jira_lint", "--help"])
-        self.assertIn("checks M1-M22", out.getvalue())
+        self.assertIn("checks M1-M23", out.getvalue())  # M23 came after M22
         self.assertIn("M13, M14's attachment files, and M22.", out.getvalue())
 
 

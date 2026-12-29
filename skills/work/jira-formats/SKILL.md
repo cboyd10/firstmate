@@ -180,7 +180,7 @@ is 3h or 6h; the parent is the sum of its tasks.
 * {this task's slice of the parent's behavior}
 * Not included: {what the next task does, naming it}
 
-*Implementation guide:* {pointers to parts of the parent's guide; no repeated detail}
+*Implementation guide:* {pointers to parts of the parent's guide; no repeated detail; when the guide has moved (Over Jira's limits), this task's code blocks and tests}
 
 *Criteria met:*
 * {parent criteria this task first makes true, word for word; test criteria prefixed "Test:"}
@@ -193,6 +193,16 @@ is 3h or 6h; the parent is the sum of its tasks.
   yet says `none yet` and relies on its Merge check.
 - Test criteria are written by the task that owns them.
 - Business rules live only in the parent.
+
+**Over Jira's limits.** Every description (the parent's and each
+technical task's) is 30,000 characters at most, and every summary (the
+title, each acceptance criterion, and each technical task title) is 255
+at most. A parent whose description would be over 30,000 characters moves
+its Implementation guide into its technical tasks: the parent's
+h3. Implementation guide keeps the *Read these first* list and the pattern
+to copy, and each code block and test moves, whole, into the task that
+first changes its file or owns its test criterion. A later task that
+changes the same file points to that block.
 
 ## Defect
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 jira_lint: the Jira connector's mechanical checks (WRITE.md, Mechanical
-checks M1-M22) and judgment-evidence checks on one ticket file. `effort_map
+checks M1-M23) and judgment-evidence checks on one ticket file. `effort_map
 lint` runs it through connector.json's `lint` slot and passes its output and
 exit code through.
 
@@ -76,6 +76,8 @@ EMOTICON = re.compile(r"(?<!\\)\((?:\*[rgby]?|on|off|y|n|i|/|x|!|\+|-|\?)\)")
 JIRA_MACROS = re.compile(r"\{(?:code|noformat|quote|panel|color|anchor)(?::[^}]*)?\}")
 PATH_TOKEN = re.compile(r"[\w.@-]+(?:/[\w.@-]+)+")
 JUDGMENT_FOOTER = "Judgment checks are yours (WRITE.md step 8)."
+DESCRIPTION_LIMIT = 30000  # Jira's longest description, in characters
+SUMMARY_LIMIT = 255  # Jira's longest summary
 
 
 def template_block(text, heading):
@@ -402,6 +404,25 @@ def lint_problems(m, num, path=None):
     # M22: names in binding sections are in the repo, a blocker, or a new file's code block.
     if row:
         p += binding_name_problems(m, described, blocked_text, listed, jira_text)
+
+    # M23: Jira's limits, 30,000 characters a description and 255 a summary.
+    length = len(description.strip())
+    if length > DESCRIPTION_LIMIT:
+        p.append(f"M23 The description is {length:,} characters; Jira takes {DESCRIPTION_LIMIT:,} at most. "
+                 f"Move the Implementation guide into the technical tasks (jira-formats, Over Jira's limits).")
+    for n, (title, _, tbody) in enumerate(task_list, 1):
+        length = len(tbody.strip())
+        if length > DESCRIPTION_LIMIT:
+            p.append(f"M23 Task {n} (\"{title}\") description is {length:,} characters; "
+                     f"Jira takes {DESCRIPTION_LIMIT:,} at most.")
+    title_line = re.search(r"(?m)^# (.+)$", sections["_top"])
+    summaries = [("The title", title_line.group(1).strip() if title_line else "")]
+    summaries += [(f"Acceptance criterion {n}", c) for n, c in enumerate(acceptance, 1)]
+    summaries += [(f"Task {n} title", t[0]) for n, t in enumerate(task_list, 1)]
+    for label, summary in summaries:
+        if len(summary.strip()) > SUMMARY_LIMIT:
+            p.append(f"M23 {label} is {len(summary.strip())} characters; a Jira summary takes "
+                     f"{SUMMARY_LIMIT} at most.")
 
     # Judgment evidence.
     if row:
