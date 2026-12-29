@@ -236,12 +236,25 @@ If RECONCILE adds anything to a PLANNED map, set the status back to OPEN.
 
 ### 1 · CHART
 
-1. **Orient.** Send one read-only search subagent (grilling's Looking
+1. **Orient.** First pin the code the search reads, in the repo where
+   planning started and in each RELATED-REPOS.md repo it will consult: run
+   `git -C <repo> fetch origin`, then `git -C <repo> rev-parse --short
+   origin/HEAD` (if origin/HEAD is missing, run `git -C <repo> remote
+   set-head origin --auto` once). That sha, origin's default branch, is
+   the code the search reads: a local branch or a checkout can be months
+   behind origin. If a fetch fails, tell the planner in one line; the
+   search reads the last fetched origin refs. A repo with still no
+   origin/HEAD is named to the planner in one line and left out of the
+   search. Then send one read-only search subagent (grilling's Looking
    things up, but with a report under 150 lines; never a planning agent or
-   plan mode) to map what the requirements touch. Use RELATED-REPOS.md for repos to consult
-   (requirements and behavior, input cases and states, code patterns, change
-   impact; honor `Don't use for:`). Keep the report for step 2 and
-   summarize what you found in at most 5 lines.
+   plan mode) to map what the requirements touch. Brief it with each
+   repo's path and sha, and tell it to read and search only at that sha
+   (`git -C <repo> show <sha>:<path>`, `git -C <repo> grep <pattern>
+   <sha>`), never a checkout or a local branch. Use RELATED-REPOS.md for
+   repos to consult (requirements and behavior, input cases and states,
+   code patterns, change impact; honor `Don't use for:`). Keep the report
+   for step 2 and summarize what you found in at most 5 lines, naming the
+   sha read in each repo.
 2. **Propose** the destination (one or two sentences in glossary terms), the
    slug, and the home repo (where most tickets will be implemented, else
    where planning started). The planner approves all three. Then create the

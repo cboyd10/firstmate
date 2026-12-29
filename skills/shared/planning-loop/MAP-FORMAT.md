@@ -248,7 +248,7 @@ The orientation subagent's report, verbatim, under:
 ```markdown
 <!-- Audience: agent. Regenerated; a map, not truth. -->
 # Orientation · NNN-name
-Derived: {date} at commit {short-hash}
+Derived: {date} at commit {the approved home repo's origin/HEAD short hash, pinned as CHART step 1 pins it}
 ```
 
 ## Answerer lists
