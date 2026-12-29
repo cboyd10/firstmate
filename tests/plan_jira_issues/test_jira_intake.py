@@ -293,6 +293,27 @@ class Verify(IntakeTest):
         self.assertIn("- delete PROJ-33: Old task", out)
         self.assertNotIn("PROJ-31", out)
 
+    def test_parent_with_tasks_skips_the_parent_estimate(self):
+        """A parent with technical tasks gets no estimate of its own in Jira."""
+        self.jira.issues["PROJ-3"]["fields"]["timeoriginalestimate"] = None
+        self.jira.issues["PROJ-32"]["fields"].update(timeoriginalestimate=6 * 3600, description="The page.")
+        self.jira.issues["PROJ-33"]["fields"].update(summary="Page shows the empty state", description="Empty.")
+        out, _ = self.intake.verify("PROJ-3", self.file)
+        self.assertNotIn("Original estimate", out)
+        self.assertIn("Matches", out)
+
+    def test_parent_with_tasks_skips_a_different_parent_estimate(self):
+        self.jira.issues["PROJ-3"]["fields"]["timeoriginalestimate"] = 18 * 3600
+        out, _ = self.intake.verify("PROJ-3", self.file)
+        self.assertNotIn("Original estimate", out)
+
+    def test_parent_without_tasks_still_compares_the_estimate(self):
+        self.file.write_text(ISSUE_FILE.split("## Sub-tasks")[0]
+                             .replace("**Original Estimate:** 12", "**Original Estimate:** 6"))
+        self.jira.issues["PROJ-3"]["fields"]["timeoriginalestimate"] = None
+        out, _ = self.intake.verify("PROJ-3", self.file)
+        self.assertIn("- Original estimate: file 6h, Jira none.", out)
+
     def test_statuses_must_be_ready(self):
         self.jira.issues["PROJ-3"]["fields"]["status"]["name"] = "In Planning"
         self.jira.issues["PROJ-31"]["fields"]["status"]["name"] = "In Planning"

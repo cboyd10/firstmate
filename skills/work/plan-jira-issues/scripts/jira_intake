@@ -46,8 +46,9 @@ prints each one's status, its technical tasks' statuses, and a verdict:
 STARTED, unstarted, or in planning (an unknown status counts as STARTED),
 then `; deferred` when the key carries the `deferred` label.
 --verify syncs one key and lists every difference between Jira and an issue
-file (title, type, estimate, description, acceptance criteria, technical
-tasks as edit/create/delete lines, attachment filenames), and whether the
+file (title, type, the parent's estimate only when the file has no
+technical tasks, description, acceptance criteria, technical tasks as
+edit/create/delete lines, attachment filenames), and whether the
 issue and its tasks are Ready For Development; `## Review` is ignored, and
 a `deferred` label still set is a difference. A deferred issue file (its
 **Labels:** field is `deferred`) is checked instead for title, type,
@@ -360,7 +361,9 @@ def verify(key, issue_file):
     if issue_type and issue_type != issue["type"]:
         diffs.append(f"Issue type: file {issue_type}, Jira {issue['type']}.")
     estimate = number(field(top, "Original Estimate"))
-    if estimate is not None and estimate != issue["estimate_hours"]:
+    # A parent with technical tasks gets no estimate of its own in Jira.
+    has_tasks = bool(tasks(sections.get("Sub-tasks", "")))
+    if estimate is not None and not has_tasks and estimate != issue["estimate_hours"]:
         diffs.append(f"Original estimate: file {estimate:g}h, Jira {fmt_hours(issue['estimate_hours'])}.")
     deferred_file = (field(top, "Labels") or "").strip() == DEFERRED_LABEL
     labeled = DEFERRED_LABEL in issue.get("labels", [])

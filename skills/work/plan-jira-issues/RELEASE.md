@@ -28,7 +28,8 @@ keys in the order presented. Each key is the id RELEASE step 4 records.
 (RELEASE step 4.) `"$C/jira_intake" <effort folder> --verify <KEY> <issue
 file>` fetches
 that one key and lists every difference between Jira and the file:
-description, estimates, sub-tasks, attachment filenames, and whether the
+description, estimates (the parent's estimate only when the file has no
+technical tasks), sub-tasks, attachment filenames, and whether the
 issue and its technical tasks are Ready For Development. For a reused key
 it lists which Jira tasks to edit, create, and delete. A deferred issue
 file (its Labels line is `deferred`) is checked for its title, type,
