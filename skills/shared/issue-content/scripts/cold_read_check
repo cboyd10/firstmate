@@ -4,13 +4,15 @@ cold_read_check: the cold read's two script steps (planning-loop WRITE.md,
 Cold read; issue-content COLD-READ.md).
 
 Usage:
-  cold_read_check <effort folder> <n> --brief [--repo <clone>]
+  cold_read_check <effort folder> <n> --brief [--repo <clone> | --no-repo]
   cold_read_check <effort folder> <n> --report <report.json> [--not-cold]
 
 --brief copies ticket #n as it reaches the target to cold-read/<n>-ticket.md
 (without the audience comment, the file's own `**Field:**` lines, `## Review`,
 or `## Attachments`) and prints the reader's brief. The repo is the home repo
 (the one holding the effort folder) unless --repo names another clone.
+--no-repo, for a ticket that creates the repo its code lands in, names no
+repo, and the brief tells the reader to read the ticket alone.
 
 --report checks a reader's JSON report (cold-read/<n>.json) against
 COLD-READ.md's schema and base pass rule, then the connector's `cold_read` value
@@ -48,6 +50,13 @@ Headings: {syntax}
 Read the ticket, then the repo, as a developer starting this ticket
 would. Read nothing else under .claude/efforts/, and open no attachment
 or mockup: the ticket must stand on its text. Follow
+~/.agents/skills/issue-content/COLD-READ.md, Reader."""
+NO_REPO_BRIEF = """Ticket:   {ticket}
+Repo:     none (the ticket creates it)
+Headings: {syntax}
+Read the ticket alone, as a developer starting this ticket would: its
+repo doesn't exist yet. Read nothing else under .claude/efforts/, and
+open no attachment or mockup: the ticket must stand on its text. Follow
 ~/.agents/skills/issue-content/COLD-READ.md, Reader."""
 
 
@@ -124,16 +133,18 @@ def binding(section):
     return section.lower() in {b.lower() for b in BINDING}
 
 
-def cmd_brief(m, num, repo):
+def cmd_brief(m, num, repo, no_repo=False):
     path = ticket_file(m, num)
     folder = m.dir / "cold-read"
     folder.mkdir(exist_ok=True)
     copy = folder / f"{num}-ticket.md"
     copy.write_text(ticket_copy(path.read_text(encoding="utf-8")), encoding="utf-8")
+    syntax = m.connector.ticket.get("heading_syntax", "##")
+    if no_repo:
+        return NO_REPO_BRIEF.format(ticket=copy.resolve(), syntax=syntax)
     repo = pathlib.Path(repo).resolve() if repo else m.dir.resolve().parents[2]
     if not repo.is_dir():
         raise Refused(f"--repo {repo} isn't a folder.")
-    syntax = m.connector.ticket.get("heading_syntax", "##")
     return BRIEF.format(ticket=copy.resolve(), repo=repo, syntax=syntax)
 
 
@@ -280,10 +291,12 @@ def main(argv):
         return 0
     args = argv[1:]
     try:
-        if len(args) in (3, 5) and args[2] == "--brief" and (len(args) == 3 or args[3] == "--repo"):
+        no_repo = args[3:] == ["--no-repo"]
+        if (len(args) in (3, 5) and args[2] == "--brief" and (len(args) == 3 or args[3] == "--repo")
+                or args[2:3] == ["--brief"] and no_repo):
             m = effort_map.Map(args[0])
             m.need_connector()
-            print(cmd_brief(m, int(args[1].lstrip("#")), args[4] if len(args) == 5 else None))
+            print(cmd_brief(m, int(args[1].lstrip("#")), args[4] if len(args) == 5 else None, no_repo))
             return 0
         if len(args) in (4, 5) and args[2] == "--report" and (len(args) == 4 or args[4] == "--not-cold"):
             m = effort_map.Map(args[0])

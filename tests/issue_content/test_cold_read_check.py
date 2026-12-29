@@ -58,10 +58,32 @@ class Brief(ColdReadTest):
         for absent in ("Audience", "**Repo:**", "## Review", "## Attachments", "archive-mockup", "Breakdown:"):
             self.assertNotIn(absent, text)
         self.assertIn("## Planned against\n\na1b2c3d", text)
+        self.assertIn("Read the ticket, then the repo", out)
 
     def test_brief_takes_another_repo(self):
         code, out = self.run_check("--brief", "--repo", self.tmp)
         self.assertIn(f"Repo:     {self.tmp}", out)
+        self.assertIn("Read the ticket, then the repo", out)
+
+    def test_brief_with_no_repo(self):
+        code, out = self.run_check("--brief", "--no-repo")
+        self.assertEqual(code, 0, out)
+        copy = self.effort / "cold-read" / "2-ticket.md"
+        lines = out.splitlines()
+        self.assertEqual(lines[0], f"Ticket:   {copy.resolve()}")
+        self.assertEqual(lines[1], "Repo:     none (the ticket creates it)")
+        self.assertEqual(lines[3:7], [
+            "Read the ticket alone, as a developer starting this ticket would: its",
+            "repo doesn't exist yet. Read nothing else under .claude/efforts/, and",
+            "open no attachment or mockup: the ticket must stand on its text. Follow",
+            "~/.agents/skills/issue-content/COLD-READ.md, Reader.",
+        ])
+        self.assertTrue(copy.read_text().startswith("# Archive a recipe from the recipe list"))
+
+    def test_no_repo_takes_nothing_else(self):
+        for args in (("--no-repo", "--repo", self.tmp), ("--repo", self.tmp, "--no-repo"), ("--no-repo", "x")):
+            code, _ = self.run_check("--brief", *args)
+            self.assertEqual(code, 2, args)
 
 
 class Report(ColdReadTest):

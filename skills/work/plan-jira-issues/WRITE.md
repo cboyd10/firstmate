@@ -114,4 +114,6 @@ developer may depart from it when every requirement and criterion still
 holds. The guide's *Read these first* lists files to read, not files to
 change, so it's never compared with the reader's plan. When the issue's
 code lands in another repo than the home repo, run the brief with
-`--repo <clone>`, the clone Read the code used.
+`--repo <clone>`, the clone Read the code used. When the issue creates
+that repo (a setup slice for a new repo), run it with `--no-repo`, never
+with another repo's clone.

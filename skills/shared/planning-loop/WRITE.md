@@ -173,7 +173,8 @@ and one for each SIGN OFF rewrite; no second reader checks a fix (step
    `cold-read/<n>-ticket.md`, and prints the reader's brief
    (issue-content's `COLD-READ.md`, Brief). The brief's repo is the home
    repo; add `--repo <clone>` when the connector's write file says the
-   ticket's code lands in another.
+   ticket's code lands in another, or `--no-repo` when it says the ticket
+   creates that repo, so the reader reads the ticket alone.
 2. **Read.** Start a fresh `cold-reader` agent with that brief, word for
    word (step 5's retry adds only the printed problems): never the
    writer, never an earlier reader, and never a planning agent or plan

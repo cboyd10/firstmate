@@ -28,6 +28,11 @@ The ticket copy holds what reaches the target: the title and the
 description, without `## Review`, `## Attachments`, or the file's own field
 lines. The repo is the one the ticket's code lands in.
 
+With `--no-repo`, for a ticket that creates the repo its code lands in,
+the Repo line is `Repo:     none (the ticket creates it)` and the brief
+opens "Read the ticket alone, as a developer starting this ticket would:
+its repo doesn't exist yet." in place of its first sentence.
+
 ## Reader
 
 The `cold-reader` agent follows this section, and so does the main session
@@ -37,6 +42,7 @@ in the fallback.
    the ticket would: the files the ticket names first, then whatever else
    you need to plan the change. Search the repo freely. Read nothing else
    under `.claude/efforts/`, and open no attachment or mockup.
+   When the brief's Repo is none, read no repo: plan from the ticket alone.
 2. Never ask, and never change anything. Record instead, each naming the
    ticket section it's about by its heading (the text before the first
    heading is "Opening"):
