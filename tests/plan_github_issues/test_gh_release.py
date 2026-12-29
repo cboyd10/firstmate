@@ -36,10 +36,6 @@ A second user asks for it.
 ## Rough size
 
 small
-
-## Origin
-
-standalone, 2026-12-01
 """
 
 

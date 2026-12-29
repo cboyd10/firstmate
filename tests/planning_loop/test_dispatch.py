@@ -100,6 +100,14 @@ class JiraReadLines(DispatchTest):
         self.assertEqual(lines, [f"Read: {LOOP}LOOP.md (9 · PLANNED, 10 · CLOSE)",
                                  f"Read: {JIRA}RELEASE.md (Done, Defer)"])
 
+    def test_chart_on_a_preliminary_map(self):
+        self.edit_map("**Destination:** holds.", "**Destination:** none yet")
+        nxt, lines = self.check()
+        self.assertEqual(nxt, "Next: CHART (no approved Destination)")
+        self.assertEqual(lines, [f"Read: {LOOP}LOOP.md (1 · CHART), then {LOOP}coverage-checklist.md",
+                                 f"Read: {JIRA}RELEASE.md (Defer, Epic); {JIRA}coverage-checklist.md; "
+                                 f"~/.agents/skills/code-breakdown/BREAKDOWN.md; {JIRA}PARAMETERS.md (Breakdown)"])
+
     def test_no_connector_prints_the_machine_line_only(self):
         self.edit_map("**Connector:** plan-jira-issues · ", "")
         self.assertEqual(self.check()[1], [f"Read: {LOOP}LOOP.md (4 · WRITE), then {LOOP}WRITE.md"])
@@ -134,9 +142,8 @@ class PathsExist(DispatchTest):
     def test_every_default_and_hook_point_belongs_to_a_rule(self):
         c = self.em.connector.contract()
         owned = {b for (_, _, _, bends) in self.em.RULES.values() for b in bends}
-        # CHART runs before any map exists and session-start before the first check: their
-        # bends are named by the connector's SKILL.md, not by check.
-        unprinted = {"chart.orient", "chart.sweeps", "session-start"}
+        # session-start runs before the first check: its bends are printed by start, not by check.
+        unprinted = {"session-start"}
         self.assertEqual(owned | unprinted, set(c["defaults"]) | set(c["points"]))
         self.assertFalse(owned & unprinted)
 

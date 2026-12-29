@@ -34,10 +34,6 @@ A second user asks for it.
 ## Rough size
 
 small
-
-## Origin
-
-standalone, 2026-12-01
 """
 DEFERRED_FILE = "# Share a recipe by link\n\n**Labels:** deferred\n\n" + DEFERRED_BODY
 
@@ -166,15 +162,15 @@ class Deferred(GhIntakeTest):
         repo, _ = self.home()
         self.fake.add_repo("lead/other", labels=["deferred"])
         self.fake.add_issue("lead/recipes", 21, "Share a recipe by link", body=DEFERRED_BODY, labels=["deferred"])
-        self.fake.add_issue("lead/recipes", 20, "No origin", body="## Idea\n\nx\n", labels=["deferred"])
+        self.fake.add_issue("lead/recipes", 20, "Recipe tags", body="## Idea\n\nx\n", labels=["deferred"])
         self.fake.add_issue("lead/recipes", 22, "Unlabeled", body=DEFERRED_BODY)
         self.fake.add_issue("lead/recipes", 23, "Closed", body=DEFERRED_BODY, labels=["deferred"],
                             state="CLOSED", reason="NOT_PLANNED")
         self.fake.add_issue("lead/other", 5, "Elsewhere", body=DEFERRED_BODY, labels=["deferred"])
         code, out = self.no_effort("--deferred", cwd=repo)
         self.assertEqual(code, 0, out)
-        self.assertEqual(out.splitlines(), ["#20 · No origin · ?",
-                                            "#21 · Share a recipe by link · standalone, 2026-12-01"])
+        self.assertEqual(out.splitlines(), ["#20 · Recipe tags",
+                                            "#21 · Share a recipe by link"])
 
     def test_none_prints_nothing(self):
         repo, _ = self.home()

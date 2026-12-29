@@ -46,8 +46,7 @@ The report lists:
   `deferred`) is checked instead for title, body, the label `deferred` with
   none of afk, hitl, and on-hold, and no milestone.
 --deferred lists the home repo's open issues labeled `deferred`, one
-  `#41 · title · origin` line each (origin: the body's Origin section on one
-  line, `?` when absent); no lines when none. Exit 3 when GitHub can't be
+  `#41 · title` line each; no lines when none. Exit 3 when GitHub can't be
   reached, 4 when the current folder isn't in a repo whose origin is on
   GitHub.
 
@@ -315,9 +314,7 @@ def deferred():
         return f"GitHub couldn't be reached ({error}); deferred issues not listed.", 3
     lines = []
     for issue in sorted(issues, key=lambda i: i["number"]):
-        _, pairs = gh_common.issue_sections.sections(issue.get("body") or "", "##")
-        origin = squash(gh_common.issue_sections.section(pairs, "Origin"))
-        lines.append(f"#{issue['number']} · {issue['title']} · {origin or '?'}")
+        lines.append(f"#{issue['number']} · {issue['title']}")
     return "\n".join(lines), 0
 
 

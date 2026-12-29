@@ -1,4 +1,4 @@
-<!-- Audience: agent. How the Jira connector's issues reach Jira and are read back: the epic, the paste and keys, verify, intake, status and reopen, done, and deferred issues. -->
+<!-- Audience: agent. How the Jira connector's issues reach Jira and are read back: the epic, the Jira project, the paste and keys, verify, intake, status and reopen, done, and deferred issues. -->
 # RELEASE: Jira
 
 The user creates and edits every Jira issue by hand; the scripts only read
@@ -7,10 +7,20 @@ work repo. Never read the Jira cache yourself.
 
 ## Epic
 
-(RELEASE step 1.) If the effort has two or more issues (any state) and the
-map records no epic key: present the epic (jira-formats) first and ask for its
-key. If an issue is already RELEASED, remind the planner to move it under
-the epic. The map's container label is `Epic`.
+(CHART step 8, SIGN OFF, and RELEASE step 1, until the map records an epic
+key.) As soon as the effort has two or more issues (any state) and the map
+records no epic key, present the epic (jira-formats) and ask for its key:
+at the end of CHART, or at the latest before the first SIGN OFF, never
+left for RELEASE. If an issue is already RELEASED, remind the planner to
+move it under the epic. The map's container label is `Epic`.
+
+## Jira project
+
+(Session start, a `session-start` hook.) When PLANNING-RULES.md has no
+`Jira project:` line, ask the planner for the Jira project key this repo's
+issues go in, and, once they approve, add `- Jira project: {KEY}.
+({date approved})` to it (Corrections row 5). When it has one, nothing to
+do.
 
 ## Present
 

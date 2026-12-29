@@ -54,8 +54,7 @@ a `deferred` label still set is a difference. A deferred issue file (its
 description, status In Planning, the label, no epic, no estimate, and no
 sub-tasks.
 --deferred lists the project's open (not Resolved) issues labeled
-`deferred`, one `KEY · summary · origin` line each (origin: the
-description's Origin section, `?` when absent), no lines when none. The
+`deferred`, one `KEY · summary` line each, no lines when none. The
 project is the `Jira project: X` line of .claude/context/PLANNING-RULES.md
 under worktree-conventions' shared root (the local copy first when there
 are two). Exit 3 with one line when Jira can't be reached (no cache
@@ -480,7 +479,7 @@ def deferred():
         records = jira_fetch.fetch_jql(jql, client=firstmate_http.jira())
     except (firstmate_http.HttpError, urllib.error.URLError, OSError) as error:
         return f"Jira couldn't be reached ({error}); deferred issues not listed.", 3
-    lines = [f"{r['key']} · {r['summary']} · {squash(r['sections'].get('Origin', '')) or '?'}"
+    lines = [f"{r['key']} · {r['summary']}"
              for r in sorted(records, key=lambda r: jira_fetch.key_order(r["key"]))]
     return "\n".join(lines), 0
 

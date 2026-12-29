@@ -242,15 +242,17 @@ class NextRule(EffortMapTest):
         self.write_issue(2, "show-holds")
         self.set_row(2, "DRAFT")
         self.assertEqual(self.next("--writing", "5"), "Next: SIGN OFF #2")
+        # A READY ticket other than #n is released while #n's writer runs (021 F18).
         self.set_row(5, "READY")
-        self.assertEqual(self.next("--writing", "4"), "Next: SIGN OFF #2")  # a READY ticket never outranks it
+        self.assertEqual(self.next("--writing", "4"), "Next: RELEASE #5")
+        self.assertEqual(self.next("--writing", "5"), "Next: SIGN OFF #2")  # never the one being written
         (self.dir / "issues" / "2-show-holds.md").unlink()
         self.set_row(2, "CANDIDATE")
-        # A READY ticket waits for the report: no RELEASE, and no line of its own.
-        self.set_row(5, "READY")
         _, out = self.run_map("check", "--writing", "2")
-        self.assertEqual([l for l in out.splitlines() if l.startswith("Next: ")], ["Next: GRILL Q1"])
-        self.assertNotIn("RELEASE", out)
+        self.assertEqual([l for l in out.splitlines() if l.startswith("Next: ")], ["Next: RELEASE #5"])
+        self.assertIn("Read: ~/.agents/skills/planning-loop/LOOP.md (2 · RELEASE)", out.splitlines())
+        self.set_row(5, "CANDIDATE")
+        (self.dir / "issues" / "5-fix-date.md").unlink()
         # No other draft, no planner question: wait, with no files to read.
         (self.dir / "MAP.md").write_text(self.map_text().replace("| planner | #3 |", "| customer group | #3 |"))
         _, out = self.run_map("check", "--writing", "2")
@@ -272,6 +274,24 @@ class NextRule(EffortMapTest):
             "**Status:** OPEN · ", "**Status:** DIAGNOSING · **Diagnosed by:** debug-jira-issue · "))
         self.assertEqual(self.next(), "Next: DIAGNOSING (run /debug-jira-issue 009)")
         self.assertEqual(self.next("--writing", "2"), "Next: DIAGNOSING (run /debug-jira-issue 009)")
+
+    def test_a_preliminary_map_goes_to_chart(self):
+        """A map made outside CHART (021 F16): marked preliminary, or no approved Destination."""
+        base = self.map_text()
+        cases = {"Next: CHART (the map is preliminary)":
+                 base.replace("**Destination:** holds.", "**Destination:** holds.\n\nPreliminary: sweeps and "
+                              "breakdown have not run."),
+                 "Next: CHART (no approved Destination)": base.replace("**Destination:** holds.",
+                                                                        "**Destination:** none yet"),
+                 "Next: CHART (no approved Destination) ": base.replace("**Destination:** holds.", "**Destination:**")}
+        for want, text in cases.items():
+            with self.subTest(want=want):
+                (self.dir / "MAP.md").write_text(text)
+                self.assertEqual(self.next(), want.strip())
+                self.assertEqual(self.next("--writing", "2"), want.strip())
+                self.assertEqual(self.next("--questions-only"), want.strip())
+        (self.dir / "MAP.md").write_text(base.replace("Admins see holds", "Admins see preliminary holds"))
+        self.assertEqual(self.next(), "Next: WRITE #2")  # only the header marks a map preliminary
 
     def next_two(self, *extra):
         """The line before `Next:` and the `Next:` line."""

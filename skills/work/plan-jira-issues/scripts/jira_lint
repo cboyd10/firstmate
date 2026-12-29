@@ -73,6 +73,9 @@ TEST_LABEL = re.compile(r"^(\[[^\]]+\]|[A-Za-z0-9/-]+:)\s")
 EMOTICON = re.compile(r"(?<!\\)\((?:\*[rgby]?|on|off|y|n|i|/|x|!|\+|-|\?)\)")
 JIRA_MACROS = re.compile(r"\{(?:code|noformat|quote|panel|color|anchor)(?::[^}]*)?\}")
 PATH_TOKEN = re.compile(r"[\w.@-]+(?:/[\w.@-]+)+")
+# A map's requirement, decision, question, or finding id, or an effort's number: nobody
+# reading the issue in Jira can look them up.
+EFFORT_ID = re.compile(r"(?<![\w.-])[RDQF]\d+(?![\w-]|\.\d)|(?i:\beffort)\s+\d{3}\b")
 JUDGMENT_FOOTER = "Judgment checks are yours (WRITE.md step 8)."
 
 
@@ -234,7 +237,7 @@ def lint_problems(m, num, path=None):
         if key in by_key and by_key[key].state != "RELEASED":
             p.append(f"M4 {key} isn't RELEASED.")
 
-    # M5: no placeholders, PENDING, strikethrough, or "updated" markers.
+    # M5: no placeholders, PENDING, effort ids, strikethrough, or "updated" markers.
     body = strip_code(without_review.split("\n", 1)[1] if without_review.startswith("<!--") else without_review)
     body = re.sub(r"\{\{.*?\}\}", "", body)
     body = JIRA_MACROS.sub("", body)
@@ -243,6 +246,8 @@ def lint_problems(m, num, path=None):
     for word, label in ((r"\bTBD\b", "TBD"), (r"PENDING", "PENDING"), (r"(?<![\w&])#\d+\b", "issue number")):
         for match in re.finditer(word, body):
             p.append(f"M5 {label}: {line_around(body, match.start())}")
+    for match in EFFORT_ID.finditer(body):
+        p.append(f"M5 effort id: {match.group(0)}: {line_around(body, match.start())}")
     for match in re.finditer(r"(?<![\w-])-[^\s\-][^\n]*?[^\s\-]-(?![\w-])", body):
         p.append(f"M5 Strikethrough: {match.group(0)}")
     for match in re.finditer(r"\((?:updated|revised|changed)\b[^)]*\)|\bUPDATED\b", body, re.I):

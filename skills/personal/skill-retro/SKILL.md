@@ -170,13 +170,14 @@ that has no findings:
 - **Fix** suggests an automated check (a test, a script's check) before
   new skill text, whenever a check could catch the problem.
 - **Cost** is the sum of the dollar amounts in the Cost cells of the
-  finding's sessions in `sessions.md`, written `$0.00`. A cell with no
+  finding's sessions in `sessions.md`, in dollars with two decimal places
+  (a dollar sign, then `12.50`). A cell with no
   dollar amount adds nothing; the cost is `unknown` when none of its
   sessions has one.
 - **Lead only.** An intake point no session shows is a finding with
   `- Evidence: lead only: "{quote from intake.md}"`, `- Sessions: 0`, and
   `- Cost: none`.
-- Rank findings by Sessions, most first, then by Cost, most first, with `unknown` and `none` counted as $0.
+- Rank findings by Sessions, most first, then by Cost, most first, with `unknown` and `none` counted as zero dollars.
 - **Possibly fixed.** For a finding whose sessions all have a Stale cell
   starting `before`, compare it with the current text of the files it
   concerns in `<checkout>`. When that text now does what the finding's

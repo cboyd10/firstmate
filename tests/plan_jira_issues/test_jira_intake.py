@@ -353,8 +353,6 @@ DEFERRED_FILE = textwrap.dedent("""\
 
     h3. Idea
     Export a student's hold history.
-    h3. Origin
-    standalone 2026-12-01
     """)
 
 
@@ -387,13 +385,13 @@ class Deferred(IntakeTest):
     def test_lists_open_labeled_issues_in_the_project(self):
         j = self.jira
         j.add("PROJ-7", "Improvement", "In Planning", "Hold history export", labels=["deferred"],
-              description="h3. Idea\nExport.\nh3. Origin\neffort 009-holds\n2026-12-01")
-        j.add("PROJ-8", "User Story", "In Planning", "No origin", labels=["deferred", "ux"])
+              description="h3. Idea\nExport.")
+        j.add("PROJ-8", "User Story", "In Planning", "Hold notes", labels=["deferred", "ux"])
         j.add("PROJ-9", "User Story", "In Planning", "Unlabeled")
         j.add("PROJ-10", "User Story", "Resolved", "Done one", labels=["deferred"])
         j.add("OTHER-1", "User Story", "In Planning", "Other project", labels=["deferred"])
-        self.assertEqual(self.run_cli(), (0, "PROJ-7 · Hold history export · effort 009-holds 2026-12-01\n"
-                                             "PROJ-8 · No origin · ?\n"))
+        self.assertEqual(self.run_cli(), (0, "PROJ-7 · Hold history export\n"
+                                             "PROJ-8 · Hold notes\n"))
 
     def test_none_prints_nothing(self):
         self.assertEqual(self.run_cli(), (0, ""))
@@ -422,13 +420,13 @@ class Deferred(IntakeTest):
         self.shared_root(1, f"shared: {self.root}\nlocal: {local}\n")
         self.jira.add("LOC-1", "User Story", "In Planning", "Local one", labels=["deferred"])
         self.jira.add("PROJ-1", "User Story", "In Planning", "Shared one", labels=["deferred"])
-        self.assertEqual(self.run_cli(), (0, "LOC-1 · Local one · ?\n"))
+        self.assertEqual(self.run_cli(), (0, "LOC-1 · Local one\n"))
 
     def test_two_copies_fall_back_to_shared(self):
         local = pathlib.Path(self.tmp.name) / "local"
         self.shared_root(1, f"shared: {self.root}\nlocal: {local}\n")
         self.jira.add("PROJ-1", "User Story", "In Planning", "Shared one", labels=["deferred"])
-        self.assertEqual(self.run_cli(), (0, "PROJ-1 · Shared one · ?\n"))
+        self.assertEqual(self.run_cli(), (0, "PROJ-1 · Shared one\n"))
 
 
 class NoEffort(IntakeTest):
@@ -463,7 +461,7 @@ class VerifyDeferred(IntakeTest):
         self.file = pathlib.Path(self.tmp.name) / "hold-history-export.md"
         self.file.write_text(DEFERRED_FILE)
         self.jira.add("PROJ-7", "Improvement", "In Planning", "Hold history export", labels=["deferred"],
-                      description="h3. Idea\nExport a student's hold history.\nh3. Origin\nstandalone 2026-12-01")
+                      description="h3. Idea\nExport a student's hold history.")
 
     def verify(self):
         out, code = self.intake.verify("PROJ-7", self.file)

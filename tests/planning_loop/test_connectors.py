@@ -173,7 +173,9 @@ class Commands(unittest.TestCase):
                          ("Jira", "SEC-12", "Issues", ("investigation", "setup")))
         self.assertTrue(c.id_re.fullmatch("SEC-12"))
         self.assertTrue(c.filled("fingerprint"))
-        self.assertEqual(json.loads((JIRA / "connector.json").read_text())["bends"], [])  # R1: no bends
+        # Its one bend: session start asks for the Jira project when PLANNING-RULES.md has none (021 F16).
+        self.assertEqual([(b["kind"], b["point"], b["do"]) for b in c.bends],
+                         [("hook", "session-start", "RELEASE.md#Jira project")])
 
     def test_github_values(self):
         c = connector.Connector(GITHUB)

@@ -10,8 +10,7 @@ The fields are DEFERRED.md's table, read each run. The heading syntax is the
 file's own: `h3.` headings when it has any (Jira wiki markup), else `##`.
 Checks: a `# ` title; every required field present, non-empty, and in the
 table's order; no heading that isn't a field (in the fields' syntax); Rough
-size starts with small, medium, or large; Origin is `effort NNN-slug` or
-`standalone`, then a YYYY-MM-DD date; no estimate field; no acceptance
+size starts with small, medium, or large; no estimate field; no acceptance
 criteria, test criteria, sub-task, or technical task section.
 
 Prints `Deferred OK` (exit 0), or one line per problem (exit 1). Exit 2 on
@@ -25,7 +24,6 @@ import sys
 sys.dont_write_bytecode = True
 DEFERRED = pathlib.Path(__file__).resolve().parent.parent / "DEFERRED.md"
 SIZES = ("small", "medium", "large")
-ORIGIN = re.compile(r"(effort \d{3}-[a-z0-9-]+|standalone)\b.*\b\d{4}-\d{2}-\d{2}\b")
 FORBIDDEN_SECTIONS = ("acceptance criteria", "test criteria", "sub-tasks", "technical tasks")
 ESTIMATE = re.compile(r"(?im)^\*\*(original )?estimate:\*\*")
 # The connector's own field lines and wrapper heading: allowed, never fields.
@@ -103,10 +101,6 @@ def problems_of(text):
     size = bodies.get("Rough size", "")
     if size and not re.match(rf"^({'|'.join(SIZES)})\b", size.lower()):
         p.append(f"Rough size {size.splitlines()[0]!r} must start with small, medium, or large.")
-    origin = bodies.get("Origin", "")
-    if origin and not ORIGIN.search(origin):
-        p.append(f"Origin {origin.splitlines()[0]!r} must be `effort NNN-slug` or `standalone`, "
-                 "then the date (YYYY-MM-DD).")
     return p
 
 

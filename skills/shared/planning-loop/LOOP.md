@@ -70,23 +70,30 @@ Run once per session, in order:
    read `~/.agents/skills/<skill>/SKILL.md` and follow it. Both, every
    session, before the first question. In this flow, domain-modeling records ADR candidates in the
    effort's DECISIONS.md (format in MAP-FORMAT.md), never as ADR files.
-3. **Read**, from the shared-doc root:
-   - for the effort (skip for CHART): read SESSION.md and ORIENTATION.md,
-     and only MAP.md's header (the lines above `## Ready to release`, or
-     `## Ready to paste` on an older map). Read any other map section
-     when the step that needs it starts (`grep -n '^## '` for its
-     lines), never the whole map;
-   - `.claude/context/GLOSSARY.md`, moving it from CONTEXT.md first if
-     needed (domain-modeling's "Moving from CONTEXT.md");
-   - `.claude/context/RELATED-REPOS.md` and `.claude/context/PLANNING-RULES.md`
-     if they exist, and the map's `## Planning rules`.
+3. **Read.** Stay at the repo root for the whole session: never `cd` (it
+   carries over to the next call), and never put a glob in a path (a
+   permission rule can refuse it). Name every file by its absolute path,
+   the effort folder in full: `{shared-doc root}/.claude/efforts/{NNN-slug}`.
+   - For an effort (not CHART): run `effort_map <effort folder> start`
+     now, once, and keep its output for this session (step 4 uses it).
+     Read each file its `## Read` part prints, by that path: SESSION.md,
+     ORIENTATION.md, only the header lines of MAP.md it names, and the
+     context files below. Read any other map section when the step that
+     needs it starts (`grep -n '^## '` for its lines), never the whole
+     map; read the map's `## Planning rules` now. A `Warning:` line there
+     means the home repo's checkout is behind its origin branch (WRITE.md,
+     Writers rule 10).
+   - For CHART: from `{shared-doc root}/.claude/context/`, `GLOSSARY.md`,
+     and `RELATED-REPOS.md` and `PLANNING-RULES.md` if they exist.
+   - Move GLOSSARY.md from CONTEXT.md first if needed (domain-modeling's
+     "Moving from CONTEXT.md").
 4. **Intake** (skip for CHART):
    - Ask "Anything new since {the map's Updated date}?"
-   - Run `effort_map <effort folder> start`, once, and keep its output
-     for this session. It runs, each under its own heading, the
-     connector's `intake` command (when the map has a container id or
-     any ticket id), `drift`, the connector's `source_drift` check, and
-     `check`, and prints a `Bend:` line for each `session-start` hook.
+   - Use `start`'s output from step 3. It runs, each under its own
+     heading, the connector's `intake` command (when the map has a
+     container id or any ticket id), `drift`, the connector's
+     `source_drift` check, and `check`, and prints a `Bend:` line for
+     each `session-start` hook.
    - Every finding under Intake is an intake item; when it says the
      target can't be reached, do what the connector's `intake` says.
      Every ticket Drift says changed is a target-edit item; name the
@@ -108,21 +115,23 @@ decides on its own that a step isn't needed.
 
 **Scripts.** The loop's scripts live in planning-loop's `scripts/` folder:
 `L=~/.agents/skills/planning-loop/scripts`. The connector's SKILL.md sets
-`C` to its own. Run them from
-inside the work repo. Never read their inputs or a target cache yourself.
+`C` to its own. Run them from the work repo's root and stay there: never
+`cd`, never a glob in a path, and give the effort folder as an absolute
+path. Never read their inputs or a target cache yourself.
 
 **Effort map.** `"$L/effort_map" <effort folder> <command>` does the
 effort's bookkeeping and checks, so you never hand-edit a ticket row's
 state, id, Size, or Rests on, or the Ready to release list:
-- `start`: session start's checks in one call (Session start step 4):
-  the connector's `intake`, `drift`, the `source_drift` check, and
-  `check`, each under its own heading, with a `Bend:` line for each
-  `session-start` hook.
+- `start`: session start's reads and checks in one call (Session start
+  steps 3 and 4): the files to read as absolute paths, the connector's
+  `intake`, `drift`, the `source_drift` check, and `check`, each under
+  its own heading, with a `Bend:` line for each `session-start` hook.
 - `check [--set-aside <n,...>] [--writing <n>] [--questions-only]`: map
   consistency, then the next rule and its target (Checkpoint), the files
   that rule reads, and any bend on it. `--writing` names the ticket a
-  writer is running on (WRITE.md, Writers rule 1). `--questions-only`
-  marks a questions-only session (below).
+  writer is running on (WRITE.md, Writers rule 1): RELEASE and SIGN OFF
+  still take other tickets. `--questions-only` marks a questions-only
+  session (below).
 - `gather <n>`: what WRITE.md step 1 needs for ticket #n.
 - `lint <n>`: the connector's `lint` checks on ticket #n's file.
 - `draft <n> --size <s> [--rests-on <D...>]`, `ready <n>`, `release <n> <id>`:
@@ -176,7 +185,7 @@ either changes the script too. No connector changes them.
 | # | Rule | Condition (facts on the map) |
 |---|---|---|
 | 0 | RECONCILE | intake holds an item not yet applied |
-| 1 | CHART | no map exists |
+| 1 | CHART | no map exists, or the map is preliminary: its header says so, or its Destination line has none |
 | 2 | RELEASE | a ticket is READY |
 | 3 | SIGN OFF | a DRAFT exists that wasn't set aside this session |
 | 4 | WRITE | a CANDIDATE's waits-on questions are all closed or have an interim, and all its blockers are RELEASED |
@@ -236,6 +245,11 @@ If RECONCILE adds anything to a PLANNED map, set the status back to OPEN.
 
 ### 1 · CHART
 
+A preliminary map (made outside CHART) goes through every step below;
+what it already holds is a known input the planner confirms, never a
+settled answer. Step 8 rewrites it, with the approved Destination and no
+preliminary mark.
+
 1. **Orient.** Send one read-only search subagent (grilling's Looking
    things up, but with a report under 150 lines; never a planning agent or
    plan mode) to map what the requirements touch. Use RELATED-REPOS.md for repos to consult
@@ -281,12 +295,12 @@ If RECONCILE adds anything to a PLANNED map, set the status back to OPEN.
    when the connector fills `source_drift`, `Code checked:` with the hash
    that check gives CHART (its own section says how). Show the
    planner the tickets and Open questions tables; any correction is new info.
+   Then, when the connector fills `container`, do what it says.
 
 ### 2 · RELEASE
 
-1. **Container.** When the connector fills `container`, do what it says
-   first (for example, ask for the container's id before the first
-   release).
+1. **Container.** When the connector fills `container` and the map
+   still has no container id, do what it says first.
 2. **Present** every READY ticket in release order: blockers before
    dependents, then by ticket number. For each, give what the connector's
    `release` lists.
@@ -307,8 +321,9 @@ If RECONCILE adds anything to a PLANNED map, set the status back to OPEN.
 
 ### 3 · SIGN OFF
 
-Take the oldest DRAFT not set aside this session.
-Give its path, its target line (the connector's `release`), the writer
+Take the oldest DRAFT not set aside this session. When the connector
+fills `container` and the map has no container id, do what it says
+first. Give its path, its target line (the connector's `release`), the writer
 report's Flags, and, when the connector fills `cold_read`, its Cold read
 line with the failures, their Fixed lines, and the flags under it (from `cold_read_check`'s output; in a later
 session, print only those lines: `sed -n '/^Cold read:/,/^$/p' <file>`),
@@ -606,3 +621,7 @@ skills load. The first time in a session:
 - One question at a time. Log each answer in one line and move on.
 - The planner can jump anywhere ("back up, let's rethink X"). Treat it as
   "new info:" and let the loop pick up from there.
+- A denied action stays denied: never retry it, narrowed or by another
+  route, and never test whether it works now. Tell the planner the exact
+  command that was denied; a fact only a denied file holds becomes a
+  question for the planner (WRITE.md, Writers rule 9).

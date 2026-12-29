@@ -26,7 +26,10 @@ or mockup: the ticket must stand on its text. Follow
 
 The ticket copy holds what reaches the target: the title and the
 description, without `## Review`, `## Attachments`, or the file's own field
-lines. The repo is the one the ticket's code lands in.
+lines. The repo is the one the ticket's code lands in, as its origin
+branch has it: when the clone's checkout is behind that branch, `--brief`
+warns on stderr, and the brief is made again with `--repo` naming a
+worktree of the branch.
 
 ## Reader
 
@@ -36,7 +39,9 @@ in the fallback.
 1. Read the ticket copy whole, every section. Then read the repo as a developer starting
    the ticket would: the files the ticket names first, then whatever else
    you need to plan the change. Search the repo freely. Read nothing else
-   under `.claude/efforts/`, and open no attachment or mockup.
+   under `.claude/efforts/`, and open no attachment or mockup. Never read
+   a file a permission rule denies, by any route (Read, Grep, or another
+   tool), and never retry a denied read.
 2. Never ask, and never change anything. Record instead, each naming the
    ticket section it's about by its heading (the text before the first
    heading is "Opening"):

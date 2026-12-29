@@ -35,8 +35,6 @@ h3. Known so far
 * Holds live in one table.
 h3. Rough size
 medium, mostly the list screen
-h3. Origin
-effort 009-holds, 2026-11-01
 """
 
 GITHUB = """# Bulk release of holds
@@ -60,10 +58,6 @@ Admins ask for it.
 ## Rough size
 
 small
-
-## Origin
-
-standalone, 2026-12-01
 """
 
 
@@ -88,9 +82,14 @@ class Lint(unittest.TestCase):
         self.assertTrue(any(l.startswith("Fields are out of order") for l in dl.problems_of(swapped)))
 
     def test_values(self):
-        p = dl.problems_of(GITHUB.replace("\nsmall\n", "\n3 days\n").replace("standalone, 2026-12-01", "today"))
+        p = dl.problems_of(GITHUB.replace("\nsmall\n", "\n3 days\n"))
         self.assertIn("Rough size '3 days' must start with small, medium, or large.", p)
-        self.assertTrue(any(l.startswith("Origin 'today' must be") for l in p))
+
+    def test_no_origin_field(self):
+        """An effort or its date means nothing to a backlog reviewer (021 F17)."""
+        self.assertNotIn("Origin", [name for name, _ in dl.fields()])
+        p = dl.problems_of(GITHUB + "\n## Origin\n\neffort 009-holds, 2026-11-01\n")
+        self.assertIn("## Origin: not a DEFERRED.md field.", p)
 
     def test_no_estimate_tasks_title_or_stray_sections(self):
         text = JIRA.replace("# Bulk release of holds\n", "").replace(
@@ -110,11 +109,11 @@ class Lint(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(dl.main(["deferred_lint", str(path)]), 0)
             self.assertEqual(out.getvalue().strip(), "Deferred OK")
-            path.write_text(GITHUB.replace("## Origin\n\nstandalone, 2026-12-01\n", ""))
+            path.write_text(GITHUB.replace("## Trigger\n\nAdmins ask for it.\n", ""))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(dl.main(["deferred_lint", str(path)]), 1)
-            self.assertIn("Missing required field: Origin.", out.getvalue())
+            self.assertIn("Missing required field: Trigger.", out.getvalue())
 
 
 if __name__ == "__main__":
