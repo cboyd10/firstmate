@@ -189,15 +189,13 @@ def lint_problems(m, c, num, path=None):
         p.append(f"G3 Blocked by names {', '.join(file_refs) or 'nothing'}; the map's blockers are "
                  f"{', '.join(sorted(map_refs)) or 'none'}.")
 
-    # G4: Autonomy is afk, or hitl with Cannot and Because; a hitl issue has no code.
+    # G4: Autonomy is afk, or hitl with Cannot and Because.
     autonomy = " ".join(issue.section("Autonomy").split())
     if issue.has("Autonomy") and not (autonomy == "afk" or re.fullmatch(
             r"hitl\s+[—–-]+\s+\*\*Cannot:\*\*\s+\S.*?\s+[—–-]+\s+\*\*Because:\*\*\s+\S.*", autonomy)):
         p.append("G4 Autonomy must be `afk` alone, or `hitl — **Cannot:** ... — **Because:** ...`.")
     files = issue.rows("Files to change")
     kinds = [gh_tables.plain(r.get("Kind", "")).lower() for r in files]
-    if hitl and any(k in ("prod", "test") for k in kinds):
-        p.append("G4 A hitl issue has no prod or test rows in Files to change; its code is its own afk issue.")
 
     # G5: Read first within the read set, with exactly one pattern to copy.
     reads = issue.rows("Read first")

@@ -80,7 +80,7 @@ them by hand. The limits are PARAMETERS.md's.
 | G1 | Sections appear in the github-formats order; the required ones are present; a section that doesn't apply is absent, never "N/A"; "None." only where github-formats allows it |
 | G2 | The opening (the text between the Repo line and the first section) is 1-5 sentences |
 | G3 | Blocked by has one line per blocker, `- #n: what it provides`, matching the map's Blocked by exactly, and every blocker is RELEASED |
-| G4 | Autonomy is `afk` alone, or `hitl` with **Cannot:** and **Because:**; a hitl issue has no prod or test rows |
+| G4 | Autonomy is `afk` alone, or `hitl` with **Cannot:** and **Because:** |
 | G5 | Read first has at most the read-set limit's rows, and exactly one "Pattern to copy:" row (none required in a hitl issue) |
 | G6 | Files to change: Change is add, edit, or delete; Kind is prod, test, or doc; prod rows are within the production-file limit and their distinct Layer values within the layer limit |
 | G7 | Test seams has at most the test-seam limit's rows, each with Criteria, Catches, and Misses filled |

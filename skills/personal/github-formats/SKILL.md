@@ -60,7 +60,8 @@ One file per issue:
   never "N/A".
 - Read first, Files to change, Test seams, and Verify write "None." when
   they have no rows: Test seams when No-TDD covers every criterion, the
-  other three only in a hitl issue.
+  other three only in a hitl issue. "None." means there is nothing to list,
+  in a hitl issue as in any other.
 - `gh_release` posts the opening and the sections from Blocked by through
   Planned against as the issue's body, and the title line as its title. The
   audience comment, the Repo line, `## Attachments`, and `## Review` stay
@@ -118,7 +119,8 @@ Full repo-relative paths. `#symbol` names a function, class, or heading
 that appears as a word in that file; pickup checks both before starting.
 Exactly one row's Why starts "Pattern to copy:" (a hitl issue needs none).
 
-**Files to change.** Every file pickup adds, edits, or deletes:
+**Files to change.** Every file pickup adds, edits, or deletes, or in a
+hitl issue, the user:
 
 | Path | Change | Kind | Layer | Why |
 |---|---|---|---|---|
@@ -131,7 +133,8 @@ Exactly one row's Why starts "Pattern to copy:" (a hitl issue needs none).
   AGENTS.md names them, otherwise `data`, `back end`, `front end`, or
   `infra`. Only prod rows count toward the production-file and layer
   limits.
-- A hitl issue has no prod or test rows.
+- A hitl issue lists the files its steps have the user add, edit, or
+  delete, and says "None." only when they touch no repo file.
 - A file pickup must touch beyond this table is a recorded choice under the
   unattended contract, not a stop.
 - Why says what the change does, and for a choice that isn't obvious, the
@@ -188,7 +191,7 @@ Every issue carries exactly one label, `afk` or `hitl`, matching its
 Autonomy section; a deferred issue carries neither (Deferred issue).
 
 - **afk** is the default: a pickup session completes the issue unattended.
-  Every code change is afk, and the section says `afk` with no
+  Every code change pickup can make is afk, and the section says `afk` with no
   justification.
 - **hitl** only when a pickup session literally cannot do the work, with
   the exact action and reason: "hitl — **Cannot:** add the port forward and
@@ -196,8 +199,11 @@ Autonomy section; a deferred issue carries neither (Deferred issue).
   every repo pickup can reach, and pickup has no credential for its API."
   Risky, unclear, or needs judgment is never a reason: the grilling isn't
   finished.
-- A hitl issue has no code; it is a setup slice. The code that depends on
-  it is its own afk issue, blocked by it. Writing a migration is afk;
+- A hitl issue is a setup slice. The only files it changes are the ones
+  that can't land apart from the step pickup cannot do, such as an
+  encrypted secret and the manifest that lists it. Every other change is
+  its own afk issue, and code that depends on the hitl issue is blocked
+  by it. Writing a migration is afk;
   running it against production is hitl. Code that reads a secret is afk;
   entering the plaintext is hitl.
 - Pickup gives a hitl issue an assisted run: it shows the Cannot line and

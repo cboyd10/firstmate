@@ -105,7 +105,8 @@ class Checks(GhLintTest):
         self.assertProblem("G4", self.problems(("## Autonomy\n\nafk", "## Autonomy\n\nhitl")), "must be `afk`")
         hitl = ("## Autonomy\n\nafk", "## Autonomy\n\nhitl — **Cannot:** add the router rule — "
                                       "**Because:** the router is outside every repo")
-        self.assertProblem("G4", self.problems(hitl), "no prod or test rows")
+        # A hitl issue lists the files the user changes, prod rows included.
+        self.assertNotIn("G4 ", str(self.problems(hitl)))
 
     def test_g5_read_first(self):
         self.assertProblem("G5", self.problems(("| Pattern to copy: the soft", "| The soft")), "0 \"Pattern to copy:\"")

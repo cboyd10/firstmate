@@ -24,7 +24,7 @@ import issue_sections  # noqa: E402  (gh_tables put issue-content on the path)
 
 LABELS = {
     "afk": ("0e8a16", "A pickup session completes it unattended"),
-    "hitl": ("d93f0b", "Only a person can do it; it carries no code"),
+    "hitl": ("d93f0b", "Only a person can do it"),
     "on-hold": ("fbca04", "Being rewritten in planning; pickup never starts it"),
 }
 # Created only by gh_release --deferred, never by an ordinary release (RELEASE.md, Defer).

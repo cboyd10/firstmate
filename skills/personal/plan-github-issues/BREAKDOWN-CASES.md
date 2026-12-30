@@ -58,8 +58,9 @@ in the service's repo.
   endpoint.
 
 **Observations:**
-- A hitl issue carries no code; the code that depends on it is its own afk
-  issue (github-formats, afk and hitl).
+- This hitl issue changes no repo file, so its Files to change says
+  "None."; the code that depends on it is its own afk issue
+  (github-formats, afk and hitl).
 - Setup comes first, and Network exposure on the coverage checklist is
   where CHART finds it.
 

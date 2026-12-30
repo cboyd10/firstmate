@@ -62,7 +62,7 @@ You need:
 An issue is `afk` (pickup does it unattended) unless pickup literally
 cannot do it, such as a firewall rule on your router. Such an issue is
 `hitl`: its first line says exactly what you must do and why, and it
-carries no code.
+lists any files you change along the way.
 
 At the start of each later session it asks "Anything new since {date}?",
 reads the effort's issues on GitHub, and checks whether code the issues
